@@ -398,6 +398,10 @@ jobs:
         env:
           TINY_PREFIX: ${{ runner.temp }}/tinytty
           TINY_UPDATE: 1
+          # A terminal says what it is in TERM, and the runner sets none.
+          # Without one the installer takes it for a dumb terminal, and
+          # rightly draws no bar.
+          TERM: xterm-256color
         run: |
           cd "$RUNNER_TEMP"
           if [ "$RUNNER_OS" = macOS ]; then
