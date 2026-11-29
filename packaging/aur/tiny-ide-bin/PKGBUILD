@@ -36,6 +36,11 @@ package() {
     install -Dm644 "$icon" "$pkgdir/usr/share/${icon#desktop/}"
   done
   install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
-  install -Dm644 THIRD-PARTY-NOTICES.txt "$pkgdir/usr/share/licenses/$pkgname/THIRD-PARTY-NOTICES.txt"
+  # The notices are Markdown in releases after 0.7.4, and .txt up to it.
+  for notices in THIRD-PARTY-NOTICES.md THIRD-PARTY-NOTICES.txt; do
+    if [ -f "$notices" ]; then
+      install -Dm644 "$notices" "$pkgdir/usr/share/licenses/$pkgname/$notices"
+    fi
+  done
   install -Dm644 README.md "$pkgdir/usr/share/doc/$pkgname/README.md"
 }

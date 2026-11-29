@@ -3,6 +3,13 @@
 Each version is a `v` tag, with ready-made binaries on its
 [release page](https://github.com/mattsaund/tiny/releases).
 
+## Unreleased
+
+- **The third-party notices are Markdown,** as THIRD-PARTY-NOTICES.md: a
+  heading for each crate with its license and copyright under it, and each
+  license's text in a block of its own, word for word. `tiny --licenses`
+  prints the same.
+
 ## 0.7.4 - 2026-11-29
 
 - **The install readout.** Installing shows everything as it happens:

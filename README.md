@@ -208,6 +208,6 @@ Created by Matthew Saunders, https://msaunders.dev
 
 MIT. See [LICENSE](LICENSE). Everything compiled in (every crate, Lua, the
 color themes) is permissive, with its copyright and license in
-[THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt); `tiny --licenses` prints
+[THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md); `tiny --licenses` prints
 it, with the syntax definitions from [bat](https://github.com/sharkdp/bat) via
 [two-face](https://codeberg.org/CosmicHarper/two-face).

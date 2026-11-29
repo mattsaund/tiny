@@ -4,7 +4,7 @@
 //!
 //! - tiny itself, MIT, reproduced from the `LICENSE` file beside this source
 //!   so the two can never drift apart.
-//! - Everything it is compiled with, in `THIRD-PARTY-NOTICES.txt`: each crate
+//! - Everything it is compiled with, in `THIRD-PARTY-NOTICES.md`: each crate
 //!   with its copyright lines and the license it is offered under, Lua (which
 //!   is built from source into the binary), and the color themes syntect
 //!   bundles, then the text of each license once. Their code is *inside*
@@ -15,7 +15,9 @@
 //!   own notices, see [`crate::text::highlight::acknowledgments`].
 //!
 //! The notices file goes into every release download beside `LICENSE` too,
-//! for anyone reading them without running tiny.
+//! for anyone reading them without running tiny. It is Markdown, so it reads
+//! as a document on GitHub, in tiny, or as it is: a heading for each crate,
+//! and each license's text in a block of its own, word for word.
 //!
 //! # Keeping it true
 //!
@@ -53,7 +55,7 @@ pub fn notice() -> String {
     out.push_str(concat!("tiny ", env!("CARGO_PKG_VERSION"), "\n\n"));
     out.push_str(include_str!("../LICENSE"));
     out.push('\n');
-    out.push_str(include_str!("../THIRD-PARTY-NOTICES.txt"));
+    out.push_str(include_str!("../THIRD-PARTY-NOTICES.md"));
     out.push('\n');
     out.push_str(&crate::text::highlight::acknowledgments());
     out
@@ -307,33 +309,40 @@ mod tests {
 
     // ---- the notices file --------------------------------------------------
 
-    const NOTICES: &str = include_str!("../THIRD-PARTY-NOTICES.txt");
+    const NOTICES: &str = include_str!("../THIRD-PARTY-NOTICES.md");
 
-    /// Each crate's entry in the notices: its name, and the license line under
-    /// it. An entry is a line with nothing in front of it, in the crates part.
+    /// The part of the notices under the heading `## {title}`, to the next
+    /// heading of its level.
     ///
     /// Line endings are made one kind first: git on Windows checks the file
-    /// out with `\r\n`, and a `\r` left at the end of the part was read as
-    /// one more crate, with no name.
-    fn entries() -> Vec<(String, String)> {
-        let notices = NOTICES.replace("\r\n", "\n");
-        let crates = notices
-            .split("---- crates ")
+    /// out with `\r\n`, and a `\r` left on a heading kept it from matching.
+    fn part(title: &str) -> String {
+        NOTICES
+            .replace("\r\n", "\n")
+            .split(&format!("\n## {title}\n"))
             .nth(1)
-            .expect("a crates part")
-            .split("\n---- ")
+            .unwrap_or_else(|| panic!("a part headed {title}"))
+            .split("\n## ")
             .next()
-            .expect("it ends");
-        let lines: Vec<&str> = crates.lines().skip(1).collect();
+            .expect("it ends")
+            .to_string()
+    }
+
+    /// Each crate's entry in the notices: its name, from its heading, and its
+    /// license, from the line under the heading that gives it.
+    fn entries() -> Vec<(String, String)> {
+        let crates = part("Crates");
+        let lines: Vec<&str> = crates.lines().collect();
         lines
             .iter()
             .enumerate()
-            .filter(|(_, l)| !l.trim().is_empty() && !l.starts_with(' '))
-            .map(|(i, l)| {
-                let name = l.split_whitespace().next().unwrap_or("").to_string();
-                let license = lines
-                    .get(i + 1)
-                    .and_then(|l| l.trim().strip_prefix("license: "))
+            .filter_map(|(i, l)| Some((i, l.strip_prefix("### ")?)))
+            .map(|(i, heading)| {
+                let name = heading.split_whitespace().next().unwrap_or("").to_string();
+                let license = lines[i + 1..]
+                    .iter()
+                    .take_while(|l| !l.starts_with("### "))
+                    .find_map(|l| l.strip_prefix("- License: "))
                     .unwrap_or("")
                     .to_string();
                 (name, license)
@@ -348,7 +357,7 @@ mod tests {
         let listed: Vec<&str> = CRATES.iter().map(|(n, _)| *n).collect();
         assert_eq!(
             named, listed,
-            "THIRD-PARTY-NOTICES.txt is out of date: run \
+            "THIRD-PARTY-NOTICES.md is out of date: run \
              `cargo test write_third_party_notices -- --ignored`"
         );
         for ((name, said), (_, declared)) in entries.iter().zip(CRATES) {
@@ -361,17 +370,29 @@ mod tests {
 
     #[test]
     fn every_license_taken_has_its_text_in_the_notices() {
+        let texts = part("License texts");
         for (name, said) in entries() {
             let taken = said.rsplit("taken as ").next().unwrap_or(&said).to_string();
             for id in taken.split(" and ") {
+                let heading = format!("### {id}");
                 assert!(
-                    NOTICES
-                        .replace("\r\n", "\n")
-                        .contains(&format!("\n---- {id} ")),
+                    texts
+                        .lines()
+                        .any(|l| l == heading || l.starts_with(&format!("{heading} ("))),
                     "{name} is taken under {id}, whose text is not in the notices"
                 );
             }
         }
+    }
+
+    #[test]
+    fn every_license_text_is_fenced_whole() {
+        // A fence left open would turn the rest of the file into one block.
+        let fences = part("License texts")
+            .lines()
+            .filter(|l| l.starts_with("```"))
+            .count();
+        assert!(fences > 0 && fences % 2 == 0, "{fences} fences");
     }
 
     // ---- writing it -------------------------------------------------------
@@ -474,14 +495,30 @@ mod tests {
             .collect()
     }
 
-    /// One line, ruled out to a fixed width, that starts a part of the file.
-    fn rule(title: &str) -> String {
-        let head = format!("---- {title} ");
-        let dashes = 76usize.saturating_sub(head.chars().count());
-        format!("{head}{}\n", "-".repeat(dashes))
+    /// A line of plain text that stands as it is in Markdown. The characters
+    /// that would start code, emphasis or a tag are escaped: an address in
+    /// angle brackets would otherwise become a link, or vanish as a tag the
+    /// page does not know.
+    fn md_text(text: &str) -> String {
+        let mut out = String::with_capacity(text.len());
+        for c in text.chars() {
+            if matches!(c, '\\' | '`' | '*' | '<' | '>') {
+                out.push('\\');
+            }
+            out.push(c);
+        }
+        out
     }
 
-    /// Rebuild `THIRD-PARTY-NOTICES.txt` from the crates' own license files.
+    /// `text` in a fenced block, word for word: a license's text is not
+    /// Markdown, and read as Markdown its lists and asterisks would be taken
+    /// for formatting.
+    fn fenced(text: &str) -> String {
+        let fence = if text.contains("```") { "````" } else { "```" };
+        format!("{fence}text\n{}\n{fence}\n\n", text.trim_end())
+    }
+
+    /// Rebuild `THIRD-PARTY-NOTICES.md` from the crates' own license files.
     ///
     /// Skipped unless asked for, because it reads cargo's copy of every
     /// crate's source and writes into this one. Run it after changing
@@ -581,15 +618,15 @@ mod tests {
                 fresh
             });
 
-            body.push_str(&format!("{name} {}\n", versions.join(", ")));
+            body.push_str(&format!("### {name} {}\n\n", versions.join(", ")));
             let taken_as = licenses.join(" and ");
             if taken_as == *declared {
-                body.push_str(&format!("    license: {declared}\n"));
+                body.push_str(&format!("- License: {declared}\n"));
             } else {
-                body.push_str(&format!("    license: {declared}, taken as {taken_as}\n"));
+                body.push_str(&format!("- License: {declared}, taken as {taken_as}\n"));
             }
             for c in &copyright {
-                body.push_str(&format!("    {c}\n"));
+                body.push_str(&format!("- {}\n", md_text(c)));
             }
             body.push('\n');
         }
@@ -619,45 +656,41 @@ mod tests {
 
         let mut file = String::new();
         file.push_str(
-            "THIRD-PARTY NOTICES\n\n\
+            "# Third-party notices\n\n\
              tiny carries the work below inside its binary. Each crate is listed with\n\
-             its copyright and the license it is offered under; where it offers a\n\
+             its copyright and the license it is offered under, and where it offers a\n\
              choice, the one tiny takes is named. The text of each license follows\n\
-             the list, once: the copyright notices above it are the ones it refers to.\n\n\
+             the list, once, and the copyright notices above it are the ones it\n\
+             refers to.\n\n\
              Written from each crate's own license files by\n\
              `cargo test write_third_party_notices -- --ignored`.\n\n",
         );
-        file.push_str(&rule("crates"));
-        file.push('\n');
+        file.push_str("## Crates\n\n");
         file.push_str(&body);
-        file.push_str(&rule("built in from source"));
-        file.push('\n');
+        file.push_str("## Built in from source\n\n");
         file.push_str(&format!(
-            "Lua {} (built by lua-src)\n    license: MIT\n    {lua_copyright}\n\n",
-            lua54.trim_start_matches("lua-")
+            "### Lua {} (built by lua-src)\n\n- License: MIT\n- {}\n\n",
+            lua54.trim_start_matches("lua-"),
+            md_text(&lua_copyright)
         ));
         // The themes syntect compiles in. Their notices are not in the crate;
         // these are from each theme's own LICENSE upstream: base16-textmate,
         // altercation/solarized and sethlopezme/InspiredGitHub.tmtheme.
         file.push_str(
-            "Color themes bundled by syntect\n    license: MIT\n    \
-             base16 (ocean, eighties, mocha): Copyright (C) 2012 Chris Kempson\n    \
-             Solarized: Copyright (c) 2011 Ethan Schoonover\n    \
-             InspiredGitHub: Copyright (c) 2015 Seth Lopez\n\n",
+            "### Color themes bundled by syntect\n\n- License: MIT\n\
+             - base16 (ocean, eighties, mocha): Copyright (C) 2012 Chris Kempson\n\
+             - Solarized: Copyright (c) 2011 Ethan Schoonover\n\
+             - InspiredGitHub: Copyright (c) 2015 Seth Lopez\n\n",
         );
-        file.push_str(&rule("MIT"));
-        file.push('\n');
-        file.push_str(mit.trim());
-        file.push_str("\n\n");
+        file.push_str("## License texts\n\n### MIT\n\n");
+        file.push_str(&fenced(mit.trim()));
         for (license, versions) in &texts {
             for (text, users) in versions {
-                file.push_str(&rule(&format!("{license} ({})", users.join(", "))));
-                file.push('\n');
-                file.push_str(text);
-                file.push_str("\n\n");
+                file.push_str(&format!("### {license} ({})\n\n", users.join(", ")));
+                file.push_str(&fenced(text));
             }
         }
-        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("THIRD-PARTY-NOTICES.txt");
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("THIRD-PARTY-NOTICES.md");
         std::fs::write(&path, file.trim_end().to_string() + "\n").unwrap();
     }
 }

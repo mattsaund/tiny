@@ -133,7 +133,7 @@ jobs:
         shell: pwsh
         run: |
           $bin = "target/${{ matrix.target }}/release/tiny.exe"
-          Compress-Archive -Path $bin, README.md, LICENSE, THIRD-PARTY-NOTICES.txt `
+          Compress-Archive -Path $bin, README.md, LICENSE, THIRD-PARTY-NOTICES.md `
             -DestinationPath "tiny-${{ matrix.target }}.zip"
 
       - name: Package for macOS and Linux
@@ -147,7 +147,7 @@ jobs:
           # `$desktop` is split into words on purpose: one path per word.
           tar -czf "tiny-${{ matrix.target }}.tar.gz" \
             -C "target/${{ matrix.target }}/release" tiny \
-            -C "$GITHUB_WORKSPACE" README.md LICENSE THIRD-PARTY-NOTICES.txt \
+            -C "$GITHUB_WORKSPACE" README.md LICENSE THIRD-PARTY-NOTICES.md \
             -C "$GITHUB_WORKSPACE/docs" tiny.1 \
             -C "$GITHUB_WORKSPACE/packaging" $desktop
 
