@@ -34,13 +34,7 @@ tiny tells you when a new version is out, and `y` updates it. `tiny --update` do
 the same; `tiny --uninstall` removes tiny and leaves your files alone.
 What changed: [CHANGELOG](CHANGELOG.md).
 
-**Arch Linux**, from the AUR:
-
-```sh
-yay -S tiny-ide-bin   # or tiny-ide, built from source
-```
-
-pacman updates it with everything else.
+**Arch Linux**: AUR Package Coming Soon
 
 ## Use
 
