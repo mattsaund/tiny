@@ -27,52 +27,170 @@ REPO="${TINY_REPO:-https://github.com/mattsaund/tiny.git}"
 REF="${TINY_REF:-main}"
 PREFIX="${TINY_PREFIX:-$HOME/.local/bin}"
 
-say() { printf '%s\n' "$*"; }
-die() { printf 'install: %s\n' "$*" >&2; exit 1; }
 have() { command -v "$1" >/dev/null 2>&1; }
+
+# --- the readout ---------------------------------------------------------------
+#
+# Everything the installer does goes past as a line of its own, scrolling up
+# the terminal, with one progress bar for the whole install on the line below:
+#
+#   downloading tiny 0.7.4 for Linux (x86_64)
+#     https://github.com/mattsaund/tiny/releases/download/v0.7.4/tiny-...
+#     3.49 MB
+#   installed /home/you/.local/bin/tiny (8.60 MB)
+#     [#########################...]  90%  putting tiny in place
+#
+# A line is written over the bar and the bar drawn again under it, so the bar
+# stays the last line however much goes past above it. The bar goes as spaces
+# first, so a shorter line leaves none of it behind.
+#
+# Not to a terminal (a log file, a CI job, a pipe), the lines are written and
+# the bar is not: a bar redrawn with carriage returns into a file is a single
+# unreadable line thousands of characters long.
+
+BAR=""
+BAR_AT=0
+BAR_WHAT=""
+BAR_TRACK=28
+BAR_LABEL=40
+BAR_LEN=0
+BAR_FULL='############################'
+BAR_EMPTY='............................'
+
+tty_out() { [ -t 1 ] && [ "${TERM:-dumb}" != dumb ]; }
+
+# The bar, over the line it is on: [##########..................]  37%  what
+draw_bar() {
+    f=$(( BAR_AT * BAR_TRACK / 100 ))
+    printf '\r  [%.*s%.*s] %3d%%  %-*.*s' "$f" "$BAR_FULL" \
+        "$(( BAR_TRACK - f ))" "$BAR_EMPTY" "$BAR_AT" "$BAR_LABEL" "$BAR_LABEL" "$BAR_WHAT"
+}
+
+# The bar at `$1` percent of the whole install, beside `$2`, what is happening.
+# It only goes forward: there is one bar, from the start of the install to its
+# end, and a guess that runs ahead (a crate count, say) is not taken back.
+#
+# The first one sizes it to the terminal: a bar wider than the terminal wraps,
+# and a carriage return cannot reach back up a line to draw it again. A
+# terminal too narrow for any bar gets the lines alone.
+progress() {
+    [ "$1" -lt "$BAR_AT" ] || BAR_AT=$1
+    BAR_WHAT=$2
+    [ "$BAR_AT" -le 100 ] || BAR_AT=100
+    tty_out || return 0
+    if [ -z "$BAR" ]; then
+        # Quiet before /dev/tty is opened, so a terminal without one says
+        # nothing about it.
+        cols=$(stty size 2>/dev/null </dev/tty | cut -d' ' -f2)
+        case "$cols" in ''|*[!0-9]*|0) cols=80 ;; esac
+        # The brackets, the percentage and the spaces between take 11
+        # columns, and the last is left for the cursor.
+        room=$(( cols - 12 ))
+        [ "$room" -ge 12 ] || return 0
+        BAR_TRACK=28
+        [ "$room" -ge 58 ] || BAR_TRACK=$(( room / 2 ))
+        BAR_LABEL=$(( room - BAR_TRACK ))
+        [ "$BAR_LABEL" -le 40 ] || BAR_LABEL=40
+        BAR_LEN=$(( 11 + BAR_TRACK + BAR_LABEL ))
+        BAR=1
+    fi
+    draw_bar
+}
+
+# A line of the readout, above the bar when there is one.
+say() {
+    if [ -n "$BAR" ]; then
+        printf '\r%*s\r%s\n' "$BAR_LEN" '' "$*"
+        draw_bar
+    else
+        printf '%s\n' "$*"
+    fi
+}
+
+# What a program says, a line at a time, into the readout.
+lines() {
+    while IFS= read -r line || [ -n "$line" ]; do
+        say "$line"
+        line=''
+    done
+}
+
+# The bar left as it stands, and what comes next on the line below it.
+end_bar() {
+    if [ -n "$BAR" ]; then
+        printf '\n'
+        BAR=""
+    fi
+}
+
+# The bar wiped away, for a question to have its line, or for another way of
+# installing to start a bar of its own.
+drop_bar() {
+    if [ -n "$BAR" ]; then
+        printf '\r%*s\r' "$BAR_LEN" ''
+        BAR=""
+    fi
+    BAR_AT=0
+}
+
+die() {
+    end_bar
+    printf 'install: %s\n' "$*" >&2
+    exit 1
+}
+
+# `$1` bytes, in the README's units.
+bytes() {
+    awk -v b="$1" 'BEGIN {
+        if (b >= 1000000) printf "%.2f MB\n", b / 1000000
+        else if (b >= 1000) printf "%.1f KB\n", b / 1000
+        else printf "%d bytes\n", b
+    }'
+}
+
+# The size of the file `$1`, in bytes.
+size_of() { wc -c < "$1" | tr -d ' '; }
 
 # A yes-or-no question, where Enter means yes. It reads from the terminal
 # rather than stdin, because piped from the web stdin is this script, and a
 # `read` from there would take its next line as the answer. With no terminal to
 # ask, the answer is no.
 ask() {
+    drop_bar
     printf '  [Y/n] '
     if [ -t 0 ]; then reply_src=/dev/stdin; else reply_src=/dev/tty; fi
     { read -r reply < "$reply_src"; } 2>/dev/null || { reply=n; printf '\n'; }
     case "${reply:-y}" in [Nn]*) return 1 ;; esac
 }
 
-# A temporary directory, and a temporary file.
+# A temporary directory.
 #
 # `mktemp -d` with no template is a GNU extension. BSD's (which is macOS's)
 # wants either a template or `-t`, and exits with a usage message otherwise, so
 # a script that only knows the GNU spelling dies on a Mac before it has done
 # anything. Try the short form, fall back to the form both understand.
 temp_dir() { mktemp -d 2>/dev/null || mktemp -d -t tiny; }
-temp_file() { mktemp 2>/dev/null || mktemp -t tiny; }
 
 # Everything to clean up on the way out, however we leave. One EXIT trap,
 # because a second would silently replace the first. Ctrl+C and a kill exit
 # (which runs it): a handler that only cleaned up would return, and the script
-# would carry on from where it was, using the files it had just deleted.
+# would carry on from where it was, using the files it had just deleted. A
+# bar still drawn is finished first, so the shell's prompt has a line of its
+# own after a Ctrl+C.
 SRC=""
 SRC_IS_TEMP=""
-LOG=""
 ROOT=""
+WATCHER=""
 cleanup() {
+    [ -z "$WATCHER" ] || kill "$WATCHER" 2>/dev/null || true
+    end_bar
     [ -n "$SRC_IS_TEMP" ] && [ -n "$SRC" ] && rm -rf "$SRC"
-    [ -n "$LOG" ] && rm -f "$LOG"
     [ -n "$ROOT" ] && rm -rf "$ROOT"
     return 0
 }
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
-
-# Whether it is worth drawing anything that moves. A log file, a CI job or a
-# pipe gets plain lines instead: a progress bar redrawn with carriage returns
-# into a file is a single unreadable line thousands of characters long.
-tty_out() { [ -t 1 ] && [ "${TERM:-dumb}" != dumb ]; }
 
 # Put the binary at $1 in $PREFIX, over whatever tiny is already there.
 #
@@ -95,7 +213,9 @@ put_in_place() {
 put_man() {
     [ -f "$1" ] || return 0
     man_dir="$(dirname "$PREFIX")/share/man/man1"
-    { mkdir -p "$man_dir" && cp "$1" "$man_dir/tiny.1"; } 2>/dev/null || true
+    if { mkdir -p "$man_dir" && cp "$1" "$man_dir/tiny.1"; } 2>/dev/null; then
+        say "installed $man_dir/tiny.1"
+    fi
 }
 
 # --- the applications menu ---------------------------------------------------
@@ -162,8 +282,12 @@ put_menu_entry() {
         rm -f "$apps/.tiny.desktop.new"
         return 0
     fi
-    if [ -d "$1/icons" ]; then
-        { mkdir -p "$share/icons" && cp -R "$1/icons/." "$share/icons/"; } 2>/dev/null || true
+    say "installed $apps/tiny.desktop"
+    if [ -d "$1/icons" ] \
+        && { mkdir -p "$share/icons" && cp -R "$1/icons/." "$share/icons/"; } 2>/dev/null; then
+        # Smallest first, the drawing that scales to any size before them.
+        (cd "$1/icons/hicolor" 2>/dev/null && find . -type f) | sed 's#^\./##' | sort -n \
+            | while IFS= read -r icon; do say "installed $share/icons/hicolor/$icon"; done
     fi
     # Desktops that keep a cache of these, rather than looking each time,
     # are told: GNOME's of which programs open which files, GTK's of icons
@@ -171,13 +295,16 @@ put_menu_entry() {
     # it did not list), and KDE's of everything.
     if have update-desktop-database; then
         update-desktop-database -q "$apps" >/dev/null 2>&1 || true
+        say "updated the list of programs for each kind of file"
     fi
     if [ -f "$share/icons/hicolor/icon-theme.cache" ] && have gtk-update-icon-cache; then
         gtk-update-icon-cache -q -t -f "$share/icons/hicolor" >/dev/null 2>&1 || true
+        say "updated the icon cache"
     fi
     for sycoca in kbuildsycoca6 kbuildsycoca5; do
         if have "$sycoca"; then
             "$sycoca" >/dev/null 2>&1 || true
+            say "updated KDE's menu"
             break
         fi
     done
@@ -289,7 +416,8 @@ EOF
     fi
     res="$app/Contents/Resources"
     plist="$app/Contents/Info.plist"
-    mac_launcher "$(mac_terminal)" > "$res/open-tiny"
+    term="$(mac_terminal)"
+    mac_launcher "$term" > "$res/open-tiny"
     chmod +x "$res/open-tiny"
     if [ -f "$1/tiny.icns" ]; then
         cp "$1/tiny.icns" "$res/applet.icns"
@@ -327,9 +455,11 @@ EOF
         return 0
     fi
     rm -rf "$work"
+    say "installed $apps/tiny.app, which opens tiny in $term"
     lsregister=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
     if [ -x "$lsregister" ]; then
         "$lsregister" -f "$apps/tiny.app" >/dev/null 2>&1 || true
+        say "told Launchpad and Open With about it"
     fi
     MENU=1
 }
@@ -457,6 +587,7 @@ offer_extras() {
 
 # What to say once there is a binary, from either route to one.
 finish() {
+    end_bar
     offer_extras
     say ""
     say "installed $PREFIX/tiny"
@@ -500,6 +631,51 @@ finish() {
 # Building needs Rust, and on a Mac the Xcode command line tools as well (a
 # large download to try a small program), so this takes the binary the release
 # workflow built, and only builds when there is none to take.
+
+# What the README calls each machine.
+machine_name() {
+    case "$1" in
+        x86_64-unknown-linux-gnu) echo "Linux (x86_64)" ;;
+        aarch64-unknown-linux-gnu) echo "Linux (arm64)" ;;
+        x86_64-apple-darwin) echo "macOS (Intel)" ;;
+        aarch64-apple-darwin) echo "macOS (Apple silicon)" ;;
+        *) echo "$1" ;;
+    esac
+}
+
+# Fetch `$1` into the file `$2`, which the server said is `$3` bytes, the bar
+# going from `$4` to `$5` percent as it arrives.
+#
+# curl's own meter would be a second bar, so curl works quietly and a watcher
+# in the background measures the file as it grows. It stops when told, and on
+# its own should the installer be gone without telling it: a shell runs a
+# background job deaf to Ctrl+C, and it would go on drawing over the prompt.
+fetch() {
+    progress "$4" "downloading tiny"
+    if [ -n "$BAR" ] && [ "$3" -gt 0 ]; then
+        (
+            trap - EXIT TERM
+            while kill -0 "$$" 2>/dev/null; do
+                got=$({ size_of "$2"; } 2>/dev/null) || got=0
+                progress $(( $4 + ${got:-0} * ($5 - $4) / $3 )) "downloading tiny"
+                sleep 0.1 2>/dev/null || sleep 1
+            done
+        ) &
+        WATCHER=$!
+    fi
+    status=0
+    curl -fsSL "$1" -o "$2" 2>/dev/null || status=$?
+    if [ -n "$WATCHER" ]; then
+        kill "$WATCHER" 2>/dev/null || true
+        wait "$WATCHER" 2>/dev/null || true
+        WATCHER=""
+    fi
+    [ "$status" -eq 0 ] || return 1
+    progress "$5" "downloading tiny"
+}
+
+# The release's binary, put in place with its manual page and its place in
+# the menu.
 #
 # A Linux binary is linked against the C library of the system that built it,
 # and will not start on an older one, or on a different one, like Alpine's musl.
@@ -518,8 +694,8 @@ prebuilt() {
     esac
     have curl || return 1
     case "$(uname -s)" in
-        Darwin) os=apple-darwin ;;
-        Linux) os=unknown-linux-gnu ;;
+        Darwin) os=apple-darwin; menu="tiny.app" ;;
+        Linux) os=unknown-linux-gnu; menu="the applications menu" ;;
         *) return 1 ;;
     esac
     case "$(uname -m)" in
@@ -530,38 +706,69 @@ prebuilt() {
     slug=${REPO#https://github.com/}
     slug=${slug%.git}
     case "$slug" in *://*|*/*/*) return 1 ;; */*) ;; *) return 1 ;; esac
-    url="https://github.com/$slug/releases/$release/tiny-$arch-$os.tar.gz"
+    target="$arch-$os"
+    file="tiny-$target.tar.gz"
+    url="https://github.com/$slug/releases/$release/$file"
     dir="$(temp_dir)" || return 1
-    printf 'downloading tiny for %s ... ' "$arch-$os"
-    if ! curl -fsSL "$url" -o "$dir/tiny.tar.gz" 2>/dev/null; then
+    progress 0 "finding the release"
+    # Asked for first, without the file: how big it is, for the bar, and which
+    # version `latest` is, which GitHub says on the way to it.
+    head=$(curl -fsSLI "$url" 2>/dev/null | tr -d '\r') || head=""
+    size=$(printf '%s\n' "$head" \
+        | awk 'tolower($1) == "content-length:" { n = $2 } END { print n + 0 }')
+    tag=$(printf '%s\n' "$head" | awk 'tolower($1) == "location:" \
+        && match($2, /\/releases\/download\/[^\/]+\//) {
+            print substr($2, RSTART + 19, RLENGTH - 20); exit }')
+    case "$REF" in v[0-9]*) tag=$REF ;; esac
+    if [ -n "$tag" ]; then
+        say "downloading tiny ${tag#v} for $(machine_name "$target")"
+        say "  from https://github.com/$slug/releases/download/$tag"
+    else
+        say "downloading tiny for $(machine_name "$target")"
+        say "  from https://github.com/$slug/releases/$release"
+    fi
+    if ! fetch "$url" "$dir/tiny.tar.gz" "$size" 0 80; then
         say "none published for it, so building from source instead"
+        drop_bar
         rm -rf "$dir"
         return 1
     fi
+    say "  $file, $(bytes "$(size_of "$dir/tiny.tar.gz")")"
+    progress 82 "unpacking"
     if ! tar -xzf "$dir/tiny.tar.gz" -C "$dir" tiny 2>/dev/null; then
         say "could not unpack it, so building instead"
+        drop_bar
         rm -rf "$dir"
         return 1
     fi
-    if ! "$dir/tiny" --version >/dev/null 2>&1; then
+    say "unpacked $file"
+    progress 85 "checking that it runs"
+    if ! runs=$("$dir/tiny" --version 2>/dev/null); then
         say "it does not run on this system, so building from source instead"
+        drop_bar
         rm -rf "$dir"
         return 1
     fi
+    say "checked that it runs here: $runs"
+    progress 88 "putting tiny in place"
     if ! put_in_place "$dir/tiny"; then
         rm -rf "$dir"
         die "could not put tiny in $PREFIX"
     fi
+    say "installed $PREFIX/tiny ($(bytes "$(size_of "$PREFIX/tiny")"))"
     # Releases before 0.6.0 carry no manual page, and before 0.6.9 no menu
     # entry or icon.
+    progress 92 "the manual page"
     if tar -xzf "$dir/tiny.tar.gz" -C "$dir" tiny.1 2>/dev/null; then
         put_man "$dir/tiny.1"
     fi
+    progress 95 "$menu"
     if tar -xzf "$dir/tiny.tar.gz" -C "$dir" desktop 2>/dev/null; then
         put_desktop "$dir/desktop"
     fi
     rm -rf "$dir"
-    say "done"
+    progress 100 "done"
+    end_bar
 }
 
 # Running from inside a checkout means "build this", so a checkout never
@@ -614,8 +821,12 @@ if ! have cargo; then
         say "and 'rustup self uninstall' removes it again."
         ask || die "cargo is required: see https://rustup.rs"
         have curl || die "curl is required to fetch rustup"
-        curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
-            | sh -s -- -y --profile minimal --default-toolchain stable
+        progress 0 "installing Rust"
+        say "installing Rust with rustup"
+        # Into the readout, a line a step. Not writing to a terminal, rustup
+        # draws no bars of its own, and the readout's is the only one.
+        { curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
+            | sh -s -- -y --profile minimal --default-toolchain stable; } 2>&1 | lines
         PATH="$HOME/.cargo/bin:$PATH"
     fi
 fi
@@ -630,26 +841,29 @@ else
     have git || die "git is required to fetch the source"
     SRC="$(temp_dir)" || die "could not make a temporary directory"
     SRC_IS_TEMP=1
-    printf 'fetching %s (%s) ... ' "$REPO" "$REF"
+    progress 1 "fetching the source"
+    say "fetching the source: $REPO ($REF)"
     git clone --depth 1 --branch "$REF" "$REPO" "$SRC" >/dev/null 2>&1 \
-        || { printf '\n'; die "could not clone $REPO"; }
-    say "done"
+        || die "could not clone $REPO"
+    commit=$(git -C "$SRC" log -1 --oneline --no-decorate 2>/dev/null) || commit=""
+    [ -z "$commit" ] || say "  at $commit"
 fi
 
 # --- build ------------------------------------------------------------------
 
 mkdir -p "$PREFIX"
 
-# Turn cargo's running commentary into one line that moves.
+# Cargo's running commentary, into the readout a line at a time, with the bar
+# under it filling crate by crate.
 #
-# The bar is drawn with `\r` and no newline, so the whole build occupies a
-# single line however many crates go past. The field holding the crate name is
-# padded, because a shorter name has to wipe the longer one it replaced and no
-# clear-to-end-of-line escape is worth assuming.
-#
-# With no total (an old cargo, or a `cargo tree` that failed) it counts
-# instead of filling. A bar that cannot say how far along it is should say so
+# With no total (an old cargo, or a `cargo tree` that failed) the bar cannot
+# say how far along it is, so it stays put and says what is being compiled,
 # rather than invent a denominator.
+#
+# What cargo says about where it was told to install goes unshown: that is a
+# folder of the installer's own, thrown away after, and the line telling you to
+# add it to your PATH is advice nobody should take. The readout says where tiny
+# went instead.
 #
 # This was an awk script, and the bar arrived in one burst at the end of the
 # build. The output was already flushed every frame, so it was not awk's
@@ -658,97 +872,54 @@ mkdir -p "$PREFIX"
 # single rule, so nothing reached the screen until cargo had printed enough to
 # fill it, which for a build is somewhere near the end. A `while read` loop has
 # no such buffer: the shell takes one line at a time, which is what a progress
-# bar needs and is cheap at the couple of hundred lines cargo prints.
-BAR_FULL='############################'
-BAR_EMPTY='............................'
-BAR_WIDTH=28
-
-# A one-off message in the same place the bar lives. Silent when there is
-# nothing to draw on, so the log-file case stays readable.
-draw() { if tty_out; then printf '\r  %-52.52s' "$1"; fi; }
-
-# `$1` crates done of `$TOTAL`, and what is happening right now.
-bar() {
-    if [ "$TOTAL" -le 0 ]; then
-        if [ "$1" -eq 1 ]; then
-            printf '\r  %d crate   %-30.30s' "$1" "$2"
-        else
-            printf '\r  %d crates  %-30.30s' "$1" "$2"
-        fi
-        return 0
-    fi
-    p=$(( $1 * 100 / TOTAL ))
-    if [ "$p" -gt 100 ]; then p=100; fi
-    f=$(( p * BAR_WIDTH / 100 ))
-    printf '\r  [%.*s%.*s] %3d%%  %-30.30s' \
-        "$f" "$BAR_FULL" "$(( BAR_WIDTH - f ))" "$BAR_EMPTY" "$p" "$2"
-}
-
+# bar needs and is cheap at the few hundred lines cargo prints.
 watch_build() {
-    if tty_out; then
-        n=0
-        d=0
-        # `|| [ -n "$line" ]` catches a last line with no newline on the end,
-        # which `read` reports as failure even though it read something.
-        while IFS= read -r line || [ -n "$line" ]; do
-            # Cargo indents its verbs by a variable amount to line them up.
-            rest=${line#"${line%%[! ]*}"}
-            case "$rest" in
-                # The sentinel is bookkeeping, not something to show anyone.
-                tiny-install-failed*) ;;
-                Updating\ *) draw "updating the crate index" ;;
-                Downloaded\ *)
-                    d=$(( d + 1 ))
-                    if [ "$d" -eq 1 ]; then
-                        draw "fetched 1 crate"
-                    else
-                        draw "fetched $d crates"
-                    fi
-                    ;;
-                Compiling\ *)
-                    n=$(( n + 1 ))
-                    name=${rest#Compiling }
-                    name=${name%% *}
-                    # tiny is always the last crate: everything it depends on
-                    # has to exist before it can be built. So its arrival means
-                    # the only work left is the link, however few `Compiling`
-                    # lines came before it, which is the ordinary case when
-                    # the build directory is warm and the dependencies are all
-                    # still there from last time.
-                    if [ "$name" = tiny ] && [ "$TOTAL" -gt 0 ]; then
-                        bar "$(( TOTAL - 1 ))" "linking tiny"
-                    else
-                        bar "$n" "compiling $name"
-                    fi
-                    ;;
-                # The end of the build, and the only honest marker of it.
-                # `cargo install` prints `Installing tiny v0.3.1` when it
-                # *starts* as well as `Installing <path>` when it finishes, so
-                # matching on that drew a full bar before the first crate had
-                # compiled.
-                Finished\ *)
-                    # A full bar when there is a total to fill; with no total
-                    # the line is a count, and the count is what it is.
-                    if [ "$TOTAL" -gt 0 ]; then
-                        bar "$TOTAL" "installing"
-                    else
-                        bar "$n" "installing"
-                    fi
-                    ;;
-            esac
-            line=''
-        done
-        if [ "$n" -gt 0 ] || [ "$d" -gt 0 ]; then printf '\n'; fi
-    else
-        # Not a terminal: a bar redrawn with carriage returns into a log file
-        # is one unreadable line thousands of characters long. Drain it and
-        # let the log speak.
-        cat >/dev/null
-    fi
-    # The log is what actually says whether it worked: the loop's exit status
-    # is its own, and the shell has no way to reach back for cargo's through a
-    # pipe.
-    ! grep -q 'tiny-install-failed' "$LOG"
+    n=0
+    failed=""
+    # `|| [ -n "$line" ]` catches a last line with no newline on the end,
+    # which `read` reports as failure even though it read something.
+    while IFS= read -r line || [ -n "$line" ]; do
+        # Cargo indents its verbs by a variable amount to line them up.
+        rest=${line#"${line%%[! ]*}"}
+        case "$rest" in
+            # The sentinel is bookkeeping, not something to show anyone.
+            tiny-install-failed*) failed=1; line=''; continue ;;
+            Installing\ /*|Installed\ package*|"warning: be sure to add"*) line=''; continue ;;
+        esac
+        say "$line"
+        case "$rest" in
+            Updating\ *) progress "$BAR_AT" "updating the crate index" ;;
+            Downloading\ *|Downloaded\ *) progress "$BAR_AT" "fetching crates" ;;
+            Compiling\ *)
+                n=$(( n + 1 ))
+                name=${rest#Compiling }
+                name=${name%% *}
+                # tiny's own line comes partway through, when its build
+                # script starts, so it says nothing of how far along the
+                # build is. The end is near once every crate but the last
+                # few has started: what is left is mostly tiny itself,
+                # compiled last and linked whole, which takes a while and
+                # writes nothing. The count is only near, as `cargo
+                # install` picks the newest versions it may, and they need
+                # a crate or two more or fewer than the lockfile's.
+                if [ "$TOTAL" -le 0 ]; then
+                    progress 4 "compiling $name"
+                elif [ "$n" -ge $(( TOTAL - 2 )) ]; then
+                    progress 93 "compiling tiny"
+                else
+                    progress $(( 4 + n * 89 / TOTAL )) "compiling $name"
+                fi
+                ;;
+            # The end of the build, and the only honest marker of it.
+            # `cargo install` prints `Installing tiny v0.3.1` when it
+            # *starts* as well as `Installing <path>` when it finishes, so
+            # matching on that drew a full bar before the first crate had
+            # compiled.
+            Finished\ *) progress 95 "installing" ;;
+        esac
+        line=''
+    done
+    [ -z "$failed" ]
 }
 
 # How many crates the bar is counting against.
@@ -757,20 +928,17 @@ watch_build() {
 # build dependencies, no dev-dependencies) and cargo prints one `Compiling`
 # line for each. Asking cargo rather than writing a number down means the bar
 # stays right when the dependency list changes, and an old cargo that does not
-# know the command just leaves this empty, which turns the bar into a count.
-say "building (this takes a minute the first time)"
-draw "reading the dependency list"
+# know the command just leaves this empty, which leaves the bar to say what it
+# is compiling.
+progress 3 "reading the dependency list"
+say "building tiny (this takes a minute the first time)"
 TOTAL=$(cargo tree --manifest-path "$SRC/Cargo.toml" \
             -e normal,build --prefix none --no-dedupe 2>/dev/null \
         | awk 'NF' | sort -u | wc -l | tr -d ' ')
 case "$TOTAL" in ''|*[!0-9]*|0) TOTAL=0 ;; esac
+[ "$TOTAL" -eq 0 ] || say "$TOTAL crates to build"
 
-LOG="$(temp_file)" || die "could not make a temporary file"
-
-# Cargo says what it is doing on stderr, a line per crate. Reading those is
-# what turns "wait for a minute with nothing on screen" into something you can
-# watch, and the log keeps the whole of it for the failure case, where what
-# went wrong matters more than how far it got.
+# Cargo says what it is doing on stderr, a line per crate.
 #
 # The sentinel is how a POSIX shell gets the exit status of the first command
 # in a pipeline: `$?` is the last one's, and there is no `PIPESTATUS` here.
@@ -781,20 +949,24 @@ LOG="$(temp_file)" || die "could not make a temporary file"
 # binary in the prefix when the prefix happened to be called `bin`.
 build() {
     { cargo install --path "$SRC" --bin tiny --root "$ROOT" 2>&1 \
-        || echo "tiny-install-failed"; } | tee "$LOG" | watch_build
+        || echo "tiny-install-failed"; } | watch_build
 }
 
 ROOT="$(temp_dir)" || die "could not make a temporary directory"
-if ! build; then
-    # The sentinel is ours; showing it to someone whose build just failed would
-    # only be one more confusing line among the ones that matter.
-    say ""
-    grep -v 'tiny-install-failed' "$LOG" | tail -n 30 >&2
-    die "build failed: the output above says why"
-fi
+# All cargo said is on the screen already, the error with it.
+build || die "build failed: the output above says why"
 
 [ -x "$ROOT/bin/tiny" ] || die "the build finished without leaving a binary"
+progress 96 "putting tiny in place"
 put_in_place "$ROOT/bin/tiny" || die "could not put tiny in $PREFIX"
+say "installed $PREFIX/tiny ($(bytes "$(size_of "$PREFIX/tiny")"))"
+progress 97 "the manual page"
 put_man "$SRC/docs/tiny.1"
+case "$(uname -s)" in
+    Darwin) progress 98 "tiny.app" ;;
+    *) progress 98 "the applications menu" ;;
+esac
 put_desktop "$SRC/packaging/desktop"
+progress 100 "done"
+end_bar
 finish

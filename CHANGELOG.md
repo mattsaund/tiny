@@ -3,6 +3,15 @@
 Each version is a `v` tag, with ready-made binaries on its
 [release page](https://github.com/mattsaund/tiny/releases).
 
+## 0.7.4 - 2026-11-29
+
+- **The install readout.** Installing shows everything as it happens:
+  what is downloaded and from where, how big it is, and each file put in
+  place. Built from source, every crate cargo fetches and compiles goes
+  past too. One progress bar sits on the last line under it all, for the
+  whole install, and only moves forward. The same readout shows when tiny
+  updates itself.
+
 ## 0.7.3 - 2026-11-17
 
 - **Uninstalling on Windows.** `tiny --uninstall` removed everything but

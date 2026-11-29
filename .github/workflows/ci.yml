@@ -387,6 +387,54 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit 1 }
           & "$env:TINY_PREFIX\tiny.exe" --version
           if ($LASTEXITCODE -ne 0) { exit 1 }
+      # The same again in a terminal, which is where people see it: the lines
+      # of the readout with its one bar under them. Written to a log, as
+      # above, the bar is never drawn, so this is the only run of it. The
+      # terminal has no size here, so the bar takes the 80 columns it falls
+      # back on. TINY_UPDATE leaves out the question about git and ffmpeg,
+      # which nobody would be there to answer.
+      - name: Run install.sh in a terminal
+        if: runner.os != 'Windows'
+        env:
+          TINY_PREFIX: ${{ runner.temp }}/tinytty
+          TINY_UPDATE: 1
+        run: |
+          cd "$RUNNER_TEMP"
+          if [ "$RUNNER_OS" = macOS ]; then
+            script -q readout.txt sh "$GITHUB_WORKSPACE/install.sh" || echo "script exited $?"
+          else
+            script -qec "sh '$GITHUB_WORKSPACE/install.sh'" readout.txt
+          fi
+          tr '\r' '\n' < readout.txt
+          "$TINY_PREFIX/tiny" --version
+          tr '\r' '\n' < readout.txt | grep -qF '100%  done' || { echo "the bar never reached 100%"; exit 1; }
+      # A console of its own, hidden: the one the step runs in is not one.
+      - name: Run install.ps1 in a console
+        if: runner.os == 'Windows'
+        shell: powershell
+        env:
+          TINY_PREFIX: ${{ runner.temp }}\tinytty
+          TINY_UPDATE: 1
+        run: |
+          Set-Location $env:RUNNER_TEMP
+          $log = Join-Path $env:RUNNER_TEMP 'readout.txt'
+          $child = Join-Path $env:RUNNER_TEMP 'in-a-console.ps1'
+          Set-Content -Path $child -Value @(
+            "Start-Transcript -Path '$log' | Out-Null",
+            "& '$env:GITHUB_WORKSPACE\install.ps1'",
+            '$code = $global:LASTEXITCODE',
+            'Stop-Transcript | Out-Null',
+            'exit $code'
+          )
+          $p = Start-Process -FilePath powershell -WindowStyle Hidden -Wait -PassThru `
+            -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File `"$child`""
+          Get-Content $log
+          if ($p.ExitCode -ne 0) { throw "the install in a console failed ($($p.ExitCode))" }
+          & "$env:TINY_PREFIX\tiny.exe" --version
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          if (-not (Select-String -Path $log -Pattern '100%  done' -SimpleMatch -Quiet)) {
+            throw 'the bar never reached 100%'
+          }
 
   # The README leads with screenshots, and a moved file turns them into broken
   # images on the front page of the project, which is the one page everybody
