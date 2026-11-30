@@ -201,26 +201,14 @@ fn a_rename_is_a_rename_and_a_new_folder_is_a_move() {
     command(&mut app, "rename temp.txt to kept.txt");
     assert_eq!(app.status, "renamed temp.txt to kept.txt");
     command(&mut app, "move kept.txt to notes");
-    assert_eq!(
-        app.status,
-        format!(
-            "moved kept.txt to notes{}kept.txt",
-            std::path::MAIN_SEPARATOR
-        )
-    );
+    assert_eq!(app.status, "moved kept.txt to notes/kept.txt");
 }
 
 #[test]
 fn a_copy_into_another_folder_says_where_it_went() {
     let (_td, mut app) = fixture();
     command(&mut app, "copy README.md to notes");
-    assert_eq!(
-        app.status,
-        format!(
-            "copied README.md to notes{}README.md",
-            std::path::MAIN_SEPARATOR
-        )
-    );
+    assert_eq!(app.status, "copied README.md to notes/README.md");
     // Beside the one it is of, its name is enough.
     command(&mut app, "copy src/main.py to src/other.py");
     assert_eq!(app.status, "copied main.py to other.py");
