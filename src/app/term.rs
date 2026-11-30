@@ -53,7 +53,7 @@ impl App {
             self.focus_before_term = (self.focus, self.entered);
         }
         self.enter(Focus::Terminal);
-        self.status = format!("terminal, {} comes back", self.key_name(Action::Terminal));
+        self.status.clear();
     }
 
     /// The keyboard back to where it was before the terminal took it.
@@ -65,7 +65,7 @@ impl App {
             Focus::Terminal => (Focus::Tree, true),
             before => (before, entered),
         };
-        self.status = "terminal still running".into();
+        self.status.clear();
     }
 
     /// `*close terminal`: the shell goes, and whatever it was running.

@@ -31,15 +31,16 @@ fn linked_fixture() -> (tempfile::TempDir, App) {
 }
 
 #[test]
-fn the_bottom_bar_says_only_what_is_not_already_on_screen() {
+fn the_bottom_bar_is_the_controls_and_nothing_else_at_the_start() {
     let (_td, mut app) = fixture();
     let bar = screen(&mut app, 96, 14).pop().expect("a status line");
     assert!(bar.contains("| Ctrl+L map"), "dividers are pipes:\n{bar}");
     assert!(!bar.contains('\u{b7}'), "{bar}");
     assert!(
-        !bar.contains("| ? help"),
-        "the status already opens with `? for help`:\n{bar}"
+        bar.contains("| ? help"),
+        "the help key is one of the controls:\n{bar}"
     );
+    assert_eq!(app.status, "", "nothing has been done, so nothing is said");
     assert!(
         !bar.contains(": commands"),
         "there is no colon key any more:\n{bar}"
@@ -409,7 +410,7 @@ fn the_hint_names_the_window_keys_the_keymap_has() {
 #[test]
 fn a_narrow_window_drops_hints_from_the_end_and_keeps_the_first() {
     let (_td, mut app) = fixture();
-    // Too narrow for all three of the browser's hints, wide enough for two.
+    // Too narrow for all of the browser's hints, wide enough for three.
     let bar = screen(&mut app, 55, 14).pop().expect("a status line");
     assert!(bar.contains("/ search | Ctrl+G git"), "{bar}");
     assert!(!bar.contains("Ctrl+L"), "no half hint either: {bar}");

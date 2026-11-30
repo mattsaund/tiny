@@ -12,7 +12,6 @@
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
-use crate::config::keys::Action;
 use crate::text::editor::Editor;
 
 use super::App;
@@ -55,14 +54,12 @@ impl App {
     /// `Ctrl+V` in a file: what was copied, at every cursor.
     pub(super) fn paste_text(&mut self) {
         let Some((text, whole)) = self.text_clipboard.paste() else {
-            self.status = format!(
-                "nothing copied, {} copies",
-                self.key_name(Action::EditorCopy)
-            );
+            self.status = "nothing copied".into();
             return;
         };
         if let Some(ed) = self.typing_into() {
             ed.paste(&text, whole);
+            self.status = format!("pasted {}", amount(&text, whole));
         }
     }
 

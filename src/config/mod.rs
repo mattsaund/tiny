@@ -54,6 +54,40 @@ use std::path::{Path, PathBuf};
 use anyhow::{Result, anyhow};
 use serde::{Deserialize, Serialize};
 
+/// The browser's share of the window, and the git window's list of changes'.
+const BROWSER_WIDTH: f32 = 0.15;
+const GIT_WIDTH: f32 = 0.30;
+/// What `tree_width` was set to unless it had been changed, until 0.8.1.
+const OLD_TREE_WIDTH: f64 = 0.30;
+
+/// The folders search and the map do not walk into, by name. Beside what is
+/// built or downloaded: the caches that build tools keep in a folder of their
+/// own with a dot, which dotfiles being shown would have them read.
+const SEARCH_IGNORE: &[&str] = &[
+    ".git",
+    "target",
+    "node_modules",
+    ".venv",
+    "__pycache__",
+    ".cache",
+    ".dart_tool",
+    ".expo",
+    ".gradle",
+    ".mypy_cache",
+    ".next",
+    ".nuxt",
+    ".parcel-cache",
+    ".pytest_cache",
+    ".ruff_cache",
+    ".svelte-kit",
+    ".terraform",
+    ".tox",
+    ".turbo",
+    ".vs",
+];
+/// What it was until 0.8.1.
+const OLD_SEARCH_IGNORE: &[&str] = &[".git", "target", "node_modules", ".venv", "__pycache__"];
+
 /// The config file, in [`config_dir`]. There is exactly one of these.
 pub const CONF_NAME: &str = "tiny.conf";
 
@@ -117,20 +151,34 @@ pub struct Config {
     /// reaches everyone who has not overridden that action.
     pub keys: BTreeMap<String, String>,
 
-    pub show_hidden: bool,
+    /// Show the files and folders whose names begin with a dot: `.gitignore`,
+    /// `.github`, `.env`. On, as in any editor for code. Search, the map and
+    /// what Tab offers follow it. What is version control's own (`.git`) and
+    /// macOS's clutter is left out of the browser whatever this says, see
+    /// [`crate::files::tree`]. Was `show_hidden`, off unless turned on, until
+    /// 0.8.1.
+    pub hidden_files: bool,
     pub tab_width: usize,
     /// Re-read files and folders that another program changed, without being
     /// asked. Off makes `*reload` the only way the disk is looked at again.
     pub auto_reload: bool,
     /// Ask GitHub, once per run, whether a newer tiny has been released, and
-    /// offer to install it. Off leaves `*update` and `tiny --update` as the
-    /// only ways to find out, see [`crate::update`].
+    /// offer to install it. A no to that question turns it off, for good. Off
+    /// leaves the settings' Update button, `*update`, `tiny --update` and the
+    /// install line as the ways to update, see [`crate::update`].
     pub update_check: bool,
 
     /// Which side the project tree sits on.
     pub tree_side: Side,
-    /// Share of the window given to the tree, 0.1 - 0.6.
-    pub tree_width: f32,
+    /// Share of the window the browser starts with, 0.1 - 0.6. Dragging its edge
+    /// or the keys that move it change it for the session. Was `tree_width`
+    /// until 0.8.1, and a file that still says so is read, see
+    /// [`Config::read`].
+    pub browser_width: f32,
+    /// Share of the window the list of changes in the git window starts with,
+    /// 0.15 - 0.5. Its own, since it holds paths and buttons and the browser
+    /// names, and they were one setting before 0.8.1.
+    pub git_width: f32,
     /// Number the lines of a file being edited.
     pub line_numbers: bool,
     /// Beside the numbers, mark the lines changed since the last commit,
@@ -168,12 +216,13 @@ impl Default for Config {
         Self {
             default_root: home(),
             keys: BTreeMap::new(),
-            show_hidden: false,
+            hidden_files: true,
             tab_width: 4,
             auto_reload: true,
             update_check: true,
             tree_side: Side::Left,
-            tree_width: 0.30,
+            browser_width: BROWSER_WIDTH,
+            git_width: GIT_WIDTH,
             line_numbers: true,
             line_marks: true,
             glyphs: GlyphSet::Auto,
@@ -182,10 +231,7 @@ impl Default for Config {
             cursor_shape: CursorShape::Default,
             cursor_blink: true,
             syntax_theme: "base16-ocean.dark".into(),
-            search_ignore: [".git", "target", "node_modules", ".venv", "__pycache__"]
-                .iter()
-                .map(|s| s.to_string())
-                .collect(),
+            search_ignore: SEARCH_IGNORE.iter().map(|s| s.to_string()).collect(),
             prose_extensions: [
                 "md", "markdown", "mdown", "mkd", "txt", "text", "rst", "org", "adoc", "asciidoc",
                 "log",
@@ -236,9 +282,40 @@ impl Config {
         (cfg.sanitized(), warning)
     }
 
+    /// The file at `path`, with what an older tiny wrote made good.
+    ///
+    /// tiny writes every setting into the first file it makes, so a default that
+    /// changes is in every file that was made before it. A line that says the
+    /// old one is not a choice anybody made, and gives way to what each is now:
+    ///
+    /// - `tree_width` was one setting for the browser and the git window's list,
+    ///   until 0.8.1 gave the browser less room than the list. A value set by
+    ///   hand stays, for both, as it was.
+    /// - `search_ignore` was a shorter list, and one that is exactly it is the
+    ///   longer one now.
+    /// - `show_hidden` was off unless turned on, and `hidden_files` is on, so
+    ///   what it says is not looked at.
+    ///
+    /// A file that has the new names is as it says.
     fn read(path: &Path) -> Result<Self> {
         let text = fs::read_to_string(path)?;
-        Ok(toml::from_str::<Config>(&text)?)
+        let mut cfg = toml::from_str::<Config>(&text)?;
+        let table = text.parse::<toml::Table>()?;
+        let old = table
+            .get("tree_width")
+            .and_then(|v| v.as_float().or_else(|| v.as_integer().map(|n| n as f64)));
+        if let Some(old) = old.filter(|w| (w - OLD_TREE_WIDTH).abs() > 0.001) {
+            if !table.contains_key("browser_width") {
+                cfg.browser_width = old as f32;
+            }
+            if !table.contains_key("git_width") {
+                cfg.git_width = old as f32;
+            }
+        }
+        if cfg.search_ignore == OLD_SEARCH_IGNORE {
+            cfg.search_ignore = SEARCH_IGNORE.iter().map(|s| s.to_string()).collect();
+        }
+        Ok(cfg)
     }
 
     /// Write to the config path, creating the directory if needed.
@@ -260,6 +337,41 @@ impl Config {
         Ok(())
     }
 
+    /// Write one setting into the file at `path`, leaving the rest of it as it
+    /// stands: the comments, the order, and whatever else is in it.
+    ///
+    /// For an answer given outside the settings area, like a no to the update
+    /// question. [`Config::save_to`] writes the whole config, and that would
+    /// take everything unsaved in this session with it, and write over anyone's
+    /// comments.
+    ///
+    /// `value` is written as it is, so it is a plain word: `true`, `false` or a
+    /// number. The file that results has to read back with the setting as
+    /// asked, and one that does not is an error and is left untouched, not a
+    /// guess at what was meant.
+    pub fn write_setting(path: &Path, key: &str, value: &str) -> Result<()> {
+        let text = match fs::read_to_string(path) {
+            Ok(text) => text,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(e) => return Err(e.into()),
+        };
+        let edited = with_setting(&text, key, value);
+        let reads = toml::from_str::<Config>(&edited).map_err(|e| {
+            let e = e.to_string();
+            anyhow!("{CONF_NAME}: {}", e.lines().next().unwrap_or_default())
+        })?;
+        if reads.get(key).as_deref() != Some(value) {
+            return Err(anyhow!("{CONF_NAME} gives {key} a value somewhere else"));
+        }
+        if edited != text {
+            if let Some(parent) = path.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            fs::write(path, edited)?;
+        }
+        Ok(())
+    }
+
     /// How many settings differ from the shipped ones.
     ///
     /// Counted through `get`, so it walks the same list the settings area
@@ -277,14 +389,18 @@ impl Config {
     /// and bring key names written by an older tiny up to date.
     ///
     /// Run after loading a file and after every `*set`, so there is no path by
-    /// which a hand-edited `tree_width = 40` produces a tree wider than the
+    /// which a hand-edited `browser_width = 40` produces a tree wider than the
     /// window or a `tab_width = 0` produces an infinite loop.
     fn sanitized(mut self) -> Self {
         // `nan` parses as a number, and clamping leaves it as it is.
-        if !self.tree_width.is_finite() {
-            self.tree_width = Config::default().tree_width;
+        if !self.browser_width.is_finite() {
+            self.browser_width = BROWSER_WIDTH;
         }
-        self.tree_width = self.tree_width.clamp(0.10, 0.60);
+        if !self.git_width.is_finite() {
+            self.git_width = GIT_WIDTH;
+        }
+        self.browser_width = self.browser_width.clamp(0.10, 0.60);
+        self.git_width = self.git_width.clamp(0.15, 0.50);
         self.tab_width = self.tab_width.clamp(1, 16);
         keys::migrate(&mut self.keys);
         self
@@ -298,12 +414,13 @@ impl Config {
     /// The settings area shows it only beside the row under the cursor.
     pub fn settings_index() -> &'static [(&'static str, &'static str)] {
         &[
-            ("show_hidden", "dotfiles"),
+            ("hidden_files", "dotfiles like .gitignore"),
             ("tab_width", "spaces per Tab"),
             ("auto_reload", "pick up outside changes"),
             ("update_check", "ask when a new tiny is out"),
             ("tree_side", "left or right"),
-            ("tree_width", "0.1 to 0.6"),
+            ("browser_width", "how wide it starts, 0.1 to 0.6"),
+            ("git_width", "the git window's list, 0.15 to 0.5"),
             ("line_numbers", ""),
             ("line_marks", "mark lines changed since the commit"),
             ("glyphs", "auto, unicode, console or ascii"),
@@ -344,7 +461,7 @@ impl Config {
     /// what Tab offers after `*set` and its name.
     pub fn values_of(key: &str) -> &'static [&'static str] {
         match key {
-            "show_hidden" | "auto_reload" | "update_check" | "line_numbers" | "line_marks"
+            "hidden_files" | "auto_reload" | "update_check" | "line_numbers" | "line_marks"
             | "borders" | "cursor_blink" => &["true", "false"],
             "tree_side" => &["left", "right"],
             "glyphs" => &["auto", "unicode", "console", "ascii"],
@@ -365,12 +482,13 @@ impl Config {
     /// unknown setting.
     pub fn get(&self, key: &str) -> Option<String> {
         Some(match key {
-            "show_hidden" => self.show_hidden.to_string(),
+            "hidden_files" => self.hidden_files.to_string(),
             "tab_width" => self.tab_width.to_string(),
             "auto_reload" => self.auto_reload.to_string(),
             "update_check" => self.update_check.to_string(),
             "tree_side" => side_name(self.tree_side).into(),
-            "tree_width" => format!("{:.2}", self.tree_width),
+            "browser_width" => format!("{:.2}", self.browser_width),
+            "git_width" => format!("{:.2}", self.git_width),
             "line_numbers" => self.line_numbers.to_string(),
             "line_marks" => self.line_marks.to_string(),
             "glyphs" => self.glyphs.name().into(),
@@ -416,7 +534,8 @@ impl Config {
     pub fn set(&mut self, key: &str, value: &str) -> Result<()> {
         let v = value.trim();
         match key {
-            "show_hidden" => self.show_hidden = parse_bool(v)?,
+            // `show_hidden` was this setting's name before 0.8.1.
+            "hidden_files" | "show_hidden" => self.hidden_files = parse_bool(v)?,
             "tab_width" => self.tab_width = parse_num(v)?,
             "auto_reload" => self.auto_reload = parse_bool(v)?,
             "update_check" => self.update_check = parse_bool(v)?,
@@ -427,10 +546,16 @@ impl Config {
                     _ => return Err(anyhow!("tree_side must be left or right")),
                 }
             }
-            "tree_width" => {
-                self.tree_width = v
+            // `tree_width` was this setting's name before 0.8.1.
+            "browser_width" | "tree_width" => {
+                self.browser_width = v
                     .parse::<f32>()
-                    .map_err(|_| anyhow!("tree_width must be a number like 0.3"))?
+                    .map_err(|_| anyhow!("browser_width must be a number like 0.15"))?
+            }
+            "git_width" => {
+                self.git_width = v
+                    .parse::<f32>()
+                    .map_err(|_| anyhow!("git_width must be a number like 0.3"))?
             }
             "line_numbers" => self.line_numbers = parse_bool(v)?,
             "line_marks" => self.line_marks = parse_bool(v)?,
@@ -482,6 +607,74 @@ impl Config {
         *self = std::mem::take(self).sanitized();
         Ok(())
     }
+}
+
+/// `text`, a config file, with the setting `key` written as `value`: where it
+/// stands now if it is there, and otherwise at the end of the settings in no
+/// section, which is where a file's own come before the first `[header]`.
+/// Everything else comes back byte for byte.
+fn with_setting(text: &str, key: &str, value: &str) -> String {
+    let newline = if text.contains("\r\n") { "\r\n" } else { "\n" };
+    let mut top_end = text.len();
+    let mut offset = 0;
+    for line in text.split_inclusive('\n') {
+        if line.trim_start().starts_with('[') {
+            top_end = offset;
+            break;
+        }
+        offset += line.len();
+    }
+    let (top, rest) = text.split_at(top_end);
+
+    let mut out = String::with_capacity(text.len() + key.len() + value.len() + 8);
+    let mut found = false;
+    for line in top.split_inclusive('\n') {
+        if found || !gives(line, key) {
+            out.push_str(line);
+            continue;
+        }
+        found = true;
+        let body = line.trim_end_matches(['\r', '\n']);
+        let indent = &line[..line.len() - line.trim_start().len()];
+        // The value is a plain word, so a `#` after it starts a comment.
+        let comment = body
+            .find('#')
+            .map(|i| format!("  {}", body[i..].trim_end()))
+            .unwrap_or_default();
+        let ending = &line[body.len()..];
+        out.push_str(&format!("{indent}{key} = {value}{comment}{ending}"));
+    }
+    if !found {
+        // Ahead of the blank line that comes before the first section, if
+        // there is one, so the new line joins the settings above it.
+        let gap = out.split_off(out.trim_end().len());
+        if !out.is_empty() {
+            out.push_str(newline);
+        }
+        out.push_str(&format!("{key} = {value}"));
+        match (gap.is_empty(), rest.is_empty()) {
+            (false, _) => out.push_str(&gap),
+            (true, true) => out.push_str(newline),
+            (true, false) => {
+                out.push_str(newline);
+                out.push_str(newline);
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Whether a line of a config file gives `key` its value: the key and an `=`
+/// after it, with the name in quotes or not.
+fn gives(line: &str, key: &str) -> bool {
+    let line = line.trim_start();
+    [key.to_string(), format!("\"{key}\""), format!("'{key}'")]
+        .iter()
+        .any(|name| {
+            line.strip_prefix(name.as_str())
+                .is_some_and(|rest| rest.trim_start().starts_with('='))
+        })
 }
 
 fn parse_bool(v: &str) -> Result<bool> {
@@ -567,8 +760,8 @@ mod tests {
 
     #[test]
     fn partial_config_keeps_defaults_for_everything_else() {
-        let cfg: Config = toml::from_str("show_hidden = true\ntab_width = 2\n").unwrap();
-        assert!(cfg.show_hidden);
+        let cfg: Config = toml::from_str("hidden_files = false\ntab_width = 2\n").unwrap();
+        assert!(!cfg.hidden_files);
         assert_eq!(cfg.tab_width, 2);
         assert_eq!(cfg.tree_side, Side::Left);
         assert_eq!(cfg.theme.heading, "bold");
@@ -583,8 +776,11 @@ mod tests {
         assert_eq!(cfg.tree_side, Side::Right);
         cfg.set("theme.heading", "cyan bold").unwrap();
         assert_eq!(cfg.theme.heading, "cyan bold");
+        cfg.set("hidden_files", "no").unwrap();
+        assert!(!cfg.hidden_files);
+        // The name it had before 0.8.1 says the same thing.
         cfg.set("show_hidden", "yes").unwrap();
-        assert!(cfg.show_hidden);
+        assert!(cfg.hidden_files);
 
         assert!(cfg.set("no_such_key", "1").is_err());
         assert!(cfg.set("tab_width", "banana").is_err());
@@ -594,10 +790,20 @@ mod tests {
     #[test]
     fn set_clamps_values_that_would_break_the_layout() {
         let mut cfg = Config::default();
-        cfg.set("tree_width", "0.99").unwrap();
-        assert_eq!(cfg.tree_width, 0.60);
-        cfg.set("tree_width", "nan").unwrap();
-        assert_eq!(cfg.tree_width, 0.30, "not a number is not a width");
+        cfg.set("browser_width", "0.99").unwrap();
+        assert_eq!(cfg.browser_width, 0.60);
+        // The name it had before 0.8.1 says the same thing.
+        cfg.set("tree_width", "0.25").unwrap();
+        assert_eq!(cfg.browser_width, 0.25);
+        cfg.set("browser_width", "nan").unwrap();
+        assert_eq!(
+            cfg.browser_width, BROWSER_WIDTH,
+            "not a number is not a width"
+        );
+        cfg.set("git_width", "0.99").unwrap();
+        assert_eq!(cfg.git_width, 0.50);
+        cfg.set("git_width", "nan").unwrap();
+        assert_eq!(cfg.git_width, GIT_WIDTH);
         cfg.set("tab_width", "0").unwrap();
         assert_eq!(cfg.tab_width, 1);
     }
@@ -626,6 +832,245 @@ mod tests {
         let back = Config::read(&path).unwrap();
         assert_eq!(back.tree_side, Side::Right);
         assert_eq!(back.theme.link, "cyan underline");
+    }
+
+    #[test]
+    fn one_setting_is_written_where_it_stands_and_nothing_else_moves() {
+        let text = "# my settings\nshow_hidden = true\n\
+                    update_check = true   # ask me\ntab_width = 2\n\n\
+                    [theme]\ntext = \"bold\"\n";
+        assert_eq!(
+            with_setting(text, "update_check", "false"),
+            "# my settings\nshow_hidden = true\n\
+             update_check = false  # ask me\ntab_width = 2\n\n\
+             [theme]\ntext = \"bold\"\n"
+        );
+    }
+
+    #[test]
+    fn a_setting_a_file_lacks_goes_above_its_first_section() {
+        for (text, expected) in [
+            ("", "update_check = false\n"),
+            ("tab_width = 2", "tab_width = 2\nupdate_check = false\n"),
+            ("tab_width = 2\n", "tab_width = 2\nupdate_check = false\n"),
+            (
+                "tab_width = 2\n\n[theme]\ntext = \"bold\"\n",
+                "tab_width = 2\nupdate_check = false\n\n[theme]\ntext = \"bold\"\n",
+            ),
+            (
+                "[theme]\ntext = \"bold\"\n",
+                "update_check = false\n\n[theme]\ntext = \"bold\"\n",
+            ),
+            (
+                "search_ignore = [\n    \"a\",\n    \"b\",\n]\n[theme]\n",
+                "search_ignore = [\n    \"a\",\n    \"b\",\n]\nupdate_check = false\n[theme]\n",
+            ),
+        ] {
+            assert_eq!(
+                with_setting(text, "update_check", "false"),
+                expected,
+                "{text:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_setting_is_known_by_its_own_name_and_no_other() {
+        let written = |text: &str| with_setting(text, "update_check", "false");
+        // Spelled in other ways, the same setting.
+        assert_eq!(written("  update_check=true\n"), "  update_check = false\n");
+        assert_eq!(
+            written("\"update_check\" = true\n"),
+            "update_check = false\n"
+        );
+        assert_eq!(written("'update_check' = true\n"), "update_check = false\n");
+        // And not the same: a longer name, a comment, one in a section.
+        assert_eq!(
+            written("update_checks = true\n# update_check = true\n"),
+            "update_checks = true\n# update_check = true\nupdate_check = false\n"
+        );
+        assert_eq!(
+            written("[keys]\nupdate_check = \"x\"\n"),
+            "update_check = false\n\n[keys]\nupdate_check = \"x\"\n"
+        );
+    }
+
+    #[test]
+    fn windows_line_endings_stay() {
+        assert_eq!(
+            with_setting(
+                "tab_width = 2\r\nupdate_check = true\r\n",
+                "update_check",
+                "false"
+            ),
+            "tab_width = 2\r\nupdate_check = false\r\n"
+        );
+        assert_eq!(
+            with_setting("tab_width = 2\r\n\r\n[theme]\r\n", "update_check", "false"),
+            "tab_width = 2\r\nupdate_check = false\r\n\r\n[theme]\r\n"
+        );
+    }
+
+    #[test]
+    fn the_file_tiny_writes_comes_back_with_one_line_changed() {
+        let shipped = toml::to_string_pretty(&Config::default()).unwrap();
+        let edited = with_setting(&shipped, "update_check", "false");
+        let differ: Vec<(&str, &str)> = shipped
+            .lines()
+            .zip(edited.lines())
+            .filter(|(a, b)| a != b)
+            .collect();
+        assert_eq!(differ, [("update_check = true", "update_check = false")]);
+        assert_eq!(shipped.lines().count(), edited.lines().count());
+        assert!(!toml::from_str::<Config>(&edited).unwrap().update_check);
+    }
+
+    #[test]
+    fn write_setting_makes_the_file_when_there_is_none() {
+        let td = tempfile::tempdir().unwrap();
+        let path = td.path().join("made").join(CONF_NAME);
+        Config::write_setting(&path, "update_check", "false").unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "update_check = false\n");
+        let (cfg, warning) = Config::load_from(Some(&path));
+        assert!(!cfg.update_check && warning.is_none());
+        assert_eq!(cfg.tab_width, Config::default().tab_width);
+    }
+
+    #[test]
+    fn write_setting_leaves_a_file_it_cannot_make_sense_of_alone() {
+        let td = tempfile::tempdir().unwrap();
+        let path = td.path().join(CONF_NAME);
+        for text in [
+            "tab_width = = 3\n",
+            // A value of its own the edit cannot see: the name is spelled with
+            // an escape, so writing the line would make it twice.
+            "\"update\\u005fcheck\" = true\n",
+        ] {
+            fs::write(&path, text).unwrap();
+            assert!(
+                Config::write_setting(&path, "update_check", "false").is_err(),
+                "{text:?}"
+            );
+            assert_eq!(fs::read_to_string(&path).unwrap(), text, "left as it was");
+        }
+    }
+
+    #[test]
+    fn a_file_that_already_says_so_is_not_written_again() {
+        let td = tempfile::tempdir().unwrap();
+        let path = td.path().join(CONF_NAME);
+        fs::write(&path, "update_check = false\ntab_width = 2\n").unwrap();
+        let before = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
+        fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(before)
+            .unwrap();
+        Config::write_setting(&path, "update_check", "false").unwrap();
+        assert_eq!(
+            fs::metadata(&path).unwrap().modified().unwrap(),
+            before,
+            "nothing to change, so nothing written"
+        );
+    }
+
+    /// A config file holding `text`, read.
+    fn file_saying(text: &str) -> Config {
+        let td = tempfile::tempdir().unwrap();
+        let path = td.path().join(CONF_NAME);
+        fs::write(&path, text).unwrap();
+        Config::load_from(Some(&path)).0
+    }
+
+    #[test]
+    fn the_browser_starts_at_fifteen_percent() {
+        assert_eq!(Config::default().browser_width, 0.15);
+        assert_eq!(
+            Config::default().git_width,
+            0.30,
+            "the git window as it was"
+        );
+        assert_eq!(file_saying("tab_width = 2\n").browser_width, 0.15);
+    }
+
+    #[test]
+    fn the_old_default_in_a_file_gives_way_to_the_new_one() {
+        // Every file tiny made until 0.8.1 had this line in it.
+        let cfg = file_saying("tree_width = 0.3\n");
+        assert_eq!(cfg.browser_width, 0.15);
+        assert_eq!(cfg.git_width, 0.30);
+    }
+
+    #[test]
+    fn a_width_set_by_hand_stays_for_both() {
+        let cfg = file_saying("tree_width = 0.4\n");
+        assert_eq!(cfg.browser_width, 0.4, "the browser's was this");
+        assert_eq!(cfg.git_width, 0.4, "and the git window's was the same one");
+        // Wider than the list goes, so it is clamped as it was drawn.
+        assert_eq!(file_saying("tree_width = 0.6\n").git_width, 0.50);
+        // A whole number is a number.
+        assert_eq!(file_saying("tree_width = 1\n").browser_width, 0.60);
+    }
+
+    #[test]
+    fn the_new_names_are_what_they_say() {
+        let cfg = file_saying("tree_width = 0.4\nbrowser_width = 0.3\ngit_width = 0.2\n");
+        assert_eq!(cfg.browser_width, 0.3, "the old default, asked for");
+        assert_eq!(cfg.git_width, 0.2);
+        // One of them said, the other from the old.
+        let cfg = file_saying("tree_width = 0.4\nbrowser_width = 0.2\n");
+        assert_eq!((cfg.browser_width, cfg.git_width), (0.2, 0.4));
+    }
+
+    #[test]
+    fn hidden_files_are_shown_whatever_an_older_file_says() {
+        assert!(Config::default().hidden_files);
+        // The line every file had, which nobody had chosen.
+        assert!(file_saying("show_hidden = false\n").hidden_files);
+        assert!(file_saying("show_hidden = true\n").hidden_files);
+        // Said by the name it has now, it is a choice.
+        assert!(!file_saying("hidden_files = false\n").hidden_files);
+        assert!(!file_saying("show_hidden = true\nhidden_files = false\n").hidden_files);
+    }
+
+    #[test]
+    fn the_old_folders_search_skipped_give_way_to_the_longer_list() {
+        let was = "search_ignore = [\".git\", \"target\", \"node_modules\", \".venv\", \"__pycache__\"]\n";
+        let cfg = file_saying(was);
+        assert!(
+            cfg.search_ignore.iter().any(|d| d == ".next"),
+            "{:?}",
+            cfg.search_ignore
+        );
+        assert!(cfg.search_ignore.iter().any(|d| d == "target"));
+        // One of anyone's own is theirs.
+        let mine = file_saying("search_ignore = [\".git\", \"target\"]\n");
+        assert_eq!(mine.search_ignore, [".git", "target"]);
+    }
+
+    #[test]
+    fn a_file_the_last_tiny_wrote_opens_as_a_fresh_one_does() {
+        // The lines of a file that nobody had changed anything in, as 0.7.4
+        // wrote them, about what this version starts differently.
+        let cfg = file_saying(
+            "show_hidden = false\ntab_width = 4\nauto_reload = true\nupdate_check = true\n\
+             tree_side = \"left\"\ntree_width = 0.3\nline_numbers = true\n\
+             search_ignore = [\".git\", \"target\", \"node_modules\", \".venv\", \"__pycache__\"]\n",
+        );
+        let shipped = Config::default();
+        assert_eq!(cfg.hidden_files, shipped.hidden_files);
+        assert_eq!(cfg.browser_width, shipped.browser_width);
+        assert_eq!(cfg.git_width, shipped.git_width);
+        assert_eq!(cfg.search_ignore, shipped.search_ignore);
+    }
+
+    #[test]
+    fn a_saved_file_says_the_new_names_and_not_the_old() {
+        let text = toml::to_string_pretty(&file_saying("tree_width = 0.3\n")).unwrap();
+        assert!(text.contains("browser_width = 0.15"), "{text}");
+        assert!(text.contains("git_width = 0.3"), "{text}");
+        assert!(!text.contains("tree_width"), "{text}");
     }
 
     #[test]

@@ -176,7 +176,12 @@ fn shift_and_a_click_selects_to_there_and_alt_adds_a_cursor() {
     click(&mut app, at);
     click_with(&mut app, (at.0 - 7, at.1 - 4), KeyModifiers::ALT);
     assert_eq!(app.active_buffer().unwrap().others.len(), 1);
-    assert!(app.status.contains("2 cursors"), "{}", app.status);
+    assert_eq!(app.status, "added a cursor");
+    let bar = screen(&mut app, 100, 20).pop().unwrap();
+    assert!(
+        bar.contains("2 cursors"),
+        "how many is the readout's: {bar}"
+    );
     type_str(&mut app, "X");
     let text = app.active_buffer().unwrap().to_text();
     assert!(text.contains("return Xutils"), "{text}");

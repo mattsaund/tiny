@@ -406,9 +406,10 @@ fn it_fills_the_window_at_any_size_and_follows_it_when_it_changes() {
 fn a_window_too_small_to_draw_in_is_survived() {
     let mut tiny = Tiny::start("xterm-256color", 8, 3);
     std::thread::sleep(Duration::from_millis(500));
-    // Still answering: grown back, it draws.
+    // Still answering: grown back, it draws. Not a file name, which the
+    // browser of a window this wide shortens.
     tiny.resize(80, 24);
-    tiny.wait_for("README.md");
+    tiny.wait_for("BROWSER");
     tiny.quit();
 }
 
@@ -472,7 +473,7 @@ fn typing_editing_and_saving_reach_the_file() {
         tiny.send("c");
     }
     tiny.send("\x13");
-    tiny.wait_for("saved");
+    tiny.wait_for("Saved");
     let saved = std::fs::read_to_string(tiny.project.path().join("notes.md")).unwrap();
     assert!(saved.starts_with("abc# Notes"), "{saved:?}");
     // Esc on its own, back to the browser: the pane says VIEW again.
@@ -511,6 +512,39 @@ fn a_click_puts_the_cursor_where_it_lands_and_a_drag_selects() {
 }
 
 #[test]
+fn the_wheel_scrolls_code_at_once_with_the_keyboard_in_the_browser() {
+    let mut tiny = Tiny::start("xterm-256color", 100, 30);
+    tiny.wait_for("README.md");
+    let code: String = (1..=200).map(|n| format!("// line {n} here\n")).collect();
+    std::fs::write(tiny.project.path().join("long.rs"), code).unwrap();
+    tiny.wait_until("the code in the browser", |t| t.find("long.rs").is_some());
+    let row = tiny.find("long.rs").unwrap();
+    tiny.click(row);
+    tiny.wait_for("// line 1 here");
+    let top = tiny
+        .find("// line 1 here")
+        .expect("the first line on screen");
+    let line = |n: usize| format!("// line {n} here");
+    let shows = |t: &Tiny, n: usize| t.find(&line(n)) == Some(top);
+
+    // SGR's wheel: 65 a notch down and 64 one up.
+    let over = (top.0 + 4, top.1 + 10);
+    for notch in 1..=3 {
+        tiny.mouse(65, over, true);
+        tiny.wait_until(&format!("notch {notch}"), |t| shows(t, 1 + notch));
+    }
+    tiny.mouse(64, over, true);
+    tiny.wait_until("a notch back", |t| shows(t, 3));
+    // A flick of it, all in a frame or two.
+    for _ in 0..40 {
+        tiny.mouse(65, over, true);
+    }
+    tiny.wait_until("every notch of a flick", |t| shows(t, 43));
+    assert!(tiny.text().contains("VIEW"), "the keyboard never moved");
+    tiny.quit();
+}
+
+#[test]
 fn a_click_on_a_link_opens_the_note_it_names() {
     let mut tiny = Tiny::start("xterm-256color", 100, 30);
     tiny.wait_for("README.md");
@@ -533,11 +567,13 @@ fn esc_steps_out_to_pick_a_part_and_never_quits() {
     while tiny.on() != "README.md" {
         tiny.move_off("\x1b[B");
     }
-    // Out of the browser, to pick: it says so, and a second Esc is no exit.
+    // Out of the browser, to pick: the keys for that show, and a second Esc
+    // is no exit. Nothing comes of it, so there is nothing to wait for but
+    // the time a terminal needs to tell an Esc from the start of an arrow.
     tiny.send("\x1b");
     tiny.wait_for("arrows pick");
     tiny.send("\x1b");
-    tiny.wait_for("quits");
+    std::thread::sleep(Duration::from_millis(500));
     // Right picks the pane beside, and Enter goes into the file there.
     tiny.send("\x1b[C");
     tiny.wait_until("the pane picked", |t| t.text().contains("VIEW"));
@@ -559,23 +595,28 @@ fn outside_a_repository_the_git_window_says_so() {
     tiny.quit();
 }
 
+/// Among the keys on the bottom line while the shell has the keyboard, and at
+/// no other time.
+const IN_THE_SHELL: &str = "exit closes it";
+
 #[test]
 fn the_terminal_runs_a_shell_in_the_project() {
     let mut tiny = Tiny::start("xterm-256color", 100, 30);
     tiny.wait_for("README.md");
     tiny.send("\x0f");
-    tiny.wait_for("comes back");
+    tiny.wait_for(IN_THE_SHELL);
     // A word the shell has to put together, so what shows is its answer and
     // not only what was typed: every shell tiny starts joins quotes the same.
     tiny.send("echo ti\"\"ny\"\"shell\r");
     tiny.wait_for("tinyshell");
     // Ctrl+O hands the keyboard back, and the shell stays.
     tiny.send("\x0f");
-    tiny.wait_for("still running");
+    tiny.wait_until("the keyboard back", |t| !t.text().contains(IN_THE_SHELL));
+    assert!(tiny.text().contains("tinyshell"), "{}", tiny.text());
     tiny.send("\x0f");
-    tiny.wait_for("comes back");
+    tiny.wait_for(IN_THE_SHELL);
     tiny.send("exit\r");
-    tiny.wait_for("the shell exited");
+    tiny.wait_for("The shell exited");
     tiny.quit();
 }
 
@@ -584,9 +625,9 @@ fn quitting_with_the_shell_still_running_takes_it_along() {
     let mut tiny = Tiny::start("xterm-256color", 100, 30);
     tiny.wait_for("README.md");
     tiny.send("\x0f");
-    tiny.wait_for("comes back");
+    tiny.wait_for(IN_THE_SHELL);
     tiny.send("\x0f");
-    tiny.wait_for("still running");
+    tiny.wait_until("the keyboard back", |t| !t.text().contains(IN_THE_SHELL));
     // Ctrl+Q, and tiny has to be gone, shell and all, within the patience.
     tiny.quit();
 }
@@ -874,7 +915,7 @@ fn it_works_inside_tmux_and_screen() {
         tiny.send("zz");
         tiny.wait_for("zz# Notes");
         tiny.send("\x13");
-        tiny.wait_for("saved");
+        tiny.wait_for("Saved");
         let saved = std::fs::read_to_string(tiny.project.path().join("notes.md")).unwrap();
         assert!(saved.starts_with("zz# Notes"), "{name}: {saved:?}");
         tiny.quit();

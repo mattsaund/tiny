@@ -35,6 +35,7 @@ fn the_settings_area_opens_on_its_buttons() {
     let out = screen(&mut app, 96, 40).join("\n");
     assert!(out.contains("[ Keybinds ]"), "{out}");
     assert!(out.contains("[ Plugins ]"), "{out}");
+    assert!(out.contains("[ Update ]"), "{out}");
     assert!(out.contains("[ Reset ]"), "{out}");
     assert!(
         out.contains("tab_width"),
@@ -46,10 +47,10 @@ fn the_settings_area_opens_on_its_buttons() {
 fn a_hint_is_shown_for_the_row_under_the_cursor_and_no_other() {
     let (_td, mut app) = fixture();
     settings(&mut app);
-    settings_on(&mut app, "show_hidden");
+    settings_on(&mut app, "hidden_files");
     let out = screen(&mut app, 100, 40).join("\n");
     assert!(
-        out.contains("dotfiles"),
+        out.contains("dotfiles like .gitignore"),
         "the selected row says a word more:\n{out}"
     );
     assert!(!out.contains("spaces per Tab"), "the others do not:\n{out}");
@@ -78,7 +79,10 @@ fn the_plugins_button_opens_the_plugins_folder_and_keeps_the_settings_open() {
         "and handed to the desktop's file manager"
     );
     assert!(matches!(app.mode, Mode::Settings(_)), "the settings stay");
-    assert!(app.status.contains("*reload"), "{}", app.status);
+    assert_eq!(
+        app.status,
+        format!("opened {}, 0 plugins loaded", folder.display())
+    );
 }
 
 #[test]
@@ -217,7 +221,7 @@ fn resetting_the_keybinds_asks_first_and_then_restores_them() {
 
 #[test]
 fn resetting_the_settings_asks_first_and_then_restores_them() {
-    let (_td, mut app) = fixture();
+    let (_td, mut app) = fixture_with(Config::default());
     command(&mut app, "set tab_width 7");
     assert_eq!(app.config.tab_width, 7);
 
@@ -271,7 +275,7 @@ fn the_two_resets_do_not_touch_each_other() {
 
 #[test]
 fn resetting_when_nothing_has_changed_says_so() {
-    let (_td, mut app) = fixture();
+    let (_td, mut app) = fixture_with(Config::default());
     settings(&mut app);
     settings_button(&mut app, "Reset");
     app.on_key(k(KeyCode::Enter));

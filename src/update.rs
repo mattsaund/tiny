@@ -14,6 +14,10 @@
 //! A `cargo run` is somebody working on tiny, and should not be nagged about
 //! the version they are in the middle of writing.
 //!
+//! A no to the question turns `update_check` off for good, see
+//! `app::update`. After that it is only asked by somebody asking for it: the
+//! settings' Update button, `*update`, and [`run_cli`] for `tiny --update`.
+//!
 //! # Installing
 //!
 //! [`install`] runs the platform's installer (the same one-liner the README
@@ -117,6 +121,15 @@ impl Check {
             let _ = tx.send(found);
         });
         Self { answer }
+    }
+
+    /// A check that has already been answered, for the tests, which never ask
+    /// GitHub anything.
+    #[cfg(test)]
+    pub fn answered(answer: Answer) -> Self {
+        let (tx, receiver) = channel();
+        tx.send(answer).expect("the receiver is right here");
+        Self { answer: receiver }
     }
 
     /// The answer, once there is one, and `None` while it is still asking.

@@ -70,7 +70,10 @@ fn right_on_a_file_stays_in_the_browser_and_enter_opens_it() {
         app.focus == Focus::Tree && app.entered,
         "an arrow moves inside the browser, never out of it"
     );
-    assert!(app.status.contains("opens it"), "{}", app.status);
+    assert_eq!(
+        app.status, "",
+        "and how to open it is not said: it is a hint"
+    );
     app.on_key(k(KeyCode::Enter));
     assert!(app.editing(), "Enter opens the file");
     type_str(&mut app, "x");

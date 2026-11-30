@@ -159,7 +159,7 @@ mod term;
 mod update;
 mod watch;
 
-pub use self::actions::{TREE_WIDTH_MAX, TREE_WIDTH_MIN};
+pub use self::actions::{GIT_WIDTH_MAX, GIT_WIDTH_MIN, TREE_WIDTH_MAX, TREE_WIDTH_MIN};
 pub use self::bar::completion_for;
 pub use self::mode::{
     BUTTONS, Bar, ConfirmKind, Focus, KEYBIND_BUTTONS, Keybinds, Mode, Settings, Window,
@@ -297,9 +297,10 @@ pub struct App {
     /// A newer version the check found, waiting for a moment it can be asked
     /// about without catching a keystroke meant for something else.
     update_found: Option<String>,
-    /// The check was asked for with `*update`, so its answer is reported
-    /// whatever it is, and the question goes up wherever you are.
-    update_by_hand: bool,
+    /// Who asked for the check that is out, or for the version it found: the
+    /// start of tiny, or the person, whose answer is then reported whatever
+    /// it is.
+    update_asker: update::Asker,
     /// The version to install once tiny has quit, set by a `y` to the update
     /// question, and read by `main` after the terminal is handed back.
     pub update_on_exit: Option<String>,
@@ -443,15 +444,15 @@ impl App {
         let (highlighter, theme_warning) = Highlighter::with_theme(&config.syntax_theme);
         let keyboard = Keyboard::default();
         let (keymap, keys_warning) = Keymap::new(&config.keys, keyboard);
-        let tree = Tree::new(root, config.show_hidden);
+        let tree = Tree::new(root, config.hidden_files);
         let rows = tree.flatten();
         let host = Host::default();
         let palette = palette_for(&config, &host);
 
         let opening = if target.created {
-            "new project, ? for help".to_string()
+            format!("created the folder {}", display_name(&target.root))
         } else {
-            "? for help".to_string()
+            String::new()
         };
         let mut app = Self {
             tree,
@@ -491,7 +492,7 @@ impl App {
             tree_hidden: false,
             update_check: None,
             update_found: None,
-            update_by_hand: false,
+            update_asker: update::Asker::Start,
             update_on_exit: None,
             names: None,
             replace_count: None,
@@ -679,18 +680,10 @@ impl App {
                 // In the list, ready to stage: the window is opened to be used.
                 self.git.entered = true;
                 self.refresh_git();
-                self.status = match &self.git.error {
-                    Some(e) => e.clone(),
-                    None if self.git.status.is_clean() => {
-                        format!(
-                            "{}, nothing to commit",
-                            self.git.status.branch.summary(self.palette.glyphs.arrow)
-                        )
-                    }
-                    None => self.git.status.branch.summary(self.palette.glyphs.arrow),
-                };
+                // What is wrong, if anything is, the window itself says.
+                self.status.clear();
             }
-            Window::Main => self.status = "back to the browser".into(),
+            Window::Main => self.status.clear(),
         }
     }
 
@@ -708,7 +701,7 @@ impl App {
         self.status = if view.graph.nodes.is_empty() {
             "nothing on the map yet".into()
         } else {
-            format!("map: {}", view.summary())
+            String::new()
         };
         self.map = Some(view);
     }
@@ -731,7 +724,7 @@ impl App {
         search::Opts {
             max_results: search::MAX_RESULTS,
             ignore: self.config.search_ignore.clone(),
-            show_hidden: self.config.show_hidden,
+            show_hidden: self.config.hidden_files,
         }
     }
 }

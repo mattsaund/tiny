@@ -55,6 +55,9 @@ use crate::text::highlight::Highlighter;
 pub enum Intent {
     /// Handled internally; nothing for `App` to do.
     None,
+    /// A kind of connection was turned on or off: what it is called, and
+    /// which.
+    Turned(&'static str, bool),
     /// Leave the map and go back to the tree.
     Close,
     /// Open this file in the editor, closing the map.
@@ -115,6 +118,9 @@ pub fn kind_index(kind: EdgeKind) -> usize {
         EdgeKind::Reference => 3,
     }
 }
+
+/// What each kind of connection is called, in the order of [`kind_index`].
+const KIND_NAMES: [&str; 4] = ["wikilinks", "links", "calls", "references"];
 
 /// What to call each file in a list of names: its name, or as much of the end
 /// of its path as tells it apart from the files that share the name, so a
@@ -453,10 +459,10 @@ impl Map {
             Action::Down => self.move_towards(0.0, -1.0),
             Action::MapNext => self.cycle(true),
             Action::MapPrevious => self.cycle(false),
-            Action::MapWikilinks => self.toggle_kind(0),
-            Action::MapLinks => self.toggle_kind(1),
-            Action::MapCalls => self.toggle_kind(2),
-            Action::MapReferences => self.toggle_kind(3),
+            Action::MapWikilinks => return self.toggle_kind(0),
+            Action::MapLinks => return self.toggle_kind(1),
+            Action::MapCalls => return self.toggle_kind(2),
+            Action::MapReferences => return self.toggle_kind(3),
             Action::Refresh => return Intent::Rebuild,
             _ => {}
         }
@@ -481,9 +487,16 @@ impl Map {
 
     /// Turn one kind of connection on or off. No file is hidden by it (see
     /// [`Map::node_visible`]), so the cursor stays where it is.
-    fn toggle_kind(&mut self, i: usize) {
+    fn toggle_kind(&mut self, i: usize) -> Intent {
         self.kinds[i] = !self.kinds[i];
         self.recount();
+        Intent::Turned(KIND_NAMES[i], self.kinds[i])
+    }
+
+    /// How many files are on the map, and how many of them the filter shows.
+    pub fn count(&self) -> (usize, usize) {
+        let shown = self.shown.iter().filter(|s| **s).count();
+        (self.graph.nodes.len(), shown)
     }
 
     /// Count the connections drawn, for the title.
@@ -500,13 +513,13 @@ impl Map {
 
     /// One-line summary for the pane title.
     pub fn summary(&self) -> String {
-        let shown = self.shown.iter().filter(|s| **s).count();
+        let (all, shown) = self.count();
         // Connections, not edges: the picture draws one line per pair of
         // files, so counting per-symbol edges here would promise lines that
         // are not there.
         let links = self.links_drawn;
-        let hidden = self.graph.nodes.len() - shown;
-        let mut out = format!("{shown}/{} files | {links} links", self.graph.nodes.len());
+        let hidden = all - shown;
+        let mut out = format!("{shown}/{all} files | {links} links");
         if hidden > 0 {
             out.push_str(&format!(" | {hidden} hidden"));
         }

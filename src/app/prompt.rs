@@ -36,7 +36,7 @@ impl App {
                 ConfirmKind::Replace { find, replace } => self.do_replace(&find, &replace),
                 ConfirmKind::ResetSettings => self.do_reset_settings(),
                 ConfirmKind::ResetKeybinds => self.do_reset_keybinds(),
-                ConfirmKind::Update(version) => self.begin_update(version),
+                ConfirmKind::Update { version, .. } => self.begin_update(version),
                 ConfirmKind::DeleteBranch { name, force } => self.do_delete_branch(&name, force),
                 ConfirmKind::DeleteRemoteBranch(name) => self.do_delete_remote_branch(&name),
                 ConfirmKind::Merge(name) => self.do_merge(&name),
@@ -53,7 +53,15 @@ impl App {
                 match c.kind {
                     ConfirmKind::ResetSettings => self.mode = Mode::Settings(Settings::default()),
                     ConfirmKind::ResetKeybinds => self.mode = Mode::Keybinds(Keybinds::default()),
-                    ConfirmKind::Update(_) => return self.decline_update(),
+                    // Esc puts the question away, and `n` answers it for
+                    // good.
+                    ConfirmKind::Update { from_settings, .. } => {
+                        return if key.code == KeyCode::Esc {
+                            self.postpone_update(from_settings)
+                        } else {
+                            self.decline_update(from_settings)
+                        };
+                    }
                     // Staying, after all, so an update that was waiting on
                     // the way out is not something a later Ctrl+Q should do.
                     ConfirmKind::QuitUnsaved => self.update_on_exit = None,
@@ -79,7 +87,7 @@ impl App {
         // Which also shows or hides dotfiles again, if that changed.
         self.apply_config();
         self.mode = Mode::Settings(Settings::default());
-        self.status = "settings reset, Ctrl+S to write it".into();
+        self.status = "reset the settings".into();
     }
 
     /// Put every key back, keeping the settings.
@@ -87,7 +95,7 @@ impl App {
         self.config.keys.clear();
         self.apply_config();
         self.mode = Mode::Keybinds(Keybinds::default());
-        self.status = "keybinds reset, Ctrl+S to write it".into();
+        self.status = "reset the keybinds".into();
     }
 
     /// Carry out a confirmed project-wide replace.

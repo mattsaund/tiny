@@ -64,15 +64,11 @@ impl App {
             Some(keys) => {
                 let n = keys.len();
                 self.recorded = keys;
-                self.status = format!(
-                    "recorded {n} key{}, {} plays them",
-                    plural(n),
-                    self.key_name(Action::MacroPlay)
-                );
+                self.status = format!("recorded {n} key{}", plural(n));
             }
             None => {
                 self.recording = Some(Vec::new());
-                self.status = format!("recording, {} stops", self.key_name(Action::MacroRecord));
+                self.status = "started recording".into();
             }
         }
     }
@@ -80,17 +76,11 @@ impl App {
     /// `Ctrl+P`, or `*play` with a count: what was recorded, `times` over.
     pub(super) fn play_macro(&mut self, times: usize) {
         if self.recording.is_some() {
-            self.status = format!(
-                "still recording, {} stops",
-                self.key_name(Action::MacroRecord)
-            );
+            self.status = "still recording".into();
             return;
         }
         if self.recorded.is_empty() {
-            self.status = format!(
-                "nothing recorded, {} starts",
-                self.key_name(Action::MacroRecord)
-            );
+            self.status = "nothing recorded".into();
             return;
         }
         if self.playing {
@@ -111,6 +101,8 @@ impl App {
             }
         }
         self.playing = false;
+        // One play ends as the last key it played does, and says what that
+        // one did. Several are many things, so they are counted.
         if times > 1 {
             self.status = format!("played {times} times");
         }

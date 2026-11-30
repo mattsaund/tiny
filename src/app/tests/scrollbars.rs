@@ -192,13 +192,13 @@ fn a_page_being_read_scrolls_by_its_own_rows() {
 fn the_browsers_edge_is_still_taken_beside_its_bar() {
     let (_td, mut app) = long_project();
     let hit = bar(&mut app, |s| *s == Scrolls::Browser);
-    let width = app.config.tree_width;
+    let width = app.config.browser_width;
     // The view's border, beside the bar, is the line between them.
     let y = hit.top + 2;
     press(&mut app, (hit.x + 1, y));
     drag(&mut app, (hit.x + 6, y));
     release(&mut app, (hit.x + 6, y));
-    assert!(app.config.tree_width > width, "the browser is wider");
+    assert!(app.config.browser_width > width, "the browser is wider");
     assert_eq!(app.tree_scroll, 0, "and nothing scrolled");
 }
 

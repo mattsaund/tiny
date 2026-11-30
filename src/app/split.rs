@@ -43,8 +43,7 @@
 
 use ratatui::layout::Rect;
 
-use crate::config::keys::Action;
-use crate::text::editor::View;
+use crate::text::editor::{Editor, View};
 use crate::text::highlight::Resume;
 
 use super::App;
@@ -396,7 +395,7 @@ impl App {
         if self.window != Window::Main {
             self.show_window(Window::Main);
             if self.split.is_some() {
-                self.status = format!("{} panes", self.pane_count());
+                self.status.clear();
                 return;
             }
         }
@@ -451,11 +450,7 @@ impl App {
         split.layout.split(split.live, new, stacked);
         split.pinned.push((split.live, copy));
         split.live = new;
-        self.status = format!(
-            "{} panes, {} moves between them",
-            self.pane_count(),
-            self.key_name(Action::NextPane),
-        );
+        self.status = format!("split, {} panes", self.pane_count());
     }
 
     /// `*close`: the pane with the keyboard goes, and the one before it takes
@@ -490,7 +485,7 @@ impl App {
             self.status = "only one pane".into();
             return;
         }
-        self.status = "one pane".into();
+        self.status = "closed the other panes".into();
     }
 
     /// The keyboard to pane `id`.
@@ -525,10 +520,7 @@ impl App {
         // would open it in another program, and moving between panes is not
         // asking to open anything.
         self.focus = Focus::Editor;
-        self.status = match self.preview.path() {
-            Some(path) => display_name(path),
-            None => "an empty pane".into(),
-        };
+        self.status.clear();
     }
 
     /// Make a pane set aside the live one again: the browser's cursor goes to
@@ -611,34 +603,42 @@ impl App {
     }
 
     /// One notch of the wheel over pane `id`, which does not have the
-    /// keyboard.
-    ///
-    /// Moves that pane and nothing else. A file with a buffer moves by its
-    /// cursor, the way the live editor does, so the view cannot be left
-    /// somewhere the cursor would snap it back from; anything else scrolls.
+    /// keyboard: that pane scrolls by a row, and nothing else moves.
     pub(super) fn scroll_pinned(&mut self, id: usize, down: bool) {
-        let Some(pane) = self.pinned_mut(id) else {
+        // Drawn as lines or as a page, as the last frame had it.
+        let lines = self
+            .last_panes
+            .iter()
+            .find(|pane| pane.pinned == Some(id))
+            .and_then(|pane| pane.text.as_ref())
+            .map(|text| usize::from(text.area.height));
+        if let Some(rows) = lines {
+            return self.in_pinned(id, |ed| ed.scroll_line(down, rows));
+        }
+        // A page scrolls by its own count. Drawing keeps it inside the page.
+        if let Some(pane) = self.pinned_mut(id) {
+            pane.preview_scroll = if down {
+                pane.preview_scroll + 1
+            } else {
+                pane.preview_scroll.saturating_sub(1)
+            };
+        }
+    }
+
+    /// Do something where pane `id`, set aside, is in its file.
+    fn in_pinned(&mut self, id: usize, what: impl FnOnce(&mut Editor)) {
+        let pane = self
+            .split
+            .as_mut()
+            .and_then(|s| s.pinned.iter_mut().find(|(p, _)| *p == id));
+        let Some((_, pane)) = pane else {
             return;
         };
-        // A note set aside is drawn rendered, which scrolls by its own count
-        // and has no cursor to move. Drawing clamps both.
-        let rendered = matches!(&pane.preview, Preview::Buffer { kind, .. } if kind.reads_first());
-        match (&mut pane.view, rendered) {
-            (Some(view), false) => {
-                view.cursor_line = if down {
-                    view.cursor_line + 1
-                } else {
-                    view.cursor_line.saturating_sub(1)
-                };
-            }
-            _ => {
-                pane.preview_scroll = if down {
-                    pane.preview_scroll + 1
-                } else {
-                    pane.preview_scroll.saturating_sub(1)
-                };
-            }
-        }
+        let ed = pane.preview.path().and_then(|p| self.buffers.get_mut(p));
+        let (Some(ed), Some(view)) = (ed, pane.view.take()) else {
+            return;
+        };
+        pane.view = Some(ed.in_view(view, what));
     }
 }
 

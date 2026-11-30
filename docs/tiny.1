@@ -5,7 +5,7 @@
 .\"
 .\" A test in src/main.rs reads this against the keymap and the options, so a
 .\" key or an option that changes without changing here fails the build.
-.TH TINY 1 2026-11-29 "tiny 0.7.4" "User Commands"
+.TH TINY 1 2026-11-30 "tiny 0.8.1" "User Commands"
 .SH NAME
 tiny \- an IDE, text editor, knowledge manager and file browser in the \%terminal
 .SH SYNOPSIS
@@ -80,6 +80,13 @@ Ctrl+T shows the browser.
 Installs the newest release, if there is one.
 A tiny your package manager installed, from the AUR say, is left for it to
 update.
+.IP
+tiny asks about a new release as it starts.
+A no to that is for good: it does not ask again, unless update_check is turned
+back on in the settings.
+Esc puts the question away until the next start.
+The settings have an Update button that asks whenever it is pressed, whatever was
+said to the question.
 .TP
 .B \-\-config
 Prints where the config file is.
@@ -206,7 +213,7 @@ Paste it into the folder the cursor is in.
 In Windows Terminal, which keeps Ctrl+V for itself, this is Ctrl+P.
 .TP
 .B .
-Show or hide hidden files.
+Show or hide hidden files, which show to begin with.
 .TP
 .B "<, >"
 Narrower or wider.
@@ -306,6 +313,7 @@ the border between two panes or above the terminal, and in the git window
 the list's edge and the border between the two halves of a diff.
 Neither part is made smaller than leaves room for what it holds.
 The wheel scrolls whatever it is over, whichever part the keyboard is in.
+Over the file being typed in it moves the cursor.
 A program in the terminal that asks for the mouse gets it there.
 .PP
 The browser, a file and the parts of the git window show a scrollbar on

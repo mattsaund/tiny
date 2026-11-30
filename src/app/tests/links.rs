@@ -72,7 +72,10 @@ fn a_click_on_a_link_in_a_note_being_read_opens_what_it_names() {
 
 #[test]
 fn a_link_up_a_folder_opens_the_file_there() {
-    let (td, mut app) = fixture();
+    let (td, mut app) = fixture_with(Config {
+        hidden_files: false,
+        ..roomy()
+    });
     fs::write(td.path().join("top.md"), "# Top\n").unwrap();
     fs::write(
         td.path().join("notes/up.md"),
@@ -91,7 +94,7 @@ fn a_link_up_a_folder_opens_the_file_there() {
         "{opened:?} {}",
         app.status
     );
-    assert!(!app.config.show_hidden, "a `..` is not a hidden folder");
+    assert!(!app.config.hidden_files, "a `..` is not a hidden folder");
 }
 
 #[test]

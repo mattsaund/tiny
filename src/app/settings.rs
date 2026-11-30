@@ -92,8 +92,8 @@ impl App {
             }
             self.forget_highlighting();
         }
-        if self.tree.show_hidden() != self.config.show_hidden {
-            self.tree.set_show_hidden(self.config.show_hidden);
+        if self.tree.show_hidden() != self.config.hidden_files {
+            self.tree.set_show_hidden(self.config.hidden_files);
             self.rebuild_rows();
         }
         warning
@@ -113,7 +113,7 @@ impl App {
 
     pub(super) fn open_settings(&mut self) {
         self.mode = Mode::Settings(Settings::default());
-        self.status = "settings".into();
+        self.status.clear();
     }
 
     /// Keys for the settings overlay.
@@ -161,9 +161,7 @@ impl App {
                 return;
             }
             match key.code {
-                KeyCode::Esc => {
-                    self.status = "unchanged".into();
-                }
+                KeyCode::Esc => self.status.clear(),
                 KeyCode::Enter => {
                     let key_name = setting_at(s.selected).map(|r| r.0).unwrap_or("");
                     match self.config.set(key_name, &buf) {
@@ -191,24 +189,32 @@ impl App {
         }
         match key.code {
             KeyCode::Esc => {
-                self.status = "closed".into();
+                self.status.clear();
                 return;
             }
             KeyCode::Char('s') if ctrl => self.write_config(),
-            KeyCode::Enter => match s.selected {
-                0 => {
+            KeyCode::Enter => match BUTTONS.get(s.selected).copied() {
+                Some("Keybinds") => {
                     self.mode = Mode::Keybinds(Keybinds::default());
-                    self.status = "keybinds".into();
+                    self.status.clear();
                     return;
                 }
                 // The folder opens beside tiny, and the settings stay open.
-                1 => self.open_plugins_folder(),
-                2 => {
+                Some("Plugins") => self.open_plugins_folder(),
+                // The question goes up over the settings, which it comes back
+                // to, so it has to find them open.
+                Some("Update") => {
+                    self.mode = Mode::Settings(s);
+                    self.update_from_settings();
+                    return;
+                }
+                Some("Reset") => {
                     self.confirm_reset_settings();
                     return;
                 }
-                row => {
-                    let key_name = setting_at(row).map(|r| r.0).unwrap_or("");
+                Some(label) => unreachable!("the settings have no button {label}"),
+                None => {
+                    let key_name = setting_at(s.selected).map(|r| r.0).unwrap_or("");
                     let current = self.config.get(key_name).unwrap_or_default();
                     s.cursor = current.chars().count();
                     s.editing = Some(current);
@@ -284,7 +290,7 @@ impl App {
             KeyCode::Esc => {
                 // Back to where this was opened from, not out to the tree.
                 self.mode = Mode::Settings(Settings::default());
-                self.status = "settings".into();
+                self.status.clear();
                 return;
             }
             KeyCode::Char('s') if ctrl => self.write_config(),
@@ -304,8 +310,7 @@ impl App {
                     return;
                 }
                 kb.capturing = true;
-                let action = actions[kb.selected - KEYBIND_BUTTONS.len()];
-                self.status = format!("press a key for {}", action.name());
+                self.status.clear();
             }
             _ => {}
         }

@@ -366,10 +366,10 @@ fn no_alt_key_does_anything_at_all() {
         alt(KeyCode::Char('-')),
         alt(KeyCode::Char('=')),
     ] {
-        let before = (app.selected, app.config.tree_width);
+        let before = (app.selected, app.config.browser_width);
         app.on_key(key);
         assert_eq!(
-            (app.selected, app.config.tree_width),
+            (app.selected, app.config.browser_width),
             before,
             "{key:?} still does something"
         );
@@ -527,17 +527,17 @@ fn dotfiles_are_a_browser_key_and_a_setting() {
     editing(&mut app);
     app.on_key(ctrl('.'));
     assert!(
-        !app.config.show_hidden,
+        app.config.hidden_files,
         "ctrl+. is gone: no terminal can send it without the keyboard protocol"
     );
 
     // From a file, the setting is the way; from the browser, one key.
-    command(&mut app, "set show_hidden true");
-    assert!(app.config.show_hidden);
+    command(&mut app, "set hidden_files false");
+    assert!(!app.config.hidden_files);
     into_browser(&mut app);
     app.on_key(ch('.'));
     assert!(
-        !app.config.show_hidden,
+        app.config.hidden_files,
         "and the browser key toggles it back"
     );
 }
@@ -577,7 +577,7 @@ fn no_arrow_resizes_the_browser() {
     // module docs in `config::keys`. `Ctrl` with one used to be the
     // exception, and on a Mac it switches Spaces instead of reaching tiny.
     let (_td, mut app) = fixture();
-    let width = app.config.tree_width;
+    let width = app.config.browser_width;
     for key in [
         k(KeyCode::Left),
         alt(KeyCode::Left),
@@ -592,7 +592,7 @@ fn no_arrow_resizes_the_browser() {
     ] {
         app.on_key(key);
         assert_eq!(
-            app.config.tree_width, width,
+            app.config.browser_width, width,
             "an arrow moved the pane edge: {key:?}"
         );
     }
@@ -607,11 +607,11 @@ fn no_arrow_resizes_the_browser() {
 #[test]
 fn angle_brackets_size_the_browser_from_the_browser() {
     let (_td, mut app) = fixture();
-    let width = app.config.tree_width;
+    let width = app.config.browser_width;
     app.on_key(ch('<'));
-    assert!(app.config.tree_width < width, "narrower");
+    assert!(app.config.browser_width < width, "narrower");
     app.on_key(ch('>'));
-    assert_eq!(app.config.tree_width, width, "and back");
+    assert_eq!(app.config.browser_width, width, "and back");
 }
 
 #[test]
@@ -620,11 +620,11 @@ fn ctrl_with_an_arrow_is_a_word_motion_once_the_keyboard_is_in_a_file() {
     // desktop does not take them.
     let (_td, mut app) = fixture();
     editing(&mut app);
-    let width = app.config.tree_width;
+    let width = app.config.browser_width;
     let start = app.active_buffer().map(|e| e.cursor_col);
 
     app.on_key(ctrl_key(KeyCode::Right));
-    assert_eq!(app.config.tree_width, width, "the pane did not move");
+    assert_eq!(app.config.browser_width, width, "the pane did not move");
     assert_ne!(
         app.active_buffer().map(|e| e.cursor_col),
         start,
@@ -682,11 +682,11 @@ fn the_browser_never_grows_past_what_the_config_would_accept() {
     // reach but the config would clamp is one that changes by itself on the
     // next restart.
     assert!(
-        app.config.tree_width <= 0.60,
+        app.config.browser_width <= 0.60,
         "stopped at {}",
-        app.config.tree_width
+        app.config.browser_width
     );
-    assert!(app.config.tree_width > 0.5, "and it got most of the way");
+    assert!(app.config.browser_width > 0.5, "and it got most of the way");
 }
 
 // ---- the keys a Mac can actually send --------------------------------------

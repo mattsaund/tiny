@@ -81,6 +81,186 @@ fn the_wheel_moves_the_cursor_in_a_file_being_edited() {
     assert_eq!(app.active_buffer().unwrap().cursor_line, 0);
 }
 
+/// The fixture and `long.rs`, two hundred lines of code, under the browser's
+/// cursor: shown in the view, with the keyboard in the browser.
+fn looking_at_code() -> (tempfile::TempDir, App) {
+    let (td, mut app) = fixture();
+    let lines: String = (1..=200).map(|n| format!("// line {n} here\n")).collect();
+    fs::write(td.path().join("long.rs"), lines).unwrap();
+    command(&mut app, "reload");
+    select(&mut app, "long.rs");
+    assert_eq!((app.focus, app.entered), (Focus::Tree, true));
+    joined(&mut app);
+    (td, app)
+}
+
+/// The line numbers the view shows, first and last, off the screen.
+fn lines_shown(app: &mut App) -> (usize, usize) {
+    let out = joined(app);
+    let lines: Vec<usize> = out
+        .lines()
+        .filter_map(|row| row.split_once("// line "))
+        .filter_map(|(_, rest)| rest.split_once(" here"))
+        .filter_map(|(n, _)| n.parse().ok())
+        .collect();
+    (lines[0], lines[lines.len() - 1])
+}
+
+#[test]
+fn the_wheel_over_code_scrolls_it_at_once_with_the_keyboard_in_the_browser() {
+    let (_td, mut app) = looking_at_code();
+    let (first, last) = lines_shown(&mut app);
+    assert_eq!(first, 1);
+
+    // No cursor is drawn in the view, so a notch that moved one, and scrolled
+    // once it reached an edge, was a screenful of notches that did nothing.
+    for notch in 1..=5 {
+        app.on_scroll(true, 60, 5);
+        assert_eq!(
+            lines_shown(&mut app),
+            (first + notch, last + notch),
+            "notch {notch}"
+        );
+    }
+    // Nor does turning round cost a screenful.
+    app.on_scroll(false, 60, 5);
+    assert_eq!(lines_shown(&mut app), (first + 4, last + 4));
+    app.on_scroll(true, 60, 5);
+    assert_eq!(lines_shown(&mut app), (first + 5, last + 5));
+    assert_eq!(app.focus, Focus::Tree, "the keyboard stays in the browser");
+}
+
+#[test]
+fn every_notch_counts_when_several_come_before_a_frame() {
+    let (_td, mut app) = looking_at_code();
+    let (first, last) = lines_shown(&mut app);
+    for _ in 0..30 {
+        app.on_scroll(true, 60, 5);
+    }
+    assert_eq!(lines_shown(&mut app), (first + 30, last + 30));
+    for _ in 0..7 {
+        app.on_scroll(false, 60, 5);
+    }
+    assert_eq!(lines_shown(&mut app), (first + 23, last + 23));
+}
+
+#[test]
+fn the_wheel_over_code_stops_at_both_ends() {
+    let (_td, mut app) = looking_at_code();
+    let (first, last) = lines_shown(&mut app);
+    app.on_scroll(false, 60, 5);
+    assert_eq!(lines_shown(&mut app), (first, last), "at the top already");
+
+    for _ in 0..500 {
+        app.on_scroll(true, 60, 5);
+    }
+    assert_eq!(
+        lines_shown(&mut app),
+        (200 - (last - first), 200),
+        "the last line at the bottom, and no blank below it"
+    );
+    // The notches spent past the end are not paid back.
+    app.on_scroll(false, 60, 5);
+    assert_eq!(lines_shown(&mut app), (199 - (last - first), 199));
+}
+
+#[test]
+fn a_file_that_fits_does_not_scroll() {
+    let (_td, mut app) = fixture();
+    select(&mut app, "main.py");
+    let before = joined(&mut app);
+    app.on_scroll(true, 60, 5);
+    assert_eq!(joined(&mut app), before);
+    assert!(
+        app.active_buffer().unwrap().untouched(),
+        "and is as it was opened"
+    );
+}
+
+#[test]
+fn going_into_code_after_the_wheel_has_the_cursor_on_screen() {
+    let (_td, mut app) = looking_at_code();
+    for _ in 0..50 {
+        app.on_scroll(true, 60, 5);
+    }
+    let shown = lines_shown(&mut app);
+    app.on_key(k(KeyCode::Enter));
+    assert!(app.editing());
+    assert_eq!(lines_shown(&mut app), shown, "what you scrolled to stays");
+    let line = app.active_buffer().unwrap().cursor_line + 1;
+    assert!((shown.0..=shown.1).contains(&line), "{line} in {shown:?}");
+}
+
+#[test]
+fn the_cursor_stays_where_it_was_while_it_is_in_what_is_shown() {
+    let (_td, mut app) = looking_at_code();
+    app.on_key(k(KeyCode::Enter));
+    for _ in 0..10 {
+        app.on_key(k(KeyCode::Down));
+    }
+    joined(&mut app);
+    into_browser(&mut app);
+    joined(&mut app);
+
+    app.on_scroll(true, 60, 5);
+    app.on_scroll(true, 60, 5);
+    let ed = app.active_buffer().unwrap();
+    assert_eq!(
+        (ed.scroll_y, ed.cursor_line),
+        (2, 10),
+        "only the view moved"
+    );
+}
+
+#[test]
+fn the_wheel_scrolls_code_while_only_picking_or_with_the_bar_open() {
+    let (_td, mut app) = looking_at_code();
+    // The outline on the view, the keyboard in none of them.
+    app.on_key(k(KeyCode::Esc));
+    app.on_key(k(KeyCode::Right));
+    assert_eq!((app.focus, app.entered), (Focus::Editor, false));
+    let (first, last) = lines_shown(&mut app);
+    app.on_scroll(true, 60, 12);
+    assert_eq!(lines_shown(&mut app), (first + 1, last + 1));
+
+    // In the file, with the search bar open over it: the keyboard is the
+    // bar's, and no cursor is drawn in the file.
+    app.on_key(k(KeyCode::Enter));
+    app.on_key(ctrl('f'));
+    let (first, last) = lines_shown(&mut app);
+    app.on_scroll(true, 60, 16);
+    assert_eq!(lines_shown(&mut app), (first + 1, last + 1));
+}
+
+#[test]
+fn a_cursor_just_moved_is_followed_before_the_wheel_scrolls() {
+    let (_td, mut app) = looking_at_code();
+    // To a line far down, with no frame between that and the notch: the view
+    // goes there first, rather than the cursor being fetched back to where
+    // the view still is.
+    app.active_buffer_mut().unwrap().goto(150, 0);
+    app.on_scroll(true, 60, 5);
+    let (first, last) = lines_shown(&mut app);
+    assert!((first..=last).contains(&151), "{first} to {last}");
+    assert_eq!(app.active_buffer().unwrap().cursor_line, 150);
+}
+
+#[test]
+fn the_wheel_scrolls_the_page_of_a_note_the_bar_is_open_over() {
+    let (td, mut app) = fixture();
+    let note: String = (1..=90).map(|n| format!("Paragraph {n}.\n\n")).collect();
+    fs::write(td.path().join("long.md"), note).unwrap();
+    command(&mut app, "reload");
+    select(&mut app, "long.md");
+    app.on_key(k(KeyCode::Enter));
+    app.on_key(ctrl('f'));
+    // Drawn as a page now, the keyboard being the bar's.
+    let before = joined(&mut app);
+    app.on_scroll(true, 60, 16);
+    assert_ne!(joined(&mut app), before, "a notch moves what is drawn");
+    assert_eq!(app.active_buffer().unwrap().cursor_line, 0);
+}
+
 #[test]
 fn the_wheel_over_the_tree_moves_the_tree_cursor() {
     let (_td, mut app) = fixture();
@@ -301,7 +481,7 @@ fn the_right_arrow_leaves_a_search_alone() {
 fn tab_completes_commands_and_setting_names() {
     let (_td, mut app) = fixture();
     assert_eq!(completed(&mut app, "repl"), "replace");
-    assert_eq!(completed(&mut app, "set tree_w"), "set tree_width");
+    assert_eq!(completed(&mut app, "set browser_w"), "set browser_width");
 }
 
 #[test]

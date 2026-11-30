@@ -26,7 +26,10 @@ use ratatui::widgets::{Block, Borders, Paragraph};
 
 use super::parts::{Outline, highlight_row, scrollbar};
 
-use crate::app::{App, Divider, GitButton, GitFocus, GitHit, GitRow, Moves, Scroll, Scrolls};
+use crate::app::{
+    App, Divider, GIT_WIDTH_MAX, GIT_WIDTH_MIN, GitButton, GitFocus, GitHit, GitRow, Moves, Scroll,
+    Scrolls,
+};
 use crate::config::Palette;
 use crate::config::keys::Action;
 use crate::git::{Code, DiffLine, LineKind};
@@ -139,13 +142,13 @@ pub(super) fn draw_source(f: &mut Frame, app: &mut App, area: Rect) {
         .constraints([Constraint::Min(6), Constraint::Length(bottom_h)])
         .split(area);
 
-    // The list is as wide as the browser, and its edge moves the same way.
+    // The list has a width of its own, `git_width`, and its edge moves it.
     let room = rows[0];
     let w = f32::from(room.width);
-    let width = app.config.tree_width.clamp(0.15, 0.5);
+    let width = app.config.git_width.clamp(GIT_WIDTH_MIN, GIT_WIDTH_MAX);
     let (lo, hi) = (
-        (w * 0.15).ceil() as u16,
-        ((w * 0.5) as u16).min(room.width.saturating_sub(20)),
+        (w * GIT_WIDTH_MIN).ceil() as u16,
+        ((w * GIT_WIDTH_MAX) as u16).min(room.width.saturating_sub(20)),
     );
     let list_w = ((w * width).round() as u16).clamp(lo.min(hi), hi);
     let columns = Layout::default()
@@ -771,6 +774,7 @@ fn draw_message(f: &mut Frame, app: &mut App, area: Rect, pal: &Palette) {
     // The text starts one column in, so that is one column less to show it.
     let text_w = inner.width.saturating_sub(1) as usize;
     let height = inner.height as usize;
+    app.git.diff_height = height;
     editor.sync_scroll(text_w.saturating_sub(1), height, tab_width);
     let (scroll_y, scroll_x) = (editor.scroll_y, editor.scroll_x);
 

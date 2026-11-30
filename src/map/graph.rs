@@ -188,7 +188,7 @@ impl Options {
     pub fn from_config(config: &crate::config::Config) -> Self {
         Self {
             ignore: config.search_ignore.clone(),
-            show_hidden: config.show_hidden,
+            show_hidden: config.hidden_files,
             prose_extensions: config
                 .prose_extensions
                 .iter()

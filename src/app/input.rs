@@ -62,9 +62,9 @@ pub(super) fn editing_action(keymap: &Keymap, key: &KeyEvent) -> (Option<Action>
 /// or that it is back to the word as typed.
 fn finished(word: &str, which: usize, of: usize) -> String {
     match (which, of) {
-        (0, _) => format!("back to {word}, Tab goes round again"),
+        (0, _) => format!("back to {word}"),
         (_, 1) => word.to_string(),
-        _ => format!("{word}, {which} of {of}, Tab for the next"),
+        _ => format!("{word}, {which} of {of}"),
     }
 }
 
@@ -85,6 +85,25 @@ fn movement(action: Action) -> Option<[fn(&mut Editor); 2]> {
 /// Whether `action` moves the cursor, so Shift with it selects.
 fn moves(action: Action) -> bool {
     movement(action).is_some() || matches!(action, Action::PageUp | Action::PageDown)
+}
+
+/// `Ctrl+K`, and what it took out, for the status line. Nothing to say of a
+/// file that is one empty line, since nothing is taken out of it.
+fn deleted_lines(ed: &mut Editor) -> Option<String> {
+    let (had, version) = (ed.line_count(), ed.version());
+    let first = ed
+        .selection()
+        .map_or(ed.cursor_line, |(start, _)| start.line);
+    ed.delete_line();
+    if ed.version() == version {
+        return None;
+    }
+    // Counted, not assumed: a selection and several cursors take out as many
+    // lines as they are on. The last of them can only be emptied, not removed.
+    Some(match had - ed.line_count() {
+        0 | 1 => format!("deleted line {}", first + 1),
+        n => format!("deleted {n} lines"),
+    })
 }
 
 /// Apply one key to a buffer, and say what to complain about if anything.
@@ -116,10 +135,21 @@ pub(super) fn edit_with_key(
             }
             return None;
         }
+        let (cursors, selected) = (ed.others.len(), ed.has_selection());
         match action {
-            Action::EditorUndo => return (!ed.undo()).then(|| "nothing to undo".into()),
-            Action::EditorRedo => return (!ed.redo()).then(|| "nothing to redo".into()),
-            Action::EditorDeleteLine => ed.delete_line(),
+            Action::EditorUndo => {
+                return Some(match ed.undo() {
+                    true => "undid the last change".into(),
+                    false => "nothing to undo".into(),
+                });
+            }
+            Action::EditorRedo => {
+                return Some(match ed.redo() {
+                    true => "redid the last change".into(),
+                    false => "nothing to redo".into(),
+                });
+            }
+            Action::EditorDeleteLine => return deleted_lines(ed),
             Action::EditorSelectAll => ed.select_all(),
             Action::EditorNextMatch => ed.add_cursor_at_next_match(),
             Action::EditorCursorUp => ed.add_cursor_vertically(false),
@@ -130,7 +160,13 @@ pub(super) fn edit_with_key(
             Action::PageDown => ed.page_down(page),
             _ => return None,
         }
-        return None;
+        // How many cursors there are now is in the readout at the other end.
+        return match action {
+            _ if ed.others.len() > cursors => Some("added a cursor".into()),
+            // Selected already, so it was looked for and not found.
+            Action::EditorNextMatch if selected => Some("no more matches".into()),
+            _ => None,
+        };
     }
     match key.code {
         KeyCode::Left if select => ed.select_left(),
@@ -282,7 +318,7 @@ impl App {
             Action::SourceOpen => self.open_from_git(),
             Action::Refresh => {
                 self.refresh_git();
-                self.status = "asked git again".into();
+                self.status = "refreshed git".into();
             }
             Action::PageUp => self.page_git_diff(-1),
             Action::PageDown => self.page_git_diff(1),
@@ -290,11 +326,7 @@ impl App {
             Action::Wider => self.resize_tree_pane(1),
             Action::Back => {
                 self.git.entered = false;
-                self.status = format!(
-                    "arrows pick a side, {} goes in, {} again leaves",
-                    self.key_name(Action::Open),
-                    self.key_name(Action::Back)
-                );
+                self.status.clear();
             }
             _ => {}
         }
@@ -389,14 +421,13 @@ impl App {
         };
         match intent {
             Intent::None => {}
-            Intent::Close => {
-                self.show_window(Window::Main);
-                return;
+            Intent::Turned(kind, on) => {
+                self.status = format!("{} {kind}", if on { "showing" } else { "hiding" });
             }
+            Intent::Close => self.show_window(Window::Main),
             Intent::Open(path) => {
                 self.window = Window::Main;
                 self.open_path(&path);
-                return;
             }
             Intent::Rebuild => {
                 // Read the project again, and keep looking at it the way it
@@ -405,14 +436,9 @@ impl App {
                 self.open_map();
                 if let (Some(old), Some(view)) = (old, &mut self.map) {
                     view.carry_over(&old);
-                    self.status = format!("map: {}", view.summary());
+                    self.status = "refreshed the map".into();
                 }
-                return;
             }
-        }
-        // The counts move as filters change, so keep them in front of you.
-        if let Some(view) = self.map.as_ref() {
-            self.status = format!("map: {}", view.summary());
         }
     }
 
@@ -559,11 +585,11 @@ impl App {
     /// will happily send three of something for one flick of a finger, and a
     /// note that jumps three lines at a time is hard to read against.
     ///
-    /// What "one line" means depends on the pane. A rendered note or a picture
-    /// has no cursor, so the view itself moves. The editor does have one, and
-    /// its view is tied to it, so the cursor moves instead, which scrolls the
-    /// view once it reaches an edge, and never leaves you looking at somewhere
-    /// you cannot type.
+    /// What "one line" means depends on the keyboard. A pane it is not in has
+    /// no cursor to see, so the view itself moves, whatever it shows. The file
+    /// being typed in does have one, and its view is tied to it, so the cursor
+    /// moves instead, which scrolls the view once it reaches an edge, and
+    /// never leaves you looking at somewhere you cannot type.
     pub fn on_scroll(&mut self, down: bool, column: u16, row: u16) {
         // The wheel goes to what is drawn under it: an overlay first, then
         // the window that is up, never a window that is not on screen.
@@ -604,10 +630,11 @@ impl App {
             self.scroll_pinned(id, down);
             return;
         }
+        let typing = self.cursor_shown();
         match &self.preview {
-            // A note the browser is looking at is drawn as a page, which
-            // scrolls by its own count.
-            Preview::Buffer { kind, .. } if kind.reads_first() && !self.editing() => {
+            // A note being looked at is drawn as a page, which scrolls by its
+            // own count.
+            Preview::Buffer { kind, .. } if kind.reads_first() && !typing => {
                 let max = self.preview_len.saturating_sub(1);
                 self.preview_scroll = if down {
                     (self.preview_scroll + 1).min(max)
@@ -615,15 +642,16 @@ impl App {
                     self.preview_scroll.saturating_sub(1)
                 };
             }
-            // Anything else with text is drawn by the editor, whose view
-            // follows its cursor, so the cursor is what moves, the same rule
-            // the other pane scrolls by.
+            // Anything else with text is drawn by the editor: the cursor is
+            // what moves where there is one on screen, and the view where
+            // there is not.
             Preview::Buffer { .. } => {
+                let rows = self.last_edit_height;
                 if let Some(ed) = self.active_buffer_mut() {
-                    if down {
-                        ed.move_down();
-                    } else {
-                        ed.move_up();
+                    match (typing, down) {
+                        (true, true) => ed.move_down(),
+                        (true, false) => ed.move_up(),
+                        (false, _) => ed.scroll_line(down, rows),
                     }
                 }
             }

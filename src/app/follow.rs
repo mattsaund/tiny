@@ -130,7 +130,7 @@ impl App {
         search::Opts {
             max_results: usize::MAX,
             ignore: self.config.search_ignore.clone(),
-            show_hidden: self.config.show_hidden,
+            show_hidden: self.config.hidden_files,
         }
     }
 
@@ -148,7 +148,7 @@ impl App {
         match line {
             Some(n) => {
                 ed.goto(n, 0);
-                self.status = format!("{}, at {heading}", display_name(path));
+                self.status = format!("moved to {heading} in {}", display_name(path));
             }
             None => self.status = format!("{} has no heading {heading}", display_name(path)),
         }

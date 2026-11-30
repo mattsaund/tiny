@@ -37,7 +37,7 @@ fn the_project_is_one_key_away_from_a_file_opened_on_its_own() {
     build(td.path());
     let mut app = App::new(
         target(td.path(), Some(td.path().join("src/main.py"))),
-        Config::default(),
+        roomy(),
         None,
     )
     .unwrap();
@@ -64,7 +64,7 @@ fn naming_a_picture_keeps_the_tree_since_there_is_nothing_to_type() {
 }
 
 #[test]
-fn a_new_project_opens_empty_and_says_so() {
+fn a_new_project_opens_empty_and_says_what_was_made() {
     let td = tempfile::tempdir().unwrap();
     let root = td.path().join("fresh");
     fs::create_dir(&root).unwrap();
@@ -81,7 +81,7 @@ fn a_new_project_opens_empty_and_says_so() {
 
     assert_eq!(app.rows.len(), 1, "just the root row");
     assert_eq!(app.focus, Focus::Tree, "nothing has been made to type into");
-    assert!(app.status.contains("new project"), "{}", app.status);
+    assert_eq!(app.status, "created the folder fresh");
     joined(&mut app);
 }
 

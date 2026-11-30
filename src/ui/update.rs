@@ -16,6 +16,9 @@ use super::parts::centered;
 
 use crate::app::App;
 
+/// How many cells are between one key of the question and the next.
+const KEY_GAP: usize = 3;
+
 /// Draw the question for `version`, centered over whatever is on screen.
 pub(super) fn draw_update(f: &mut Frame, app: &App, area: Rect, version: &str) {
     let pal = app.palette;
@@ -23,7 +26,19 @@ pub(super) fn draw_update(f: &mut Frame, app: &App, area: Rect, version: &str) {
         format!("tiny has been updated to version {version},"),
         "would you like to update now?".to_string(),
     ];
-    let text_w = lines.iter().map(|l| l.width()).max().unwrap_or(0);
+    // What each key does, a no being for good and Esc for later.
+    let keys = [("y", "yes"), ("n", "no, never ask"), ("Esc", "later")];
+    let keys_w = keys
+        .iter()
+        .map(|(k, what)| k.width() + 1 + what.width())
+        .sum::<usize>()
+        + KEY_GAP * (keys.len() - 1);
+    let text_w = lines
+        .iter()
+        .map(|l| l.width())
+        .chain([keys_w])
+        .max()
+        .unwrap_or(0);
     // Two cells of air on either side of the text, and the border.
     let popup = centered(area, text_w as u16 + 6, 7);
     f.render_widget(Clear, popup);
@@ -45,12 +60,14 @@ pub(super) fn draw_update(f: &mut Frame, app: &App, area: Rect, version: &str) {
             .map(|l| Line::from(Span::styled(format!("  {l}"), pal.text))),
     );
     body.push(Line::from(""));
-    body.push(Line::from(vec![
-        Span::raw("  "),
-        Span::styled("y", pal.text.add_modifier(Modifier::BOLD)),
-        Span::styled(" yes   ", pal.dim),
-        Span::styled("n", pal.text.add_modifier(Modifier::BOLD)),
-        Span::styled(" no", pal.dim),
-    ]));
+    let mut answers = vec![Span::raw("  ")];
+    for (i, (key, what)) in keys.iter().enumerate() {
+        if i > 0 {
+            answers.push(Span::raw(" ".repeat(KEY_GAP)));
+        }
+        answers.push(Span::styled(*key, pal.text.add_modifier(Modifier::BOLD)));
+        answers.push(Span::styled(format!(" {what}"), pal.dim));
+    }
+    body.push(Line::from(answers));
     f.render_widget(Paragraph::new(body), inner);
 }

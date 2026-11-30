@@ -454,7 +454,6 @@ impl Editor {
     /// Take up `view`, kept inside the file as it is now: another pane may
     /// have deleted the very lines it was on.
     pub fn set_view(&mut self, view: View) {
-        self.completing = None;
         self.anchor = view.anchor;
         self.others = view.others;
         self.cursor_line = view.cursor_line;
@@ -464,6 +463,20 @@ impl Editor {
         self.clamp_cursor();
         self.scroll_y = view.scroll_y.min(self.lines.len().saturating_sub(1));
         self.scroll_rows = view.scroll_rows;
+    }
+
+    /// Do something in another view of this file, and give that view back as
+    /// it was left. What is going on in the editor's own, a run of typing or
+    /// a word Tab is finishing, goes on after as if nothing had happened.
+    pub fn in_view(&mut self, view: View, what: impl FnOnce(&mut Self)) -> View {
+        let own = self.view();
+        let going_on = (self.last_edit, self.completing.take());
+        self.set_view(view);
+        what(self);
+        let view = self.view();
+        self.set_view(own);
+        (self.last_edit, self.completing) = going_on;
+        view
     }
 
     /// Clamp every cursor, and every end of a selection, into the buffer.
@@ -826,6 +839,85 @@ mod tests {
         e.move_doc_start();
         e.sync_scroll(20, 10, 4);
         assert_eq!(e.scroll_y, 0, "scrolled back up");
+    }
+
+    /// Twenty lines, for a view six of them tall.
+    fn twenty() -> Editor {
+        ed(&(1..=20).map(|n| format!("line {n}\n")).collect::<String>())
+    }
+
+    #[test]
+    fn scrolling_by_a_line_moves_the_view_and_leaves_the_cursor_in_it() {
+        let mut e = twenty();
+        e.goto(3, 2);
+        e.scroll_line(true, 6);
+        assert_eq!((e.scroll_y, e.cursor_line, e.cursor_col), (1, 3, 2));
+        e.scroll_line(true, 6);
+        e.scroll_line(true, 6);
+        assert_eq!((e.scroll_y, e.cursor_line), (3, 3), "at the top edge");
+        e.scroll_line(true, 6);
+        assert_eq!((e.scroll_y, e.cursor_line), (4, 4), "and then with it");
+        // Back up, it is the bottom edge that brings it.
+        for _ in 0..4 {
+            e.scroll_line(false, 6);
+        }
+        assert_eq!((e.scroll_y, e.cursor_line), (0, 4));
+        e.goto(19, 0);
+        e.sync_scroll(80, 6, 4);
+        e.scroll_line(false, 6);
+        assert_eq!((e.scroll_y, e.cursor_line), (13, 18));
+    }
+
+    #[test]
+    fn scrolling_by_a_line_stops_at_the_ends_of_the_file() {
+        let mut e = twenty();
+        e.scroll_line(false, 6);
+        assert_eq!(e.scroll_y, 0);
+        assert!(e.untouched(), "nothing has been done to it");
+        for _ in 0..100 {
+            e.scroll_line(true, 6);
+        }
+        assert_eq!(e.scroll_y, 14, "the last line on the last row");
+        e.scroll_line(false, 6);
+        assert_eq!(e.scroll_y, 13);
+
+        // A view taller than the file has nowhere to go, unless it was left
+        // part way down by lines that are no longer there.
+        let mut e = ed("a\nb\nc\n");
+        e.scroll_line(true, 6);
+        assert_eq!(e.scroll_y, 0);
+        e.goto(2, 0);
+        e.scroll_y = 2;
+        e.scroll_line(true, 6);
+        assert_eq!(e.scroll_y, 2, "further down is no use");
+        e.scroll_line(false, 6);
+        assert_eq!(e.scroll_y, 1, "but back up is");
+    }
+
+    #[test]
+    fn scrolling_by_a_line_keeps_a_selection_until_the_cursor_has_to_move() {
+        let mut e = twenty();
+        e.goto(1, 0);
+        e.select_down();
+        e.scroll_line(true, 6);
+        e.scroll_line(true, 6);
+        assert!(e.has_selection(), "its cursor is still in view");
+        e.scroll_line(true, 6);
+        assert!(!e.has_selection());
+        assert_eq!((e.scroll_y, e.cursor_line), (3, 3));
+    }
+
+    #[test]
+    fn scrolling_by_a_line_starts_from_where_the_cursor_was_just_put() {
+        let mut e = twenty();
+        // No frame has followed it there yet.
+        e.goto(12, 0);
+        e.scroll_line(true, 6);
+        assert_eq!((e.scroll_y, e.cursor_line), (8, 12));
+        // No height yet either, before the first frame.
+        let mut e = twenty();
+        e.scroll_line(true, 0);
+        assert_eq!((e.scroll_y, e.cursor_line), (1, 1));
     }
 
     #[test]

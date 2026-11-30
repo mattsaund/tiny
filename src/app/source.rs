@@ -169,8 +169,8 @@ pub struct GitPane {
     /// else that types in tiny: undo, word motions, the lot. It is never
     /// saved: git is handed its text and the buffer is dropped.
     pub message: Option<Editor>,
-    /// Rows the two diff columns had on the last draw, so scrolling knows what
-    /// a page is. Written by `ui`.
+    /// Rows the two diff columns had on the last draw, or the message box that
+    /// stands in for them, so scrolling knows what a page is. Written by `ui`.
     pub diff_height: usize,
     /// A push or a pull, still running.
     pub job: Option<Job>,
@@ -210,6 +210,23 @@ impl GitPane {
     pub fn selected_branch(&self) -> Option<&BranchRef> {
         let i = self.branch_row.checked_sub(1)?;
         self.shown_branches().get(i).copied()
+    }
+
+    /// Whether the list's cursor is on the row of buttons.
+    pub fn on_the_buttons(&self) -> bool {
+        self.rows.get(self.selected) == Some(&Row::Buttons)
+    }
+
+    /// What Enter does to the row of the list the cursor is on, in a word or
+    /// two, see [`App::activate_git`].
+    pub fn enter_does(&self) -> &'static str {
+        match self.rows.get(self.selected) {
+            Some(Row::Buttons) => "press",
+            Some(Row::Header { staged: true }) => "unstage all",
+            Some(Row::Header { staged: false }) => "stage all",
+            Some(Row::File { staged: true, .. }) => "unstage",
+            Some(Row::File { staged: false, .. }) | None => "stage",
+        }
     }
 
     /// The buttons there are, which depends on where the repository stands.
@@ -444,7 +461,8 @@ impl App {
 
     /// One notch of the wheel in the git window: over the list it moves the
     /// list's cursor, the way the wheel over the browser does, and anywhere
-    /// else it scrolls what is drawn there.
+    /// else it scrolls what is drawn there. The message being written moves
+    /// by its cursor, and put down, with none to see, it just scrolls.
     pub(super) fn scroll_git(&mut self, down: bool, column: u16, row: u16) {
         let step = if down { 1 } else { -1 };
         let at = ratatui::layout::Position::new(column, row);
@@ -458,10 +476,11 @@ impl App {
             (true, _) if self.git.focus == GitFocus::Message => {}
             (true, _) => self.move_git_selection(step),
             (false, Some(editor)) => {
-                if down {
-                    editor.move_down();
-                } else {
-                    editor.move_up();
+                let writing = self.git.entered && self.git.focus == GitFocus::Message;
+                match (writing, down) {
+                    (true, true) => editor.move_down(),
+                    (true, false) => editor.move_up(),
+                    (false, _) => editor.scroll_line(down, self.git.diff_height),
                 }
             }
             (false, None) => self.scroll_git_diff(step),
@@ -477,17 +496,6 @@ impl App {
         }
         self.git.selected = next;
         self.sync_diff();
-        // The letter is a reminder; the word is the explanation, and there is
-        // room for it on the status line.
-        self.status = match self.git.current() {
-            Some((change, staged)) => format!(
-                "{}: {}{}",
-                change.code.word(),
-                change.label(self.palette.glyphs.arrow),
-                if staged { "" } else { ", not staged" }
-            ),
-            None => self.git.status.branch.summary(self.palette.glyphs.arrow),
-        };
     }
 
     /// Scroll the two halves of the diff together, by `lines`.
@@ -524,9 +532,6 @@ impl App {
         let buttons = self.git.buttons();
         let last = buttons.len().saturating_sub(1);
         self.git.button = (self.git.button as isize + delta).clamp(0, last as isize) as usize;
-        if let Some(button) = buttons.get(self.git.button) {
-            self.status = button.label().to_string();
-        }
     }
 
     /// Enter: stage a file, stage a section, or press a button.
@@ -616,7 +621,7 @@ impl App {
         self.git.repo = Some(repo);
         self.refresh_git();
         self.refresh();
-        Ok("made this a git repository: stage, commit, and publish when ready".into())
+        Ok("made this a git repository".into())
     }
 
     /// The commit button: open the box, or send what is in it.
@@ -630,7 +635,7 @@ impl App {
     /// Open the message box over both diff columns, with the keyboard in it.
     pub(super) fn open_message(&mut self) {
         if self.git.status.staged.is_empty() {
-            self.status = "nothing staged, Enter on a file stages it".into();
+            self.status = "nothing staged".into();
             return;
         }
         let path = self
@@ -645,7 +650,7 @@ impl App {
         }
         self.git.focus = GitFocus::Message;
         self.git.entered = true;
-        self.status = "write the message: Ctrl+S commits, Esc puts it down".into();
+        self.status.clear();
     }
 
     /// Send what is in the box.
@@ -679,7 +684,7 @@ impl App {
             Some(Action::Save) => return self.commit_message(),
             Some(Action::Back) => {
                 self.git.entered = false;
-                self.status = "message kept, commit to send it".into();
+                self.status = "kept the message".into();
                 return;
             }
             _ => {}

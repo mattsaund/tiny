@@ -360,10 +360,22 @@ fn a_file_in_the_other_pane_is_kept_while_the_cursor_moves_on() {
 fn a_hidden_file_arriving_redraws_nothing() {
     // The folder's stamp moves, and it is read again, but the tree does not
     // show dotfiles, so the rows come out the same and no frame is spent.
-    let (td, mut app) = fixture();
+    let (td, mut app) = fixture_with(Config {
+        hidden_files: false,
+        ..roomy()
+    });
     select(&mut app, "README.md");
     fs::write(td.path().join(".swap"), "x").unwrap();
     assert!(!app.rescan_disk());
+}
+
+#[test]
+fn a_hidden_file_arriving_while_they_are_shown_is_a_row() {
+    let (td, mut app) = fixture();
+    select(&mut app, "README.md");
+    fs::write(td.path().join(".env"), "x").unwrap();
+    assert!(app.rescan_disk());
+    assert!(joined(&mut app).contains(".env"));
 }
 
 #[test]

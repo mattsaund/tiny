@@ -267,15 +267,24 @@ impl App {
             .any(|c| c.as_os_str().to_string_lossy().starts_with('.'));
         if hidden && !self.tree.show_hidden() {
             self.tree.set_show_hidden(true);
-            self.config.show_hidden = true;
+            self.config.hidden_files = true;
         }
-        let mut cur = root;
+        let mut cur = root.clone();
+        let mut way = vec![root];
         let parts: Vec<_> = rel.components().collect();
         for part in parts.iter().take(parts.len().saturating_sub(1)) {
             cur.push(part);
             self.tree.expand(&cur);
+            way.push(cur.clone());
         }
         self.rows = self.tree.flatten();
+        // A folder is read when it is opened, so a file made since, in another
+        // window or by another program, is on disk and not in it yet. Asking
+        // for the file by name is no reason to miss it.
+        if path.exists() && !self.rows.iter().any(|r| r.path == path) {
+            self.tree.refresh(&way);
+            self.rows = self.tree.flatten();
+        }
         // Opening folders on the way here read them; that reading is what the
         // disk watcher compares against from now on.
         self.note_dirs();
@@ -370,7 +379,7 @@ impl App {
                 self.preview = Preview::Unreadable(format!("cannot read {}", row.name));
                 return;
             }
-            let entries = fs::read_dir(&row.path).map(|d| d.count()).unwrap_or(0);
+            let entries = crate::files::tree::entries(&row.path);
             self.preview = Preview::Directory {
                 path: row.path,
                 entries,

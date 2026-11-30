@@ -40,7 +40,7 @@ use ratatui::layout::Rect;
 use crate::config::keys::{Action, Context as KeyContext};
 
 use super::App;
-use super::mode::{Focus, Window};
+use super::mode::{Focus, Mode, Window};
 use super::preview::Preview;
 use super::source::GitFocus;
 use crate::config::Side;
@@ -120,6 +120,12 @@ impl App {
             && matches!(self.preview, Preview::Buffer { .. })
     }
 
+    /// Whether that file's cursor is on screen: it is being typed into, and
+    /// no bar or question in front of it has the keyboard.
+    pub(super) fn cursor_shown(&self) -> bool {
+        self.editing() && matches!(self.mode, Mode::Normal | Mode::Help(_))
+    }
+
     /// The keyboard into `focus`.
     pub(super) fn enter(&mut self, focus: Focus) {
         self.focus = focus;
@@ -131,10 +137,7 @@ impl App {
     /// part stays picked, so Enter goes straight back in.
     pub(super) fn step_out(&mut self) {
         self.entered = false;
-        self.status = format!(
-            "arrows pick a window, {} goes in",
-            self.key_name(Action::Open)
-        );
+        self.status.clear();
     }
 
     /// Every part of the main window, where the last frame drew it.
@@ -172,18 +175,6 @@ impl App {
         }
     }
 
-    /// What a pane set aside shows, for the status line.
-    fn pinned_name(&self, id: usize) -> String {
-        let pane = self
-            .split
-            .as_ref()
-            .and_then(|s| s.pinned.iter().find(|(p, _)| *p == id));
-        match pane.and_then(|(_, pane)| pane.preview.path()) {
-            Some(path) => super::parts::display_name(path),
-            None => "an empty pane".into(),
-        }
-    }
-
     /// An arrow while picking: the outline to the next part that way.
     pub(super) fn pick_toward(&mut self, way: Way) {
         let parts = self.parts();
@@ -200,40 +191,24 @@ impl App {
                 self.tree_hidden = false;
                 self.focus = Focus::Tree;
                 self.picked_pane = None;
-                self.status = "browser".into();
+                self.status.clear();
             }
             return;
         };
         self.picked_pane = None;
         match next {
-            Part::Tree => {
-                self.focus = Focus::Tree;
-                self.status = "browser".into();
-            }
-            Part::Pane(None) => {
-                self.focus = Focus::Editor;
-                self.status = self.pane_name();
-            }
+            Part::Tree => self.focus = Focus::Tree,
+            Part::Pane(None) => self.focus = Focus::Editor,
             // Picked, and nothing more: the pane the browser opens files
             // into stays the one last gone into.
             Part::Pane(Some(id)) => {
                 self.focus = Focus::Editor;
                 self.picked_pane = Some(id);
-                self.status = self.pinned_name(id);
             }
-            Part::Terminal => {
-                self.focus = Focus::Terminal;
-                self.status = "terminal".into();
-            }
+            Part::Terminal => self.focus = Focus::Terminal,
         }
-    }
-
-    /// What the pane last used shows, for the status line.
-    fn pane_name(&self) -> String {
-        match self.preview.path() {
-            Some(path) => super::parts::display_name(path),
-            None => "an empty pane".into(),
-        }
+        // The outline says where you are, so the line is left for what you do.
+        self.status.clear();
     }
 
     /// Enter while picking: into the part the outline is on.
@@ -242,7 +217,7 @@ impl App {
             Focus::Tree => {
                 self.tree_hidden = false;
                 self.enter(Focus::Tree);
-                self.status = "browser".into();
+                self.status.clear();
             }
             // A file types, a picture opens in the desktop's own program,
             // and a folder or a binary has nothing to go into. A pane set
@@ -306,13 +281,7 @@ impl App {
                     self.save_from_tree();
                 }
             }
-            Action::Back => {
-                self.status = format!(
-                    "arrows pick a window, {} goes in, {} quits",
-                    self.key_name(Action::Open),
-                    self.key_name(Action::Quit)
-                );
-            }
+            Action::Back => self.status.clear(),
             _ => {}
         }
     }
@@ -350,14 +319,7 @@ impl App {
         match action {
             Action::Open => {
                 self.git.entered = true;
-                self.status = match self.git.focus {
-                    GitFocus::List => "the changes".into(),
-                    GitFocus::Branches => "the branches: Enter switches, n makes one".into(),
-                    GitFocus::Diff => "reading the change".into(),
-                    GitFocus::Message => {
-                        format!("the message: {} commits", self.key_name(Action::Save))
-                    }
-                };
+                self.status.clear();
             }
             Action::Back => self.show_window(Window::Main),
             _ => {}

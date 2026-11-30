@@ -45,9 +45,8 @@ use crate::text::editor::{Editor, Pos, Unit};
 use crate::text::tabs;
 
 use super::App;
-use super::actions::{TREE_WIDTH_MAX, TREE_WIDTH_MIN};
+use super::actions::{GIT_WIDTH_MAX, GIT_WIDTH_MIN, TREE_WIDTH_MAX, TREE_WIDTH_MIN};
 use super::mode::{Focus, Mode, Window};
-use super::parts::display_name;
 use super::preview::Preview;
 use super::source::GitFocus;
 use super::split::PaneLine;
@@ -286,7 +285,7 @@ impl App {
                     let i = scroll + usize::from(at.y - area.y);
                     if let Some(hit) = b.results.get(i).cloned() {
                         self.jump_to(&hit);
-                        self.status = display_name(&hit.path);
+                        self.status = super::bar::found(b.results.len(), &b.input);
                     } else {
                         self.mode = Mode::Bar(b);
                     }
@@ -407,8 +406,7 @@ impl App {
         }
         if mods.intersects(KeyModifiers::ALT | KeyModifiers::CONTROL) {
             ed.click_another(p);
-            let n = ed.others.len() + 1;
-            self.status = format!("{n} cursors");
+            self.status = "added a cursor".into();
             return;
         }
         // On the line numbers, a line at a time.
@@ -475,10 +473,10 @@ impl App {
                     to - area.x
                 };
                 let width = share(width, area.width);
-                self.config.tree_width = width.clamp(TREE_WIDTH_MIN, TREE_WIDTH_MAX);
+                self.config.browser_width = width.clamp(TREE_WIDTH_MIN, TREE_WIDTH_MAX);
                 self.status = format!(
                     "browser {}% of the window",
-                    (self.config.tree_width * 100.0).round()
+                    (self.config.browser_width * 100.0).round()
                 );
             }
             Moves::Terminal { area } => self.term_share = share(area.bottom() - to, area.height),
@@ -488,10 +486,11 @@ impl App {
                 }
             }
             Moves::Changes { area } => {
-                self.config.tree_width = share(to - area.x, area.width);
+                let width = share(to - area.x, area.width);
+                self.config.git_width = width.clamp(GIT_WIDTH_MIN, GIT_WIDTH_MAX);
                 self.status = format!(
                     "changes {}% of the window",
-                    (self.config.tree_width * 100.0).round()
+                    (self.config.git_width * 100.0).round()
                 );
             }
             Moves::Halves { area } => self.diff_share = share(to - area.x, area.width),
@@ -521,7 +520,6 @@ impl App {
         };
         if view.selected != node {
             view.selected = node;
-            self.status = format!("map: {}", view.summary());
             return;
         }
         if let Some(path) = view.selected_node().map(|n| n.path.clone()) {

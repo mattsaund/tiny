@@ -978,13 +978,9 @@ impl App {
                 self.jump_to(hit);
                 self.last_jump = Some((line.trim().to_string(), which));
                 Ok(if spots.len() == 1 {
-                    format!("{what} at {}:{}", self.rel(&hit.path), hit.line + 1)
+                    format!("found {what} at {}:{}", self.rel(&hit.path), hit.line + 1)
                 } else {
-                    format!(
-                        "{what}: {} of {}, run it again for the next",
-                        which + 1,
-                        spots.len()
-                    )
+                    format!("found {what}, {} of {}", which + 1, spots.len())
                 })
             }
             // A line, a file or a folder is a place in the main window,
@@ -1002,7 +998,7 @@ impl App {
                 let line = (n - 1).min(ed.line_count().saturating_sub(1));
                 ed.goto(line, 0);
                 self.enter(Focus::Editor);
-                Ok(format!("line {}", line + 1))
+                Ok(format!("moved to line {}", line + 1))
             }
             Plan::Open(p) => {
                 self.window = AppWindow::Main;
@@ -1022,7 +1018,7 @@ impl App {
                 self.tree.expand(&p);
                 self.rebuild_rows();
                 self.focus_tree();
-                Ok(format!("{}/", self.rel(&p)))
+                Ok(format!("opened {}/", self.rel(&p)))
             }
             Plan::Window(w) => {
                 match w {
@@ -1153,7 +1149,7 @@ impl App {
             self.focus_editor();
         }
         Ok(format!(
-            "replaced {count} occurrence{} of `{}` in {}{}, Ctrl+Z undoes it",
+            "replaced {count} occurrence{} of `{}` in {}{}",
             plural(count),
             needle.text,
             self.rel(path),

@@ -353,6 +353,31 @@ fn push_rows(nodes: &[Node], depth: usize, out: &mut Vec<Row>) {
     }
 }
 
+/// Names that are never a row in the browser, whatever `hidden_files` says: what
+/// version control keeps for itself, and a file macOS leaves in every folder.
+/// None of them is anybody's to edit, and `.git` is the repository: a delete of
+/// it, one key away, would be all of the history. The git window is for that.
+/// VSCodium leaves out the same.
+const NEVER_SHOWN: &[&str] = &[".git", ".hg", ".svn", ".DS_Store"];
+
+/// Whether `name` is one of [`NEVER_SHOWN`].
+pub(crate) fn never_shown(name: &str) -> bool {
+    NEVER_SHOWN.contains(&name)
+}
+
+/// How many entries `dir` holds, hidden ones too but not what is never a row:
+/// as many as there would be in it with nothing hidden.
+pub(crate) fn entries(dir: &Path) -> usize {
+    fs::read_dir(dir).map_or(0, |all| {
+        all.filter(|entry| {
+            entry
+                .as_ref()
+                .is_ok_and(|e| !never_shown(&e.file_name().to_string_lossy()))
+        })
+        .count()
+    })
+}
+
 /// Directories first, then case-insensitive name; ties broken by the raw name
 /// so the order is stable between reads.
 ///
@@ -368,7 +393,7 @@ fn read_dir_sorted(dir: &Path, show_hidden: bool) -> std::io::Result<Vec<Node>> 
     for entry in fs::read_dir(dir)? {
         let Ok(entry) = entry else { continue };
         let name = entry.file_name().to_string_lossy().into_owned();
-        if !show_hidden && name.starts_with('.') {
+        if never_shown(&name) || (!show_hidden && name.starts_with('.')) {
             continue;
         }
         // `file_type` avoids following symlinks; a broken link still lists.
@@ -416,6 +441,40 @@ mod tests {
         let rows = tree.flatten();
         // Row 0 is the project root itself.
         assert_eq!(names(&rows)[1..], ["notes", "src", "README.md"]);
+    }
+
+    #[test]
+    fn a_folder_counts_what_it_could_list() {
+        let td = fixture();
+        let r = td.path();
+        assert_eq!(entries(r), 4, "two folders, a note and a hidden file");
+        fs::create_dir(r.join(".git")).unwrap();
+        fs::write(r.join(".DS_Store"), "x").unwrap();
+        assert_eq!(entries(r), 4, "and not what is never a row");
+        fs::write(r.join(".env"), "x").unwrap();
+        assert_eq!(entries(r), 5);
+        assert_eq!(entries(&r.join("no such folder")), 0);
+    }
+
+    #[test]
+    fn what_version_control_keeps_is_never_a_row() {
+        let td = fixture();
+        let r = td.path();
+        for dir in [".git", ".hg", ".svn"] {
+            fs::create_dir(r.join(dir)).unwrap();
+        }
+        fs::write(r.join(".DS_Store"), "x").unwrap();
+        for name in [".gitignore", ".gitattributes", ".github", ".claude", ".env"] {
+            fs::write(r.join(name), "x").unwrap();
+        }
+        let tree = Tree::new(r.to_path_buf(), true);
+        let shown = names(&tree.flatten());
+        for name in [".git", ".hg", ".svn", ".DS_Store"] {
+            assert!(!shown.contains(&name.to_string()), "{name}: {shown:?}");
+        }
+        for name in [".gitignore", ".gitattributes", ".github", ".claude", ".env"] {
+            assert!(shown.contains(&name.to_string()), "{name}: {shown:?}");
+        }
     }
 
     #[test]

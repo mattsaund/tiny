@@ -175,6 +175,24 @@ impl Editor {
         self.cursor_col = self.goal_col.min(self.line_chars(line));
     }
 
+    /// Scroll the view, `rows` lines tall, by a line, and no further than the
+    /// first line at its top or the last at its bottom: the wheel, over a
+    /// file the keyboard is not in. The cursor is not drawn there, so moving
+    /// it would be nothing to see until it came to an edge. It comes along
+    /// the way [`Editor::scroll_to`] brings it.
+    pub fn scroll_line(&mut self, down: bool, rows: usize) {
+        // Where the next frame would have it, in case the cursor was put
+        // somewhere since the last one.
+        self.sync_scroll(0, rows, 1);
+        let end = self.lines.len().saturating_sub(rows.max(1));
+        let top = match down {
+            true if self.scroll_y < end => self.scroll_y + 1,
+            false if self.scroll_y > 0 => self.scroll_y - 1,
+            _ => return,
+        };
+        self.scroll_to(top, rows);
+    }
+
     // ---- one cursor's steps -----------------------------------------------
 
     fn step_left(&mut self) {

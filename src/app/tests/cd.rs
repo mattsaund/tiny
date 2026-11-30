@@ -146,7 +146,7 @@ fn hide_browser_folds_it_away_and_says_how_to_get_it_back() {
     let (_td, mut app) = project();
     app.hide_browser_at_start();
     assert!(app.tree_hidden);
-    assert_eq!(app.status, "Ctrl+T for the browser, ? for help");
+    assert_eq!(app.status, "", "nothing was done yet, so nothing is said");
     let screen = joined(&mut app);
     assert!(
         screen.contains("Ctrl+T for the browser   *new for a file   *cd for another folder"),

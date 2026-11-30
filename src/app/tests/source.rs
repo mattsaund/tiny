@@ -53,7 +53,7 @@ fn repo() -> (tempfile::TempDir, App) {
     fs::write(at.join("README.md"), "# Fixture\n\ngoodbye gadget\n").unwrap();
     fs::write(at.join("scratch.txt"), "notes to self\n").unwrap();
 
-    let app = App::new(target(at, None), Config::default(), None).unwrap();
+    let app = App::new(target(at, None), roomy(), None).unwrap();
     (td, app)
 }
 
@@ -731,7 +731,7 @@ fn the_arrows_stay_in_a_half_and_scroll_both_columns_of_the_diff() {
 /// finding that row instead would be measuring the wrong thing.
 fn row_is_highlighted(app: &mut App, name: &str) -> bool {
     let (w, h) = (100u16, 20u16);
-    let list = (w as f32 * app.config.tree_width) as u16;
+    let list = (w as f32 * app.config.git_width) as u16;
     let mut t = Terminal::new(TestBackend::new(w, h)).unwrap();
     t.draw(|f| crate::ui::draw(f, app)).unwrap();
     let buf = t.backend().buffer().clone();
@@ -877,12 +877,12 @@ fn a_page_key_pages_the_message_box_too() {
 fn the_angle_brackets_size_the_change_list_without_folding_it() {
     let (_td, mut app) = repo();
     source(&mut app);
-    let start = app.config.tree_width;
+    let start = app.config.git_width;
 
     app.on_key(ch('>'));
-    assert!(app.config.tree_width > start, "wider: {}", app.status);
+    assert!(app.config.git_width > start, "wider: {}", app.status);
     app.on_key(ch('<'));
-    assert!((app.config.tree_width - start).abs() < 0.001, "and back");
+    assert!((app.config.git_width - start).abs() < 0.001, "and back");
 
     // Past the end it stops rather than folding: a source window with no
     // change list has nothing in it.
@@ -890,7 +890,7 @@ fn the_angle_brackets_size_the_change_list_without_folding_it() {
         app.on_key(ch('<'));
     }
     assert!(!app.tree_hidden, "the list is still there: {}", app.status);
-    assert!(app.config.tree_width >= 0.10);
+    assert!(app.config.git_width >= 0.10);
     assert!(joined(&mut app).contains("UNSTAGED"), "and still drawn");
 }
 
@@ -905,7 +905,81 @@ fn a_project_that_is_not_a_repository_simply_says_so() {
     for gone in ["fatal", ".git", "UNSTAGED", "before", "stage"] {
         assert!(!out.contains(gone), "and nothing else, no {gone:?}:\n{out}");
     }
-    assert_eq!(app.status, "no git repository");
+    assert_eq!(app.status, "", "the window says it, and once is enough");
+    let bar = screen(&mut app, 100, 24).pop().unwrap();
+    assert!(
+        bar.starts_with(" arrows pick | Enter press | Esc back "),
+        "{bar}"
+    );
+}
+
+#[test]
+fn the_controls_in_the_git_window_follow_the_row_the_cursor_is_on() {
+    let (td, mut app) = repo();
+    fs::write(td.path().join("new.txt"), "x\n").unwrap();
+    source(&mut app);
+    let controls = |app: &mut App| {
+        app.status.clear();
+        let row = screen(app, 160, 34).pop().unwrap();
+        let row = row.trim_start();
+        row[..row.find("  ").unwrap_or(row.len())].to_string()
+    };
+    let rest = "Tab open | r refresh | Esc out";
+    cursor_on(&mut app, "README.md");
+    assert_eq!(controls(&mut app), format!("Enter stage | {rest}"));
+    app.on_key(k(KeyCode::Enter));
+    cursor_on(&mut app, "README.md");
+    assert_eq!(controls(&mut app), format!("Enter unstage | {rest}"));
+
+    // A heading takes the whole of its section, and has no file to open.
+    let rows = app.git.rows.clone();
+    let heading = |staged: bool| {
+        rows.iter()
+            .position(|r| *r == super::super::source::Row::Header { staged })
+            .unwrap()
+    };
+    app.git.selected = heading(true);
+    assert_eq!(
+        controls(&mut app),
+        "Enter unstage all | r refresh | Esc out"
+    );
+    app.git.selected = heading(false);
+    assert_eq!(controls(&mut app), "Enter stage all | r refresh | Esc out");
+    app.git.selected = 0;
+    assert_eq!(
+        controls(&mut app),
+        "left/right pick | Enter press | r refresh | Esc out"
+    );
+
+    // The message being written, and put down.
+    press_commit(&mut app);
+    assert_eq!(controls(&mut app), "Ctrl+S commit | Esc put it down");
+    app.on_key(k(KeyCode::Esc));
+    assert_eq!(controls(&mut app), "arrows pick | Enter go in | Esc leave");
+}
+
+#[test]
+fn the_controls_in_the_branch_list_follow_the_branch_the_cursor_is_on() {
+    let (_td, mut app) = repo();
+    source(&mut app);
+    command(&mut app, "branch login");
+    let controls = |app: &mut App| {
+        app.status.clear();
+        let row = screen(app, 160, 34).pop().unwrap();
+        let row = row.trim_start();
+        row[..row.find("  ").unwrap_or(row.len())].to_string()
+    };
+    into_branches(&mut app);
+    app.on_key(k(KeyCode::Home));
+    assert_eq!(controls(&mut app), "Enter new branch | Esc out");
+    // The one checked out can only be renamed.
+    branch_cursor_on(&mut app, "login");
+    assert_eq!(controls(&mut app), "n new | R rename | Esc out");
+    branch_cursor_on(&mut app, "main");
+    assert_eq!(
+        controls(&mut app),
+        "Enter switch | n new | d delete | R rename | m merge | Esc out"
+    );
 }
 
 /// Put the cursor on the commit button and press it.
@@ -930,11 +1004,7 @@ fn the_commit_button_opens_a_message_box_over_both_columns() {
     assert_eq!(app.git.focus, GitFocus::Message, "{}", app.status);
     // The first press opens the box and does nothing else; it must not try to
     // commit the empty message it has just made.
-    assert!(
-        app.status.contains("write the message"),
-        "one press opens, it does not send: {}",
-        app.status
-    );
+    assert_eq!(app.status, "", "one press opens, it does not send");
     assert_eq!(
         app.git.status.staged.len(),
         1,
@@ -1206,6 +1276,46 @@ fn the_wheel_over_the_diff_scrolls_the_diff() {
     app.on_scroll(true, x1 + 5, 5);
     assert_eq!(app.git.diff_scroll, 2);
     assert_eq!(app.git.selected, selected, "the list stays where it was");
+}
+
+#[test]
+fn the_wheel_over_a_message_put_down_just_scrolls_it() {
+    let (_td, mut app) = long_repo();
+    source(&mut app);
+    cursor_on(&mut app, "long.txt");
+    app.on_key(k(KeyCode::Enter));
+    press_commit(&mut app);
+    type_str(&mut app, "summary");
+    for n in 0..60 {
+        app.on_key(k(KeyCode::Enter));
+        type_str(&mut app, &format!("body {n}"));
+    }
+    change_list(&mut app, 100, 24);
+    let at = app.git.diff_area.unwrap();
+    let place = |app: &App| {
+        let box_ = app.git.message.as_ref().unwrap();
+        (box_.scroll_y, box_.cursor_line)
+    };
+    let (top, line) = place(&app);
+    assert!(top > 0 && line == 60);
+
+    // Being written, its cursor is what the wheel moves.
+    app.on_scroll(false, at.x + 3, at.y + 3);
+    change_list(&mut app, 100, 24);
+    assert_eq!(place(&app), (top, 59));
+
+    // Put down, there is no cursor to see and it scrolls at once.
+    app.on_key(k(KeyCode::Esc));
+    app.on_key(k(KeyCode::Left));
+    let rows = usize::from(at.height) - 2;
+    for n in 1..=5 {
+        app.on_scroll(false, at.x + 3, at.y + 3);
+        change_list(&mut app, 100, 24);
+        let (first, line) = place(&app);
+        assert_eq!(first, top - n);
+        // Its cursor stays as near to where it was as is still on screen.
+        assert_eq!(line, 59.min(first + rows - 1));
+    }
 }
 
 #[test]
@@ -1749,17 +1859,14 @@ fn the_branch_list_makes_branches_and_switches_between_them() {
     source(&mut app);
     command(&mut app, "branch login");
     assert_eq!(head(td.path()), "login", "{}", app.status);
-    assert!(
-        app.status.contains("on the new branch login"),
-        "{}",
-        app.status
-    );
+    assert_eq!(app.status, "switched to the new branch login");
 
     // Back to main from the list: Enter on it.
     into_branches(&mut app);
     branch_cursor_on(&mut app, "main");
     app.on_key(k(KeyCode::Enter));
     assert_eq!(head(td.path()), "main", "{}", app.status);
+    assert_eq!(app.status, "switched to main");
     let out = screen(&mut app, 100, 34).join("\n");
     assert!(out.contains("* main"), "marked as checked out:\n{out}");
 

@@ -26,7 +26,6 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, anyhow};
 
-use crate::config::keys::Action;
 use crate::text::editor::Editor;
 
 use super::App;
@@ -183,11 +182,7 @@ impl App {
             self.status = "cannot copy the project root".into();
             return;
         }
-        self.status = format!(
-            "copied {}, {} to paste",
-            row.name,
-            self.key_name(Action::Paste)
-        );
+        self.status = format!("copied {}", row.name);
         self.clipboard = Some(row.path);
     }
 
@@ -201,7 +196,7 @@ impl App {
     /// useless.
     pub(super) fn paste_clipboard(&mut self) {
         let Some(src) = self.clipboard.clone() else {
-            self.status = format!("nothing copied, {} first", self.key_name(Action::Copy));
+            self.status = "nothing copied".into();
             return;
         };
         let base = self.creation_base();
@@ -273,11 +268,13 @@ impl App {
             1 => ", one link left out".into(),
             n => format!(", {n} links left out"),
         };
-        Ok(format!(
-            "copied {} to {}{links}",
-            display_name(src),
+        // Beside the one it is of, its name says where it is.
+        let to = if src.parent() == dst.parent() {
             display_name(&dst)
-        ))
+        } else {
+            self.rel(&dst)
+        };
+        Ok(format!("copied {} to {to}{links}", display_name(src)))
     }
 
     /// Write the current buffer. Reports "nothing to save" for a non-text
@@ -495,11 +492,12 @@ impl App {
         self.recolor();
         self.size_cache.clear();
         self.reveal(target);
-        Ok(format!(
-            "renamed {} to {}",
-            display_name(from),
-            display_name(target)
-        ))
+        // A new name in the same folder is a rename, and a new folder a move.
+        Ok(if from.parent() == target.parent() {
+            format!("renamed {} to {}", display_name(from), display_name(target))
+        } else {
+            format!("moved {} to {}", display_name(from), self.rel(target))
+        })
     }
 
     /// Put up the yes/no question for removing `path`.

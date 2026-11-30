@@ -167,7 +167,7 @@ fn draw_overlay(f: &mut Frame, app: &mut App, area: ratatui::layout::Rect) {
         Mode::Settings(s) => draw_settings(f, app, area, s),
         Mode::Keybinds(kb) => draw_keybinds(f, app, area, kb),
         Mode::Confirm(c) => {
-            if let ConfirmKind::Update(version) = &c.kind {
+            if let ConfirmKind::Update { version, .. } = &c.kind {
                 draw_update(f, app, area, version);
             }
         }
@@ -212,7 +212,7 @@ fn draw_main(f: &mut Frame, app: &mut App, main: ratatui::layout::Rect) {
     let (side_area, preview_area) = if app.tree_hidden {
         (None, main)
     } else {
-        let side_w = ((main.width as f32) * app.config.tree_width).round() as u16;
+        let side_w = ((main.width as f32) * app.config.browser_width).round() as u16;
         let side_w = side_w.clamp(14, main.width.saturating_sub(12).max(14));
 
         let (left, right) = match app.config.tree_side {

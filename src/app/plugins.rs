@@ -15,6 +15,7 @@ use crate::plugins::{Effect, Plugins, Snapshot};
 
 use super::App;
 use super::mode::Focus;
+use super::parts::plural;
 use super::preview::Preview;
 
 impl App {
@@ -177,9 +178,10 @@ impl App {
         }
         self.status = match media::open_with_desktop(&dir) {
             Ok(()) => format!(
-                "{}: drop a .lua file in, then *reload ({} loaded)",
+                "opened {}, {} plugin{} loaded",
                 dir.display(),
-                self.plugins.loaded.len()
+                self.plugins.loaded.len(),
+                plural(self.plugins.loaded.len())
             ),
             Err(e) => format!("{e:#}; the folder is {}", dir.display()),
         };

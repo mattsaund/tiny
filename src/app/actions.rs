@@ -11,7 +11,6 @@
 
 use std::path::PathBuf;
 
-use crate::config::keys::Action;
 use crate::files::media;
 
 use super::App;
@@ -30,6 +29,10 @@ const TREE_WIDTH_STEP: f32 = 0.05;
 /// would be a width that changed by itself on the next restart.
 pub const TREE_WIDTH_MIN: f32 = 0.10;
 pub const TREE_WIDTH_MAX: f32 = 0.60;
+/// The same for the git window's list of changes, whose paths and buttons need
+/// more room than the browser's names.
+pub const GIT_WIDTH_MIN: f32 = 0.15;
+pub const GIT_WIDTH_MAX: f32 = 0.50;
 
 impl App {
     // ---- actions ----------------------------------------------------------
@@ -53,8 +56,6 @@ impl App {
                 self.tree.expand(&row.path);
                 self.rebuild_rows();
             }
-        } else {
-            self.status = format!("{} opens it", self.key_name(Action::Open));
         }
     }
 
@@ -95,11 +96,7 @@ impl App {
             Preview::Buffer { path, .. } => {
                 let path = path.clone();
                 self.enter(Focus::Editor);
-                self.status = format!(
-                    "editing: {} save, {} out",
-                    self.key_name(Action::Save),
-                    self.key_name(Action::Back)
-                );
+                self.status.clear();
                 self.plugin_event("open", &path);
             }
             Preview::Media { path, .. } => {
@@ -143,42 +140,32 @@ impl App {
     /// the key twice and nothing has changed, which is what a toggle should
     /// mean.
     ///
-    /// The message names the key from the keymap rather than spelling it out,
-    /// because this one is rebindable and a hint that lies is worse than none.
     pub(super) fn toggle_tree_pane(&mut self) {
-        let key = self.key_name(Action::ToggleTreePane);
         if self.tree_hidden {
             self.tree_hidden = false;
             // Back to whichever pane had it, so the key is a true toggle.
             (self.focus, self.entered) = self.focus_before_hide;
-            self.status = format!("browser back, {key} hides it");
+            self.status = "browser shown".into();
         } else {
             self.tree_hidden = true;
             self.focus_before_hide = (self.focus, self.entered);
             if self.focus == Focus::Tree {
                 self.focus = Focus::Editor;
             }
-            self.status = format!("browser hidden, {key} brings it back");
+            self.status = "browser hidden".into();
         }
     }
 
     /// Start with the browser folded away, as `--hide-browser` asks. A file
-    /// named on the command line has had it folded already. The status line says how to bring it back,
-    /// unless it has something more pressing to say, like a config file that
-    /// would not read.
+    /// named on the command line has had it folded already. The status line
+    /// stays for what it had to say, like a config file that would not read.
     pub fn hide_browser_at_start(&mut self) {
         if self.tree_hidden {
             return;
         }
         let before = std::mem::take(&mut self.status);
-        let greeting = matches!(before.as_str(), "? for help" | "new project, ? for help");
         self.toggle_tree_pane();
-        self.status = if greeting {
-            let key = self.key_name(Action::ToggleTreePane);
-            format!("{key} for the browser, ? for help")
-        } else {
-            before
-        };
+        self.status = before;
     }
 
     /// One step of `<` or `>`: a narrower or a wider browser, and the file
@@ -192,19 +179,19 @@ impl App {
     ///
     /// Live only. The width is a view state like the fold, and writing it to
     /// `tiny.conf` on every keypress would make a gesture you use while
-    /// reading into a change to your configuration. `*set tree_width 0.4` is
-    /// still there for a width you want to keep.
+    /// reading into a change to your configuration. `*set browser_width 0.4`
+    /// is still there for a width to start with.
     pub(super) fn resize_tree_pane(&mut self, step: i32) {
-        // The source window's left column is the same width, and resized by
-        // the same keys, but it cannot be folded away. Folding the browser
+        // The source window's left column is resized by the same keys, with a
+        // width of its own, but it cannot be folded away. Folding the browser
         // gives the file the whole screen, which is a thing you want; folding
         // the change list leaves that window with nothing in it.
         if self.window == Window::Source {
-            let want = self.config.tree_width + step as f32 * TREE_WIDTH_STEP;
-            self.config.tree_width = want.clamp(TREE_WIDTH_MIN, TREE_WIDTH_MAX);
+            let want = self.config.git_width + step as f32 * TREE_WIDTH_STEP;
+            self.config.git_width = want.clamp(GIT_WIDTH_MIN, GIT_WIDTH_MAX);
             self.status = format!(
                 "changes {}% of the window",
-                (self.config.tree_width * 100.0).round()
+                (self.config.git_width * 100.0).round()
             );
             return;
         }
@@ -216,17 +203,17 @@ impl App {
             }
             return;
         }
-        let want = self.config.tree_width + step as f32 * TREE_WIDTH_STEP;
+        let want = self.config.browser_width + step as f32 * TREE_WIDTH_STEP;
         if want < TREE_WIDTH_MIN {
             // Already as narrow as it goes: the next press is asking for it
             // gone, which is what the fold key does.
             self.toggle_tree_pane();
             return;
         }
-        self.config.tree_width = want.min(TREE_WIDTH_MAX);
+        self.config.browser_width = want.min(TREE_WIDTH_MAX);
         self.status = format!(
             "browser {}% of the window",
-            (self.config.tree_width * 100.0).round()
+            (self.config.browser_width * 100.0).round()
         );
     }
 
@@ -253,7 +240,7 @@ impl App {
     pub(super) fn toggle_hidden(&mut self) {
         let next = !self.tree.show_hidden();
         self.tree.set_show_hidden(next);
-        self.config.show_hidden = next;
+        self.config.hidden_files = next;
         self.rebuild_rows();
         self.status = if next {
             "showing hidden files".into()

@@ -3,8 +3,46 @@
 Each version is a `v` tag, with ready-made binaries on its
 [release page](https://github.com/mattsaund/tiny/releases).
 
-## Unreleased
+## 0.8.1 - 2026-11-30
 
+- **A no to the update question is for good.** Answer `n` and tiny never asks
+  about a new version again. Esc puts the question away until the next start.
+  To update after a no, press Enter on the Update button in the settings, which
+  asks right there, or run `tiny --update`, `*update` or the install line. The
+  answer is the `update_check` setting, kept by changing that one line of
+  `tiny.conf`, so your comments and everything else in it stay. The question
+  says what each key does.
+- **The browser starts at 15% of the window.** How wide it starts is
+  `browser_width` in the settings and `tiny.conf`. It is never drawn narrower
+  than 14 columns. The git window's list, which shared its width, has its own
+  as `git_width` and starts at 30% as before. The two take the place of
+  `tree_width`. A width you had set there is kept for both, and the 30% tiny
+  wrote there by itself makes way for the new one. `*set tree_width` still
+  works.
+- **Hidden files show.** `.gitignore`, `.env`, `.github`, `.claude` and the rest
+  are in the browser from the start, and a search, the map and Tab look in
+  them too. `.` still hides and shows them, and `hidden_files = false` starts
+  without them. It takes the place of `show_hidden`, which tiny wrote into
+  `tiny.conf` as off by itself, so the old one is no longer read. Only `.git`,
+  `.hg`, `.svn` and `.DS_Store` stay out of the browser. `search_ignore` also
+  leaves out the caches that tools keep in hidden folders, `.cache`,
+  `.mypy_cache`, `.next` and `.gradle` among them, unless you had a list of
+  your own.
+- **The bottom line says what was just done.** `Moved a.md to notes/a.md`,
+  `Deleted line 12`, `Moved to line 40`, `Found 7 matches for main`, `Undid the
+  last change`. The words that said where you were, or what a key would do,
+  are gone from it. The gray keys beside it follow the screen you are on, down
+  to the row the cursor is on. On a staged change Enter unstages, on a folder
+  it opens or closes, and with text selected the keys are the ones for that.
+- **The wheel over a file you are not typing in just scrolls it.** It moved
+  that file's cursor, which is not drawn there, so nothing was seen to move
+  until the cursor came to an edge, and turning round cost a screenful again.
+  The same goes for the other panes of a split and for a commit message put
+  down. In the file you are typing in the wheel moves the cursor, as before.
+- **A file open in two panes.** A second Tab put in spaces where it should have
+  put in the next way of finishing the word.
+- **A file made a moment ago opens by name,** with `*open` or a link, before the
+  browser has looked at its folder again.
 - **The third-party notices are Markdown,** as THIRD-PARTY-NOTICES.md: a
   heading for each crate with its license and copyright under it, and each
   license's text in a block of its own, word for word. `tiny --licenses`

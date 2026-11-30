@@ -257,7 +257,7 @@ fn real_main() -> Result<()> {
     // is somebody working on tiny, and is left alone, and so is one the
     // package manager looks after, see `update`.
     if app.config.update_check && !cfg!(debug_assertions) && !update::managed_by_package() {
-        app.start_update_check(false);
+        app.start_update_check();
     }
 
     // A clean message beats a panic when there is no terminal to draw on:

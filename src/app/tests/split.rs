@@ -45,11 +45,7 @@ fn ctrl_w_opens_a_second_pane_on_the_file_you_are_in() {
         ["README.md", "README.md"],
         "the same file, twice"
     );
-    assert!(
-        app.status.contains("Ctrl+W"),
-        "and says how to use it: {}",
-        app.status
-    );
+    assert_eq!(app.status, "split, 2 panes");
 }
 
 #[test]
@@ -251,7 +247,61 @@ fn the_wheel_over_the_other_pane_scrolls_that_pane() {
         "the pane with the keyboard did not move"
     );
     app.on_key(ctrl('w'));
-    assert_eq!(app.buffers[&path].cursor_line, 5, "the other one did");
+    let ed = &app.buffers[&path];
+    assert_eq!(ed.scroll_y, 5, "the other one did, a line a notch");
+    assert_eq!(ed.cursor_line, 5, "with its cursor still on screen");
+}
+
+#[test]
+fn the_wheel_over_the_other_pane_stops_at_its_files_ends() {
+    let (td, mut app) = with_long_file();
+    let path = td.path().join("long.py");
+    select(&mut app, "long.py");
+    app.on_key(k(KeyCode::Enter));
+    app.on_key(ctrl('w'));
+    screen(&mut app, 120, 20);
+    let (id, area) = *app.last_pinned.first().expect("two panes on screen");
+    let shown = |app: &App| {
+        let pane = app.last_panes.iter().find(|p| p.pinned == Some(id));
+        usize::from(pane.unwrap().text.as_ref().unwrap().area.height)
+    };
+    for _ in 0..300 {
+        app.on_scroll(true, area.x + 2, area.y + 2);
+    }
+    screen(&mut app, 120, 20);
+    let end = 80 - shown(&app);
+    for _ in 0..3 {
+        app.on_scroll(false, area.x + 2, area.y + 2);
+    }
+    screen(&mut app, 120, 20);
+    app.on_key(ctrl('w'));
+    assert_eq!(app.buffers[&path].scroll_y, end - 3, "nothing to pay back");
+}
+
+#[test]
+fn the_wheel_over_the_other_pane_leaves_its_selection_and_the_live_one() {
+    let (td, mut app) = with_long_file();
+    let path = td.path().join("long.py");
+    select(&mut app, "long.py");
+    app.on_key(k(KeyCode::Enter));
+    // Selected well down the screen, so a notch or two does not reach it.
+    for _ in 0..8 {
+        app.on_key(k(KeyCode::Down));
+    }
+    app.on_key(shift(KeyCode::Down));
+    app.on_key(ctrl('w'));
+    app.on_key(k(KeyCode::Home));
+    screen(&mut app, 120, 20);
+    let (_, area) = *app.last_pinned.first().expect("two panes on screen");
+    let live = app.buffers[&path].view();
+
+    app.on_scroll(true, area.x + 2, area.y + 2);
+    app.on_scroll(true, area.x + 2, area.y + 2);
+    assert_eq!(app.buffers[&path].view(), live, "the live pane's place");
+    app.on_key(ctrl('w'));
+    let ed = &app.buffers[&path];
+    assert_eq!((ed.scroll_y, ed.cursor_line), (2, 9));
+    assert!(ed.has_selection(), "what was selected there still is");
 }
 
 #[test]
@@ -342,4 +392,80 @@ fn the_other_pane_reads_its_file_again_after_a_rename() {
         matches!(pinned, Preview::Buffer { path, kind: TextKind::Code } if path.ends_with("notes.rs")),
         "{pinned:?}"
     );
+}
+
+/// `words.py` open in two panes, the cursor on its empty second line.
+fn words_in_two_panes() -> (tempfile::TempDir, App) {
+    let (td, mut app) = fixture();
+    let words = format!("alpha1 alpha2 alpha3\n{}", "\n".repeat(60));
+    fs::write(td.path().join("words.py"), words).unwrap();
+    command(&mut app, "reload");
+    select(&mut app, "words.py");
+    app.on_key(k(KeyCode::Enter));
+    app.on_key(k(KeyCode::Down));
+    app.on_key(ctrl('w'));
+    screen(&mut app, 120, 30);
+    (td, app)
+}
+
+/// The line the cursor is on.
+fn line_typed(app: &App) -> String {
+    let ed = app.active_buffer().unwrap();
+    ed.lines()[ed.cursor_line].clone()
+}
+
+#[test]
+fn tab_goes_on_to_the_next_word_with_the_file_in_two_panes() {
+    let (_td, mut app) = words_in_two_panes();
+    type_str(&mut app, "alp");
+    let mut offered = Vec::new();
+    for _ in 0..3 {
+        app.on_key(k(KeyCode::Tab));
+        // Every frame draws the other pane with the buffer lent to it.
+        screen(&mut app, 120, 30);
+        offered.push(line_typed(&app));
+    }
+    assert_eq!(offered, ["alpha1", "alpha2", "alpha3"]);
+}
+
+#[test]
+fn the_wheel_over_the_other_pane_does_not_break_into_what_is_being_typed() {
+    let (_td, mut app) = words_in_two_panes();
+    let (_, area) = *app.last_pinned.first().expect("two panes on screen");
+    // Far enough that the pane's own cursor has to come along.
+    let scroll = |app: &mut App| {
+        for _ in 0..8 {
+            app.on_scroll(true, area.x + 2, area.y + 2);
+        }
+        screen(app, 120, 30);
+    };
+    type_str(&mut app, "alp");
+    app.on_key(k(KeyCode::Tab));
+    scroll(&mut app);
+    app.on_key(k(KeyCode::Tab));
+    assert_eq!(line_typed(&app), "alpha2", "the next way of finishing it");
+    scroll(&mut app);
+    type_str(&mut app, "x");
+    app.on_key(ctrl('z'));
+    assert_eq!(line_typed(&app), "", "one run of typing, undone as one");
+}
+
+#[test]
+fn a_pane_come_back_to_does_not_go_on_finishing_a_word() {
+    let (_td, mut app) = words_in_two_panes();
+    type_str(&mut app, "alp");
+    app.on_key(k(KeyCode::Tab));
+    assert_eq!(line_typed(&app), "alpha1");
+    // Away and back, with the line changed under it from the other pane.
+    app.on_key(ctrl('w'));
+    app.on_key(k(KeyCode::Home));
+    type_str(&mut app, "say ");
+    app.on_key(ctrl('w'));
+    screen(&mut app, 120, 30);
+    app.on_key(k(KeyCode::Tab));
+    // The cursor is inside a word now, where Tab is spaces: not the place the
+    // last one finished, and not the next way of finishing it.
+    let line = line_typed(&app);
+    assert!(line.starts_with("say al "), "{line:?}");
+    assert_eq!(line.replace(' ', ""), "sayalpha1");
 }

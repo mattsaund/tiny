@@ -70,12 +70,6 @@ impl App {
     pub(super) fn move_branch_cursor(&mut self, delta: isize) {
         let last = self.git.shown_branches().len() as isize;
         self.git.branch_row = (self.git.branch_row as isize + delta).clamp(0, last) as usize;
-        self.status = match self.git.selected_branch() {
-            None => format!("{} makes a branch", self.key_name(Action::Open)),
-            Some(b) if b.current => format!("{}, checked out", b.name),
-            Some(b) if b.remote => format!("{}, on a remote", b.name),
-            Some(b) => b.name.clone(),
-        };
     }
 
     /// Enter in the branch list: make a branch, or check out the one the
@@ -321,7 +315,7 @@ impl App {
                 }
                 repo.create_branch(&name, from.as_deref())?;
                 self.after_branch_change();
-                Ok(format!("on the new branch {name}"))
+                Ok(format!("switched to the new branch {name}"))
             }
             BranchPlan::Switch { name, track } => {
                 if let Some(why) = self.unsaved_in_the_way("switching") {
@@ -332,7 +326,7 @@ impl App {
                     None => repo.switch(&name)?,
                 }
                 self.after_branch_change();
-                Ok(format!("on {name}"))
+                Ok(format!("switched to {name}"))
             }
             BranchPlan::Delete { name, remote } => {
                 let (kind, message) = if remote {

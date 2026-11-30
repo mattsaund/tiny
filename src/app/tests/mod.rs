@@ -45,6 +45,7 @@ mod settings;
 mod single_file;
 mod source;
 mod split;
+mod statusline;
 mod text;
 mod update;
 mod watch;
@@ -76,7 +77,17 @@ pub(super) fn target(root: &Path, file: Option<PathBuf>) -> project::Target {
 }
 
 pub(super) fn fixture() -> (tempfile::TempDir, App) {
-    fixture_with(Config::default())
+    fixture_with(roomy())
+}
+
+/// The shipped settings, but for a browser with room for a name in the small
+/// windows the tests draw: what they are about is its list. How wide it really
+/// starts is `layout`'s to test.
+pub(super) fn roomy() -> Config {
+    Config {
+        browser_width: 0.30,
+        ..Config::default()
+    }
 }
 
 pub(super) fn fixture_with(cfg: Config) -> (tempfile::TempDir, App) {
@@ -136,9 +147,9 @@ pub(super) fn marked_by_pane(app: &mut App, w: u16, h: u16) -> (String, String) 
     } else {
         0
     };
-    // The side pane is `tree_width` of the window; a couple of columns of
+    // The side pane is `browser_width` of the window; a couple of columns of
     // slack covers its border either way.
-    let panes_split = (w as f32 * Config::default().tree_width) as u16 + 2;
+    let panes_split = (w as f32 * app.config.browser_width) as u16 + 2;
     (
         read(0..split, 0..buf.area.width),
         read(split..buf.area.height, panes_split..buf.area.width),

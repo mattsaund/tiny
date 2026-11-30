@@ -36,6 +36,60 @@ fn the_tree_can_be_moved_to_the_right_hand_side() {
     );
 }
 
+/// How many columns the browser is drawn, in a window `w` wide.
+fn browser_drawn(app: &mut App, w: u16) -> u16 {
+    screen(app, w, 24);
+    let (x0, x1) = app.last_tree_cols.expect("the browser is on screen");
+    x1 - x0
+}
+
+#[test]
+fn the_browser_starts_at_fifteen_percent_of_the_window() {
+    let (_td, mut app) = fixture_with(Config::default());
+    assert_eq!(browser_drawn(&mut app, 200), 30);
+    assert_eq!(browser_drawn(&mut app, 156), 23);
+    assert_eq!(browser_drawn(&mut app, 100), 15);
+    // Never so narrow that there is no reading a name in it.
+    assert_eq!(browser_drawn(&mut app, 80), 14);
+    assert_eq!(browser_drawn(&mut app, 40), 14);
+}
+
+#[test]
+fn how_wide_the_browser_starts_is_a_setting() {
+    let td = tempfile::tempdir().unwrap();
+    let conf = td.path().join("tiny.conf");
+    for (line, columns) in [
+        ("browser_width = 0.4", 80),
+        ("browser_width = 0.25", 50),
+        ("# nothing about it", 30),
+        // Past either end, as far as it goes.
+        ("browser_width = 0.9", 120),
+        ("browser_width = 0.01", 20),
+    ] {
+        fs::write(&conf, format!("{line}\n")).unwrap();
+        let (config, warnings) = Config::load_from(Some(&conf));
+        assert!(warnings.is_none(), "{line}: {warnings:?}");
+        let (_td, mut app) = fixture_with(config);
+        assert_eq!(browser_drawn(&mut app, 200), columns, "{line}");
+    }
+}
+
+#[test]
+fn the_git_windows_list_has_a_width_of_its_own() {
+    let (_td, mut app) = fixture_with(Config::default());
+    let git = |app: &App| app.config.git_width;
+    let browser = |app: &App| app.config.browser_width;
+    assert_eq!((browser(&app), git(&app)), (0.15, 0.30));
+    browser_drawn(&mut app, 200);
+    into_browser(&mut app);
+    app.on_key(ch('>'));
+    assert!(browser(&app) > 0.15, "{}", app.status);
+    assert_eq!(git(&app), 0.30, "moving one leaves the other where it was");
+    let moved = browser(&app);
+    command(&mut app, "set git_width 0.4");
+    assert_eq!((browser(&app), git(&app)), (moved, 0.4));
+}
+
 #[test]
 fn borders_can_be_turned_off_for_a_quieter_screen() {
     let cfg = Config {

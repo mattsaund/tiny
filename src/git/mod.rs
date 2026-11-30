@@ -188,6 +188,7 @@ pub struct Status {
 }
 
 impl Status {
+    #[cfg(test)]
     pub fn is_clean(&self) -> bool {
         self.staged.is_empty() && self.unstaged.is_empty()
     }

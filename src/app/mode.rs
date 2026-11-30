@@ -132,7 +132,7 @@ impl Bar {
 /// most often looking for, and because a button below thirty rows of settings
 /// is a button nobody finds. `Plugins` opens the folder plugins go in, in the
 /// desktop's own file manager, so one can be dragged in.
-pub const BUTTONS: &[&str] = &["Keybinds", "Plugins", "Reset"];
+pub const BUTTONS: &[&str] = &["Keybinds", "Plugins", "Update", "Reset"];
 
 /// The in-program settings area. Rows come from [`BUTTONS`] and then
 /// `Config::settings_index`, so this holds only the cursor and whatever is
@@ -144,6 +144,16 @@ pub struct Settings {
     /// Present while a value is being typed.
     pub editing: Option<String>,
     pub cursor: usize,
+}
+
+impl Settings {
+    /// The settings area with its cursor on the button `label`.
+    pub fn on_button(label: &str) -> Self {
+        Self {
+            selected: BUTTONS.iter().position(|b| *b == label).unwrap_or(0),
+            ..Self::default()
+        }
+    }
 }
 
 /// What a `y` will actually do. Every irreversible action in tiny goes through
@@ -164,9 +174,14 @@ pub enum ConfirmKind {
     ResetSettings,
     /// Throw away every rebinding and go back to the shipped keyboard.
     ResetKeybinds,
-    /// A newer tiny is out: `y` quits and installs it. Drawn as a window of
-    /// its own rather than on the status line, see `App::offer_update`.
-    Update(String),
+    /// A newer tiny, by its version, is out: `y` quits and installs it, `n`
+    /// turns the question off for good. Drawn as a window of its own rather
+    /// than on the status line, see `App::offer_update`. Put from the settings,
+    /// by their Update button, it goes back there after a no.
+    Update {
+        version: String,
+        from_settings: bool,
+    },
     /// Delete a branch; with `force`, one whose commits are on no other.
     DeleteBranch { name: String, force: bool },
     /// Delete a branch from its remote, for everyone who uses it.

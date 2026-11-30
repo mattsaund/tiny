@@ -384,9 +384,47 @@ fn dot_toggles_hidden_files() {
     let (td, mut app) = fixture();
     fs::write(td.path().join(".secret"), "x").unwrap();
     command(&mut app, "reload");
-    assert!(!app.rows.iter().any(|r| r.name == ".secret"));
+    let shown = |app: &App| app.rows.iter().any(|r| r.name == ".secret");
+    assert!(shown(&app), "they are shown to begin with");
     app.on_key(ch('.'));
-    assert!(app.rows.iter().any(|r| r.name == ".secret"));
+    assert!(!shown(&app), "put away by the key");
+    app.on_key(ch('.'));
+    assert!(shown(&app), "and back");
+}
+
+#[test]
+fn every_dotfile_is_a_row_but_what_version_control_keeps() {
+    let td = tempfile::tempdir().unwrap();
+    build(td.path());
+    for dir in [".claude", ".github", ".git"] {
+        fs::create_dir(td.path().join(dir)).unwrap();
+    }
+    for file in [".gitignore", ".env", ".DS_Store"] {
+        fs::write(td.path().join(file), "x").unwrap();
+    }
+    let app = App::new(target(td.path(), None), Config::default(), None).unwrap();
+    let names: Vec<&str> = app.rows.iter().map(|r| r.name.as_str()).collect();
+    for name in [".claude", ".github", ".gitignore", ".env"] {
+        assert!(names.contains(&name), "{name} is there: {names:?}");
+    }
+    for name in [".git", ".DS_Store"] {
+        assert!(!names.contains(&name), "{name} is not: {names:?}");
+    }
+}
+
+#[test]
+fn a_file_made_after_the_folder_was_read_is_opened_by_name() {
+    let (td, mut app) = fixture();
+    fs::write(td.path().join("arrived.txt"), "here\n").unwrap();
+    command(&mut app, "open arrived.txt");
+    assert_eq!(
+        app.preview.path().map(Path::to_path_buf),
+        Some(td.path().join("arrived.txt")),
+        "{}",
+        app.status
+    );
+    command(&mut app, "open no-such.txt");
+    assert!(app.status.contains("no-such.txt"), "{}", app.status);
 }
 
 #[test]

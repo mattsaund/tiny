@@ -30,8 +30,9 @@ irm https://raw.githubusercontent.com/mattsaund/tiny/main/install.ps1 | iex
 Downloads the newest [release](https://github.com/mattsaund/tiny/releases) for
 your machine (or builds it), puts it in your applications menu and among the
 programs that open text files, and offers git and ffmpeg if they are missing.
-tiny tells you when a new version is out, and `y` updates it. `tiny --update` does
-the same; `tiny --uninstall` removes tiny and leaves your files alone.
+tiny tells you when a new version is out. `y` updates it, and `n` means it never
+asks again. Update any time with the Update button in the settings, `tiny --update`
+or the install line. `tiny --uninstall` removes tiny and leaves your files alone.
 What changed: [CHANGELOG](CHANGELOG.md).
 
 **Arch Linux**: AUR Package Coming Soon
@@ -129,6 +130,7 @@ addresses open in your browser, links to files open in tiny.
 | `Ctrl+G`, `Ctrl+L` | git, map |
 | `Ctrl+W`, `Ctrl+O` | next pane, terminal |
 | `Ctrl+T`, `<` `>` | hide the browser, its width |
+| `.` | hide hidden files, or show them |
 | drag a border | resize |
 | `Ctrl+N` | another tiny window |
 | `Ctrl+Q` | quit |
@@ -177,7 +179,9 @@ tiny uses your terminal's font and colors, and picks its characters and
 colors to suit the terminal it is in. `glyphs` (`unicode`, `console`,
 `ascii`) and `colors` (`truecolor`, `256`, `16`, `none`) override that.
 `cursor_shape` (`block`, `bar`, `underline`) and `cursor_blink` set the
-cursor. Keys go in `[keys]`:
+cursor. `browser_width` is how wide the browser starts (`0.15` is 15% of the
+window), and `hidden_files = false` starts without dotfiles. Keys go in
+`[keys]`:
 
 ```toml
 glyphs = "ascii"

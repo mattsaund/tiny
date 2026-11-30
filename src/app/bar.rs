@@ -32,7 +32,7 @@ use crate::text::search::{self, Hit, HitKind};
 
 use super::App;
 use super::mode::{Bar, COMMAND_SIGIL, Cycle, Focus, Mode, Window};
-use super::parts::{display_name, edit_field, safe_join};
+use super::parts::{edit_field, plural, safe_join};
 use super::preview::Preview;
 
 /// Entries that could finish the path fragment `typed`, as whole paths
@@ -43,9 +43,7 @@ use super::preview::Preview;
 /// one. Folders come back with a separator on the end so Tab can carry straight
 /// on into them.
 ///
-/// Dotfiles stay out of the way unless they are being shown, or unless the
-/// fragment already starts with a dot, which is the only time someone is
-/// plainly asking for one.
+/// What is left out of it, see [`left_out`].
 fn path_candidates(root: &Path, typed: &str, show_hidden: bool) -> Vec<String> {
     // Everything up to the last separator names the folder; the rest is the
     // part being completed inside it.
@@ -61,7 +59,7 @@ fn path_candidates(root: &Path, typed: &str, show_hidden: bool) -> Vec<String> {
         .flatten()
         .filter_map(|e| {
             let name = e.file_name().to_string_lossy().into_owned();
-            if name.starts_with('.') && !show_hidden && !fragment.starts_with('.') {
+            if left_out(&name, show_hidden, fragment) {
                 return None;
             }
             let tail = if e.path().is_dir() {
@@ -74,6 +72,29 @@ fn path_candidates(root: &Path, typed: &str, show_hidden: bool) -> Vec<String> {
         .collect();
     out.sort();
     out
+}
+
+/// What a search turned up, for the status line. It stops counting at
+/// [`search::MAX_RESULTS`], and says so with a `+`.
+pub(super) fn found(count: usize, query: &str) -> String {
+    let query = query.trim();
+    match count {
+        0 => format!("found nothing for {query}"),
+        1 => format!("found 1 match for {query}"),
+        n => format!(
+            "found {n}{} matches for {query}",
+            if n >= search::MAX_RESULTS { "+" } else { "" }
+        ),
+    }
+}
+
+/// Whether `name` is left out of what Tab offers. Dotfiles stay out of the way
+/// unless they are being shown, or the fragment being finished starts with a
+/// dot, which is the only time someone is plainly asking for one; and what the
+/// browser never shows, unless they are.
+fn left_out(name: &str, show_hidden: bool, fragment: &str) -> bool {
+    !fragment.starts_with('.')
+        && ((name.starts_with('.') && !show_hidden) || crate::files::tree::never_shown(name))
 }
 
 /// The folders `*cd` could go to, finishing `typed` the way it was begun:
@@ -105,7 +126,7 @@ fn folder_candidates(root: &Path, typed: &str, show_hidden: bool) -> Vec<String>
         .filter(|e| e.path().is_dir())
         .filter_map(|e| {
             let name = e.file_name().to_string_lossy().into_owned();
-            if name.starts_with('.') && !show_hidden && !fragment.starts_with('.') {
+            if left_out(&name, show_hidden, fragment) {
                 return None;
             }
             Some(format!("{dir_part}{name}{sep}"))
@@ -147,7 +168,7 @@ fn complete_command(
         b.cursor = b.input.chars().count();
         c.shown = b.input.clone();
         return Some(match c.rests.get(c.at) {
-            Some(_) => format!("{} of {}, Tab for the next", c.at + 1, c.rests.len()),
+            Some(_) => format!("{} of {}", c.at + 1, c.rests.len()),
             None => "back to what was typed".into(),
         });
     }
@@ -184,7 +205,7 @@ fn complete_command(
         at: 0,
         shown: b.input.clone(),
     });
-    Some(format!("1 of {n}, Tab for the next"))
+    Some(format!("1 of {n}"))
 }
 
 /// What the matches all have after `typed`, when it is anything: what Tab
@@ -440,17 +461,12 @@ impl App {
         {
             self.git.branches = repo.branches().unwrap_or_default();
         }
-        self.status = if filtering {
-            "filter the map: Enter keeps it | Esc clears it".into()
-        } else {
-            format!("search, or {COMMAND_SIGIL} for a command, like {COMMAND_SIGIL}copy a to b")
-        };
+        self.status.clear();
     }
 
     /// `*`: the bar, with a command already begun.
     pub(super) fn open_command_bar(&mut self) {
         self.begin_command("");
-        self.status = format!("a command, like {COMMAND_SIGIL}copy a to b; Tab finishes words");
     }
 
     /// The bar, with `words` typed after the `*` already, and the line under
@@ -475,8 +491,12 @@ impl App {
             return;
         };
         view.set_filter(query);
-        let summary = view.summary();
-        self.status = format!("map: {summary}");
+        let query = query.trim();
+        self.status = match (query.is_empty(), view.count()) {
+            (true, _) => String::new(),
+            (false, (_, 0)) => format!("found nothing for {query}"),
+            (false, (_, n)) => format!("found {n} file{} for {query}", plural(n)),
+        };
     }
 
     /// Keys for the search and command bar.
@@ -518,7 +538,7 @@ impl App {
                 if self.filtering_map(&b) {
                     self.filter_map("");
                 } else {
-                    self.status = "closed".into();
+                    self.status.clear();
                 }
                 return;
             }
@@ -531,9 +551,9 @@ impl App {
                     self.filter_map(&b.input);
                 } else if let Some(hit) = b.results.get(b.selected).cloned() {
                     self.jump_to(&hit);
-                    self.status = display_name(&hit.path);
+                    self.status = found(b.results.len(), &b.input);
                 } else {
-                    self.status = "no matches".into();
+                    self.status = found(0, &b.input);
                 }
                 return;
             }
@@ -556,7 +576,7 @@ impl App {
                     if let Some(said) = complete_command(
                         &mut b,
                         self.tree.root_path(),
-                        self.config.show_hidden,
+                        self.config.hidden_files,
                         &self.plugins.commands(),
                         self.known_names(),
                         &self.branch_names(),
@@ -587,7 +607,7 @@ impl App {
             if let Some(said) = complete_command(
                 &mut b,
                 self.tree.root_path(),
-                self.config.show_hidden,
+                self.config.hidden_files,
                 &self.plugins.commands(),
                 self.known_names(),
                 &self.branch_names(),
