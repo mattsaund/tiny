@@ -5,9 +5,9 @@ browser that lives in the terminal. Search, git, a terminal and plugins are
 built in. Plain files in plain folders; nothing proprietary.
 
 **Full installation size:**\
-8.64 MB Linux (x86_64), 7.93 MB Linux (arm64)\
-7.94 MB macOS (Intel), 7.30 MB macOS (Apple silicon)\
-8.20 MB Windows (x86_64), 7.55 MB Windows (arm64)
+6.30 MB Linux (x86_64), 5.65 MB Linux (arm64)\
+5.64 MB macOS (Intel), 5.07 MB macOS (Apple silicon)\
+5.90 MB Windows (x86_64), 5.24 MB Windows (arm64)
 
 Try it here: https://msaunders.dev/tiny/
 

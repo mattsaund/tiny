@@ -14,7 +14,7 @@ Each version is a `v` tag, with ready-made binaries on its
   `*goto function` reads every file with the grammar that colors it, all 221
   of them, so no language comes before another. Rust, Python and JavaScript
   lose nothing by it: every definition tree-sitter found in tiny's own code
-  and in a website's is found. tiny is 2.4 MB smaller for it.
+  and in a website's is found. tiny is about 2.3 MB smaller for it.
 - **`*goto function` finds more, in every language.** A function written
   inside a call, as a callback or a test's body, is found where it is
   written. So is a function given to a name, `save = function`, `helper :=
