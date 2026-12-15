@@ -65,8 +65,8 @@ pub struct Target {
 ///
 /// Everything is canonicalized before it is returned, so the rest of the
 /// program can compare paths with `==` and use `strip_prefix` against the root
-/// without worrying about `./`, symlinks, or relative segments. `tree`,
-/// `search` and `graph` all rely on that being true.
+/// without worrying about `./`, symlinks, or relative segments. `tree` and
+/// `search` both rely on that being true.
 pub fn resolve(arg: Option<&str>, cfg: &Config) -> Result<Target> {
     let (mut root, file, created) = match arg {
         None => {

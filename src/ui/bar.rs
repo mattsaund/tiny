@@ -4,11 +4,10 @@
 //! bar at the top, one row, or two under a command; the status line at the
 //! bottom) and they fill them.
 //!
-//! The bar is one field that is three things: a search when it starts with
-//! anything, a command when it starts with the sigil, and the map's filter
-//! when the map is the window behind it. It decides which keystroke by
-//! keystroke rather than being opened in a mode, which is why there is only
-//! one of it, and why there is no separate filter box on the map.
+//! The bar is one field that is two things: a search when it starts with
+//! anything, and a command when it starts with the sigil. It decides which
+//! keystroke by keystroke rather than being opened in a mode, which is why
+//! there is only one of it.
 
 use ratatui::Frame;
 use ratatui::layout::Rect;
@@ -64,8 +63,6 @@ pub(super) fn draw_bar(f: &mut Frame, app: &App, area: Rect) {
     // Pipes between the keys, the same as every other hint on screen.
     let hint = if command {
         "  Tab complete | Enter run | Esc close"
-    } else if app.window == Window::Map {
-        "  narrowing the map | Enter keep | Esc clear"
     } else if b.results.is_empty() {
         "  names and contents | * for a command | Esc close"
     } else {
@@ -287,14 +284,6 @@ fn hints(app: &App) -> Vec<String> {
         // These carry their own keys, along their bottom edge or beside what
         // is being typed, and saying them twice is just more to read.
         (Mode::Settings(_) | Mode::Keybinds(_) | Mode::Help(_) | Mode::Bar(_), _) => Vec::new(),
-        (_, Window::Map) => vec![
-            fixed("arrows", "move"),
-            key(Action::Open, "open"),
-            Some((map_kind_keys(app), "kinds".into())),
-            key(Action::Bar, "filter"),
-            key(Action::Refresh, "refresh"),
-            key(Action::Back, "back"),
-        ],
         // With no repository there is nothing but what can be done about it.
         (_, Window::Source) if app.git.error.is_some() => {
             let buttons = !app.git.buttons().is_empty();
@@ -355,7 +344,6 @@ fn hints(app: &App) -> Vec<String> {
                 on(app.clipboard.is_some(), key(Action::Paste, "paste")),
                 key(Action::Bar, "search"),
                 key(Action::WindowSource, "git"),
-                key(Action::WindowMap, "map"),
                 key(Action::Help, "help"),
                 key(Action::Back, "out"),
             ],
@@ -418,25 +406,6 @@ fn enter_on_row(app: &App) -> Option<&'static str> {
     }
 }
 
-/// The keys that turn the map's kinds of connection on and off: `1-4` as
-/// shipped, and each of them if they are anything else.
-fn map_kind_keys(app: &App) -> String {
-    let keys: Vec<String> = [
-        Action::MapWikilinks,
-        Action::MapLinks,
-        Action::MapCalls,
-        Action::MapReferences,
-    ]
-    .into_iter()
-    .map(|action| app.key_name(action))
-    .filter(|key| !key.is_empty())
-    .collect();
-    match keys.join(" ").as_str() {
-        "1 2 3 4" => "1-4".into(),
-        other => other.into(),
-    }
-}
-
 /// The right-hand end of the status line: how much disk the thing under the
 /// cursor takes, and (while editing) where in the file the cursor is.
 ///
@@ -453,7 +422,6 @@ fn position_readout(app: &App) -> String {
             Some((change, _)) => format!("{} ", change.code.word()),
             None => String::new(),
         },
-        Window::Map => String::new(),
         Window::Main => {
             let size = app.cursor_size.map(size::human).unwrap_or_default();
             match app.active_buffer() {

@@ -16,7 +16,7 @@
 //! from wherever the outline is.
 //!
 //! The git window has the same two levels for its two halves, the list of
-//! changes and what is drawn beside it. The map is one part, always in.
+//! changes and what is drawn beside it.
 //!
 //! # The pane the browser opens files into
 //!

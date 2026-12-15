@@ -12,7 +12,6 @@
 //! ```text
 //! draw                                        (here)
 //!  ├─ draw_bar / draw_status                   bar.rs
-//!  ├─ draw_map            the whole screen     map.rs   → ink.rs
 //!  ├─ draw_source         the whole screen     source.rs
 //!  ├─ draw_results       dropped down from the top     tree.rs
 //!  └─ the browser, and the panes beside it
@@ -71,8 +70,6 @@ mod bar;
 mod colors;
 mod editor;
 mod help;
-mod ink;
-mod map;
 mod parts;
 mod preview;
 mod settings;
@@ -86,7 +83,6 @@ use ratatui::layout::{Constraint, Direction, Layout, Rect};
 
 use self::bar::{draw_bar, draw_status};
 use self::help::draw_help;
-use self::map::draw_map;
 use self::preview::{draw_pinned, draw_preview};
 use self::settings::{draw_keybinds, draw_settings};
 use self::source::draw_source;
@@ -122,7 +118,6 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     app.last_tree_inner = None;
     app.last_bar_area = None;
     app.last_results = None;
-    app.last_map_boxes.clear();
     app.last_term_inner = None;
     app.git.list_hits.clear();
     app.git.diff_area = None;
@@ -143,9 +138,8 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     }
     draw_status(f, app, status_row);
 
-    // Two of the three windows take the whole pane and answer for themselves.
+    // The git window takes the whole pane and answers for itself.
     match app.window {
-        Window::Map => draw_map(f, app, main),
         Window::Source => draw_source(f, app, main),
         Window::Main => draw_main(f, app, main),
     }

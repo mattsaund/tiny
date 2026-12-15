@@ -16,11 +16,11 @@
 //!    keypress goes through `App::handle_key`.
 //! 3. **Drawing**: [`ui`]. Reads `App` and paints a frame. It is deliberately
 //!    the only module that knows about ratatui widgets.
-//! 4. **Support**: three folders of self-contained machinery that `app` and
-//!    `ui` call into: [`text`] (the buffer, markdown, highlighting, search),
-//!    [`files`] (the tree, project resolution, media), and [`map`] (the link
-//!    graph and the view of it), with [`parallel`] spreading the two
-//!    whole-project jobs over every core. [`config`] holds the settings and
+//! 4. **Support**: two folders of self-contained machinery that `app` and
+//!    `ui` call into: [`text`] (the buffer, markdown, highlighting, search,
+//!    what code defines) and [`files`] (the tree, project resolution, media),
+//!    with [`parallel`] spreading the two whole-project jobs over every
+//!    core. [`config`] holds the settings and
 //!    the key bindings, and is read once before any of them. Beside them,
 //!    [`plugins`] runs the Lua ones, [`update`] knows about new releases,
 //!    [`terminal`] opens another tiny in a window of its own, and
@@ -48,10 +48,10 @@
 //! few `stat` calls and two `try_recv`s twice a second while idle. See
 //! `app::watch` for why polling beat inotify here.
 //!
-//! Everything is still synchronous: a slow search or a big graph build freezes
-//! the UI while it runs, so anything expensive needs its own budget (see the
-//! size caps in `text::search`, `map::graph`, and `text::highlight`), and the
-//! two that touch every file in the project use every core to do it.
+//! Everything is still synchronous: a slow search freezes the UI while it
+//! runs, so anything expensive needs its own budget (see the size caps in
+//! `text::search`, `text::definitions` and `text::highlight`), and the two
+//! that touch every file in the project use every core to do it.
 
 mod app;
 mod clipboard;
@@ -60,7 +60,6 @@ mod desktop;
 mod files;
 mod git;
 mod licenses;
-mod map;
 mod parallel;
 mod plugins;
 mod shell;
@@ -111,7 +110,7 @@ page, no dotfiles, no per-project settings.
 KEYS:
     ?                   every key and command, from inside the app
     /                   the bar: searches, or `*` first for a command
-    Ctrl+G  Ctrl+L      source control, the map
+    Ctrl+G              source control
     Ctrl+W  Ctrl+O      the next pane, the terminal
 
 `man tiny` has every key.

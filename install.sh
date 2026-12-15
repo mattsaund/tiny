@@ -797,8 +797,8 @@ if [ "$(uname -s)" = Darwin ] \
 fi
 
 # Linux links with its C compiler too, and tiny compiles a little C of its
-# own: the map's parsers, and Lua for plugins. A minimal system often has
-# none, and the build would fail at the first crate that needs it.
+# own: Lua, for plugins. A minimal system often has none, and the build would
+# fail at the first crate that needs it.
 if [ "$(uname -s)" != Darwin ] && ! { have cc || have gcc || have clang; }; then
     say "Building tiny needs a C compiler, and this system has none."
     pm=$(package_manager)

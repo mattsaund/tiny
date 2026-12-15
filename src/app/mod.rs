@@ -183,8 +183,6 @@ use crate::config::{Config, Host, Palette};
 use crate::files::project;
 use crate::files::size::Size;
 use crate::files::tree::{Row, Tree};
-use crate::map::graph;
-use crate::map::view::Map;
 use crate::text::editor::Editor;
 use crate::text::highlight::{Highlighter, Resume};
 use crate::text::search::{self};
@@ -265,14 +263,11 @@ pub struct App {
     /// Whether a key or a click is waiting to be read, for that reading to
     /// stop for. The event loop's question; nothing is waiting in tests.
     pub input_waiting: fn() -> bool,
-    /// Which of the three windows is on screen. `Ctrl+G` and `Ctrl+L` switch
-    /// to the other two, and back.
+    /// Which of the two windows is on screen. `Ctrl+G` switches to git, and
+    /// back.
     pub window: Window,
     /// Everything the source-control window draws, see [`source`].
     pub git: GitPane,
-    /// The map, built when [`Window::Map`] is switched to and kept
-    /// until the next time it is.
-    pub map: Option<Map>,
     /// What `Ctrl+C` picked up, waiting for a `Ctrl+V`. A path, not a copy of
     /// the bytes: the file is read at paste time, so editing it in between
     /// pastes what is there now rather than a stale snapshot.
@@ -380,12 +375,11 @@ pub struct App {
     pub last_term_inner: Option<ratatui::layout::Rect>,
     /// What every part of the last frame held, for the mouse, see [`mouse`]:
     /// each pane and its lines, the browser's rows, the bar and its results
-    /// (with how far they were scrolled), and the map's boxes.
+    /// (with how far they were scrolled).
     pub last_panes: Vec<PaneHit>,
     pub last_tree_inner: Option<ratatui::layout::Rect>,
     pub last_bar_area: Option<ratatui::layout::Rect>,
     pub last_results: Option<(ratatui::layout::Rect, usize)>,
-    pub last_map_boxes: Vec<(ratatui::layout::Rect, usize)>,
     /// The lines where parts of the last frame met, which a drag moves.
     pub last_dividers: Vec<Divider>,
     /// The links the last frame drew, which a click follows.
@@ -483,7 +477,6 @@ impl App {
             input_waiting: || false,
             window: Window::Main,
             git: GitPane::default(),
-            map: None,
             clipboard: None,
             text_clipboard: crate::clipboard::Clipboard::new(false),
             recording: None,
@@ -526,7 +519,6 @@ impl App {
             last_tree_inner: None,
             last_bar_area: None,
             last_results: None,
-            last_map_boxes: Vec::new(),
             last_dividers: Vec::new(),
             last_links: Vec::new(),
             last_scrollbars: Vec::new(),
@@ -655,27 +647,13 @@ impl App {
         (g.folder_open, g.folder_closed, "  ")
     }
 
-    /// Settings the link graph is built with, derived from the live config so
-    /// `*set show_hidden true` changes the map too.
-    pub fn graph_options(&self) -> graph::Options {
-        graph::Options::from_config(&self.config)
-    }
-
-    /// Switch windows.
-    ///
-    /// The one place the three of them are chosen between, so what each switch
-    /// costs is visible in one screen: the map is rebuilt on the way in and
-    /// the other two cost nothing at all.
+    /// Switch windows: the one place the two of them are chosen between.
     pub(super) fn show_window(&mut self, window: Window) {
-        if window == self.window && window != Window::Map {
+        if window == self.window {
             return;
         }
         self.window = window;
         match window {
-            // Rebuilt on every switch rather than cached: it is the only way
-            // to be sure it reflects files changed since the last look, and no
-            // invalidation scheme would be simpler than building it again.
-            Window::Map => self.open_map(),
             Window::Source => {
                 // In the list, ready to stage: the window is opened to be used.
                 self.git.entered = true;
@@ -687,28 +665,9 @@ impl App {
         }
     }
 
-    /// Build the map. Synchronous, so a large project pauses here, see
-    /// `graph::build`.
-    fn open_map(&mut self) {
-        let root = self.root().to_path_buf();
-        let options = self.graph_options();
-        let view = Map::build(
-            &root,
-            &options,
-            self.palette.glyphs.ellipsis,
-            &self.highlighter,
-        );
-        self.status = if view.graph.nodes.is_empty() {
-            "nothing on the map yet".into()
-        } else {
-            String::new()
-        };
-        self.map = Some(view);
-    }
-
-    /// Move the cursor to a path and start editing it. Used when leaving the
-    /// map with Enter. A path outside the project is reported rather than
-    /// opened, since the tree has nowhere to put it.
+    /// Move the cursor to a path and start editing it. A path outside the
+    /// project is reported rather than opened, since the tree has nowhere to
+    /// put it.
     pub fn open_path(&mut self, path: &Path) {
         if self.reveal(path) {
             if matches!(self.preview, Preview::Buffer { .. }) {

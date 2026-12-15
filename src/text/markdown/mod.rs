@@ -6,7 +6,7 @@
 //! naive re-wrap would smear.
 //!
 //! `[[wikilinks]]` are not CommonMark, so they are scanned out of text events
-//! and styled separately. The same scanner feeds the link graph.
+//! and styled separately.
 //!
 //! # Two entry points
 //!
@@ -75,30 +75,15 @@ use crate::text::highlight::Highlighter;
 
 /// Whether a path names a markdown file, by its extension in any case.
 ///
-/// The one list of markdown's extensions: the editor, the map and the
-/// commands that look for headings all ask here, so a `.mdown` note is a
-/// note to all of them or to none.
+/// The one list of markdown's extensions: the editor and the commands that
+/// look for headings both ask here, so a `.mdown` note is a note to both or
+/// to neither.
 pub fn is_markdown(path: &std::path::Path) -> bool {
     path.extension().and_then(|e| e.to_str()).is_some_and(|e| {
         ["md", "markdown", "mdown", "mkd"]
             .iter()
             .any(|m| e.eq_ignore_ascii_case(m))
     })
-}
-
-/// Extract every `[[target]]` in document order, with any `|alias` stripped.
-/// Duplicates are kept; callers that want unique edges can dedupe.
-///
-/// This is how `graph` finds the wikilinks in a file, so the renderer and the
-/// map agree on what counts as one.
-pub fn wikilinks(source: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    for (_, _, target) in scan_wikilinks(source) {
-        if let Some(t) = target {
-            out.push(t);
-        }
-    }
-    out
 }
 
 /// Split `text` into `(start, end, Option<target>)` runs. `None` marks plain
@@ -124,7 +109,7 @@ pub(super) fn scan_wikilinks(text: &str) -> Vec<(usize, usize, Option<String>)> 
             let inner_start = i + 2;
             let inner_end = inner_start + close;
             let inner = &text[inner_start..inner_end];
-            // `[[target|alias]]`: the target is what the graph links to.
+            // `[[target|alias]]`: the target is what the link goes to.
             let target = inner.split('|').next().unwrap_or(inner).trim();
             if !target.is_empty() {
                 if plain_start < i {
@@ -954,6 +939,14 @@ mod tests {
     fn empty_plain_input_renders_nothing() {
         assert!(flat("", 40).is_empty());
         assert!(flat("\n\n\n", 40).is_empty());
+    }
+
+    /// The targets of the wikilinks in `src`, in order, an alias left off.
+    fn wikilinks(src: &str) -> Vec<String> {
+        scan_wikilinks(src)
+            .into_iter()
+            .filter_map(|(_, _, t)| t)
+            .collect()
     }
 
     #[test]

@@ -102,7 +102,7 @@ fn no_arrow_in_the_tree_is_drawn_in_the_dim_color() {
     let mut t = Terminal::new(TestBackend::new(90, 24)).unwrap();
     t.draw(|f| crate::ui::draw(f, &mut app)).unwrap();
     let buf = t.backend().buffer().clone();
-    // Scoped to the tree, since these glyphs turn up in the map as well.
+    // Scoped to the tree, since these glyphs may turn up elsewhere as well.
     let (x0, x1) = app.last_tree_cols.expect("the tree is on screen");
 
     let (mut opens, mut closeds) = (0, 0);
@@ -939,14 +939,30 @@ fn a_comma_in_the_browser_is_not_a_key_either() {
 }
 
 #[test]
-fn the_windows_are_ctrl_g_and_ctrl_l_from_anywhere() {
+fn ctrl_l_does_nothing_now_the_map_is_gone() {
+    let (_td, mut app) = fixture();
+    let before = joined(&mut app);
+    app.on_key(ctrl('l'));
+    assert_eq!(app.window, Window::Main);
+    assert_eq!(
+        joined(&mut app),
+        before,
+        "nothing moved, and nothing was said"
+    );
+    editing(&mut app);
+    let text = app.active_buffer().unwrap().to_text();
+    app.on_key(ctrl('l'));
+    assert_eq!(app.active_buffer().unwrap().to_text(), text, "nor typed");
+    assert!(app.editing());
+}
+
+#[test]
+fn git_is_ctrl_g_from_anywhere() {
     let (_td, mut app) = fixture();
     editing(&mut app);
 
-    app.on_key(ctrl('l'));
-    assert_eq!(app.window, Window::Map, "the map, from inside a file");
     app.on_key(ctrl('g'));
-    assert_eq!(app.window, Window::Source, "and straight on to git");
+    assert_eq!(app.window, Window::Source, "git, from inside a file");
     app.on_key(ctrl('g'));
     assert_eq!(
         app.window,
@@ -963,14 +979,8 @@ fn the_windows_are_ctrl_g_and_ctrl_l_from_anywhere() {
 #[test]
 fn esc_leaves_a_window_for_the_main_one() {
     let (_td, mut app) = fixture();
-    // The map is one part, always in, so Esc is straight back.
-    app.on_key(ctrl('l'));
-    assert_eq!(app.window, Window::Map);
-    app.on_key(k(KeyCode::Esc));
-    assert_eq!(app.window, Window::Main, "esc came back from the map");
-
-    // Out of a repository, the git window is one part as well. In one, Esc
-    // steps out of a half first, see the git tests.
+    // Out of a repository, the git window is one part. In one, Esc steps out
+    // of a half first, see the git tests.
     app.on_key(ctrl('g'));
     assert_eq!(app.window, Window::Source);
     app.on_key(k(KeyCode::Esc));
@@ -979,20 +989,6 @@ fn esc_leaves_a_window_for_the_main_one() {
         Window::Main,
         "esc came back from the git window"
     );
-}
-
-#[test]
-fn the_map_is_rebuilt_every_time_it_is_switched_to() {
-    let (td, mut app) = fixture();
-    open_map(&mut app);
-    let before = app.map.as_ref().expect("built").graph.nodes.len();
-
-    app.on_key(k(KeyCode::Esc));
-    fs::write(td.path().join("late.md"), "# late\n").unwrap();
-    open_map(&mut app);
-
-    let after = app.map.as_ref().expect("built").graph.nodes.len();
-    assert_eq!(after, before + 1, "the new file is on the map");
 }
 
 #[test]

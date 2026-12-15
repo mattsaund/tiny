@@ -5,6 +5,8 @@
 //! pieces with real algorithms in them, and keeping them free of `App` is
 //! what lets each one be tested against plain input and plain output.
 //!
+//! - [`definitions`]: what a file of code defines, for `goto function`, read
+//!   the same way in every language.
 //! - [`editor`]: the buffer: lines, a cursor, and undo.
 //! - [`markdown`]: markdown to styled terminal lines.
 //! - [`highlight`]: syntax colors, and the parser-state cache that keeps
@@ -19,6 +21,7 @@
 //! itself and the marking of hits in the preview go through it, so "what
 //! counts as a match" is decided in exactly one place.
 
+pub mod definitions;
 pub mod editor;
 pub mod highlight;
 pub mod linediff;

@@ -2,8 +2,8 @@
 //!
 //! A web address goes to the desktop's browser, and a `mailto:` to its mail
 //! program. A link to a file opens the file here: a markdown link's path is
-//! found the way the map finds it, beside the note and then from the top of
-//! the project, and a `[[wikilink]]` is the note of that name wherever it is.
+//! looked for beside the note and then from the top of the project, and a
+//! `[[wikilink]]` is the note of that name wherever it is.
 //! A heading after a `#` is where the file opens.
 
 use std::path::{Path, PathBuf};
@@ -11,7 +11,6 @@ use std::path::{Path, PathBuf};
 use super::App;
 use super::mouse::LinkHit;
 use super::parts::display_name;
-use crate::map::scan::{normalize, percent_decoded};
 use crate::text::markdown::Target;
 use crate::text::search;
 
@@ -169,6 +168,56 @@ fn with_note_extensions(path: PathBuf) -> Vec<PathBuf> {
     out
 }
 
+/// `%20` and its like turned back into the bytes they stand for, which is how
+/// Obsidian writes a path with spaces in it. Anything that does not decode to
+/// text is left as it was written.
+fn percent_decoded(s: &str) -> String {
+    if !s.contains('%') {
+        return s.to_string();
+    }
+    let hex = |b: u8| (b as char).to_digit(16);
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        match (
+            b[i],
+            b.get(i + 1).copied().and_then(hex),
+            b.get(i + 2).copied().and_then(hex),
+        ) {
+            (b'%', Some(hi), Some(lo)) => {
+                out.push((hi * 16 + lo) as u8);
+                i += 3;
+            }
+            (byte, ..) => {
+                out.push(byte);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8(out).unwrap_or_else(|_| s.to_string())
+}
+
+/// Resolve `.` and `..` without touching the filesystem.
+///
+/// Purely lexical, unlike `canonicalize`: link targets routinely name files
+/// that do not exist, and a syscall per candidate per link would be slow.
+/// `pop` on an empty buffer is a no-op, so `../..` from the root cannot
+/// escape upwards; it just flattens.
+fn normalize(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for c in path.components() {
+        match c {
+            std::path::Component::ParentDir => {
+                out.pop();
+            }
+            std::path::Component::CurDir => {}
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
+}
+
 /// A heading as a link names it: lowercase, spaces as dashes, and nothing
 /// but letters, digits and dashes.
 fn slug(text: &str) -> String {
@@ -181,4 +230,25 @@ fn slug(text: &str) -> String {
             _ => None,
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_encoded_path_is_decoded_and_a_broken_one_left_alone() {
+        assert_eq!(percent_decoded("My%20note.md"), "My note.md");
+        assert_eq!(percent_decoded("caf%C3%A9.md"), "caf\u{e9}.md");
+        assert_eq!(percent_decoded("100%.md"), "100%.md");
+        assert_eq!(percent_decoded("%zz.md"), "%zz.md");
+        assert_eq!(percent_decoded("%FF.md"), "%FF.md", "not text once decoded");
+    }
+
+    #[test]
+    fn dots_are_resolved_without_the_disk() {
+        let p = |s: &str| PathBuf::from(s);
+        assert_eq!(normalize(&p("/a/b/../c/./d.md")), p("/a/c/d.md"));
+        assert_eq!(normalize(&p("notes/../../x.md")), p("x.md"));
+    }
 }

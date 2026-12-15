@@ -1,7 +1,7 @@
 //! The finished frame, in what the terminal can show.
 //!
 //! Everything that draws does so in whatever color and style it likes: the
-//! theme, the colors a grammar picked for code, the map's two directions,
+//! theme, the colors a grammar picked for code, git's colors in the browser,
 //! faint text for what matters less. This is the one place that knows what
 //! the terminal can show (see [`crate::config::host`]) and it brings every
 //! cell of the finished frame down to that, so nothing that draws has to

@@ -12,7 +12,7 @@ url="https://github.com/mattsaund/tiny"
 license=('MIT')
 depends=('gcc-libs' 'glibc')
 optdepends=(
-  'git: the git window, and a map that leaves out what .gitignore names'
+  'git: the git window, and changes marked in the browser and beside the lines'
   'github-cli: publishing a project to a new GitHub repository'
   'xdg-utils: opening pictures, PDFs and links in their own programs'
   'ffmpeg: how long a video or a sound is'

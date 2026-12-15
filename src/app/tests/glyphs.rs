@@ -14,8 +14,8 @@
 use super::*;
 
 /// A repository with every kind of thing tiny draws something around: a note
-/// with each markdown structure, code, a staged rename (an arrow in the
-/// change list) and a name too long for its box on the map (an ellipsis).
+/// with each markdown structure, code, and a staged rename (an arrow in the
+/// change list). The settings' longest value makes the ellipsis.
 fn project(cfg: Config) -> (tempfile::TempDir, App) {
     let td = tempfile::tempdir().unwrap();
     let at = td.path();
@@ -112,10 +112,6 @@ fn every_screen(app: &mut App) -> Vec<(&'static str, String)> {
     app.on_key(k(KeyCode::Esc));
     app.on_key(k(KeyCode::Esc));
 
-    app.on_key(ctrl('l'));
-    shot("the map", app);
-    app.on_key(k(KeyCode::Esc));
-
     app.on_key(ctrl('g'));
     shot("git", app);
     app.on_key(k(KeyCode::Esc));
@@ -190,8 +186,11 @@ fn with_ascii_glyphs_the_structure_is_still_drawn() {
         assert!(note.contains(glyph), "{what} ({glyph:?}):\n{note}");
     }
 
-    let map = frame("the map");
-    assert!(map.contains("..."), "a long name cut short:\n{map}");
+    let settings = frame("settings");
+    assert!(
+        settings.contains("..."),
+        "a long value cut short:\n{settings}"
+    );
     let git = frame("git");
     assert!(git.contains("old.md -> new.md"), "a rename:\n{git}");
 }

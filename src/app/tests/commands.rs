@@ -209,7 +209,15 @@ fn help_opens_and_any_key_closes_it() {
     let out = screen(&mut app, 90, 70).join("\n");
     assert!(out.contains(" Help "), "{out}");
     assert!(out.contains("search"), "{out}");
-    assert!(out.contains("ctrl+l"), "the map's key:\n{out}");
+    assert!(out.contains("ctrl+g"), "git's key:\n{out}");
+    // A key of its own, not the start of `ctrl+left`.
+    let keys: Vec<&str> = out
+        .split(|c: char| !(c.is_alphanumeric() || c == '+'))
+        .collect();
+    assert!(
+        !keys.contains(&"ctrl+l"),
+        "the map is gone, and its key:\n{out}"
+    );
     app.on_key(ch('x'));
     assert!(matches!(app.mode, Mode::Normal));
 }
@@ -605,7 +613,8 @@ fn a_hidden_file_asked_for_by_name_is_opened() {
 #[test]
 fn a_command_that_lands_in_a_file_brings_the_main_window_back() {
     let (_td, mut app) = fixture();
-    open_map(&mut app);
+    app.on_key(ctrl('g'));
+    assert_eq!(app.window, Window::Source);
     command(&mut app, "goto file main.py");
     assert_eq!(app.window, Window::Main, "{}", app.status);
     assert_eq!(

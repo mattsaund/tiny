@@ -15,7 +15,7 @@ depends=('gcc-libs' 'glibc')
 makedepends=('cargo')
 checkdepends=('git')
 optdepends=(
-  'git: the git window, and a map that leaves out what .gitignore names'
+  'git: the git window, and changes marked in the browser and beside the lines'
   'github-cli: publishing a project to a new GitHub repository'
   'xdg-utils: opening pictures, PDFs and links in their own programs'
   'ffmpeg: how long a video or a sound is'
@@ -24,8 +24,8 @@ optdepends=(
 )
 # Arch's own tiny, an IRC client, is a program called tiny as well.
 conflicts=('tiny-ide-bin' 'tiny')
-# The grammars behind the map are C, built by cargo; makepkg's own LTO
-# flags on them do not link with Rust's.
+# Lua is C, built by cargo, and makepkg's own LTO flags on it do not link
+# with Rust's.
 options=('!lto')
 source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
 sha256sums=('aafc15a2f5da3b53f04fc1a21c30b8c4ca92b73850dfa52b9857bbb2856c257d')

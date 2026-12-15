@@ -39,14 +39,9 @@ pub struct Theme {
     pub link: String,
     pub code: String,
     pub marker: String,
-    /// The map's two directions: files that reach the selected one,
-    /// and files it reaches. The only colors tiny ships with, see [`Theme`]'s
-    /// default for why they are the exception.
-    pub map_in: String,
-    pub map_out: String,
     /// The browser's names, by what git says about them: changed since the
     /// last commit, new, left out by `.gitignore`, and caught in a merge
-    /// conflict. Colors that are the meaning, like the map's.
+    /// conflict. Colors that are the meaning, see [`Theme`]'s default.
     pub git_modified: String,
     pub git_added: String,
     pub git_ignored: String,
@@ -68,8 +63,8 @@ impl Default for Theme {
             dim: "darkgray".into(),
             border: "darkgray".into(),
             border_focus: "white".into(),
-            // Like the two below, a color that is the meaning: picked is
-            // white, and in is green, which no weight could say apart.
+            // A color that is the meaning: picked is white, and in is green,
+            // which no weight could say apart.
             border_entered: "green".into(),
             selection: "reverse".into(),
             directory: "bold".into(),
@@ -77,16 +72,12 @@ impl Default for Theme {
             link: "underline".into(),
             code: "dim".into(),
             marker: "bold".into(),
-            // The two exceptions, and deliberate ones. Everywhere else a style
+            // The exceptions, and deliberate ones. Everywhere else a style
             // means "this is more or less important than that", which weight
-            // and reverse can say. These two mean *opposite directions*, which
-            // is a difference in kind rather than in degree; there is no
-            // bolder-than-bold that reads as "the other way round". Any spec
-            // works here, so `#7dcfff` or `cyan bold` replaces them.
-            map_in: "green".into(),
-            map_out: "red".into(),
-            // The colors every other editor uses for these, so the browser
-            // reads at a glance to anyone who has used one.
+            // and reverse can say. These are kinds, not degrees, so they are
+            // the colors every other editor uses for them, and the browser
+            // reads at a glance to anyone who has used one. Any spec works
+            // here, so `#7dcfff` or `cyan bold` replaces them.
             git_modified: "yellow".into(),
             git_added: "green".into(),
             git_ignored: "darkgray".into(),
@@ -121,8 +112,6 @@ pub struct Palette {
     pub link: Style,
     pub code: Style,
     pub marker: Style,
-    pub map_in: Style,
-    pub map_out: Style,
     pub git_modified: Style,
     pub git_added: Style,
     pub git_ignored: Style,
@@ -155,8 +144,6 @@ impl Palette {
             link: parse_style(&t.link),
             code: parse_style(&t.code),
             marker: parse_style(&t.marker),
-            map_in: parse_style(&t.map_in),
-            map_out: parse_style(&t.map_out),
             git_modified: parse_style(&t.git_modified),
             git_added: parse_style(&t.git_added),
             git_ignored: parse_style(&t.git_ignored),

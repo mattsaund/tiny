@@ -308,24 +308,6 @@ fn a_click_puts_the_help_away() {
     assert!(matches!(app.mode, Mode::Normal));
 }
 
-#[test]
-fn a_click_on_the_map_picks_a_box_and_a_second_opens_it() {
-    let (_td, mut app) = fixture();
-    app.on_key(ctrl('l'));
-    screen(&mut app, 120, 40);
-    let selected = app.map.as_ref().unwrap().selected;
-    let &(area, node) = app
-        .last_map_boxes
-        .iter()
-        .find(|(_, n)| *n != selected)
-        .expect("more than one box");
-    let at = (area.x + 1, area.y + 1);
-    click(&mut app, at);
-    assert_eq!(app.map.as_ref().unwrap().selected, node);
-    click(&mut app, at);
-    assert_eq!(app.window, Window::Main, "the second click opens it");
-}
-
 /// The divider the last frame drew that moves `what`.
 fn divider(app: &App, what: fn(&Moves) -> bool) -> Divider {
     app.last_dividers

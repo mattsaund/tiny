@@ -60,7 +60,7 @@ const GIT_WIDTH: f32 = 0.30;
 /// What `tree_width` was set to unless it had been changed, until 0.8.1.
 const OLD_TREE_WIDTH: f64 = 0.30;
 
-/// The folders search and the map do not walk into, by name. Beside what is
+/// The folders search and the commands do not walk into, by name. Beside what is
 /// built or downloaded: the caches that build tools keep in a folder of their
 /// own with a dot, which dotfiles being shown would have them read.
 const SEARCH_IGNORE: &[&str] = &[
@@ -152,8 +152,8 @@ pub struct Config {
     pub keys: BTreeMap<String, String>,
 
     /// Show the files and folders whose names begin with a dot: `.gitignore`,
-    /// `.github`, `.env`. On, as in any editor for code. Search, the map and
-    /// what Tab offers follow it. What is version control's own (`.git`) and
+    /// `.github`, `.env`. On, as in any editor for code. Search, the commands
+    /// and what Tab offers follow it. What is version control's own (`.git`) and
     /// macOS's clutter is left out of the browser whatever this says, see
     /// [`crate::files::tree`]. Was `show_hidden`, off unless turned on, until
     /// 0.8.1.
@@ -442,8 +442,6 @@ impl Config {
             ("theme.link", ""),
             ("theme.code", ""),
             ("theme.marker", "unsaved, and warnings"),
-            ("theme.map_in", "map: what reaches it"),
-            ("theme.map_out", "map: what it reaches"),
             ("theme.git_modified", "browser: changed since the commit"),
             ("theme.git_added", "browser: new"),
             ("theme.git_ignored", "browser: left out by .gitignore"),
@@ -510,8 +508,6 @@ impl Config {
             "theme.link" => self.theme.link.clone(),
             "theme.code" => self.theme.code.clone(),
             "theme.marker" => self.theme.marker.clone(),
-            "theme.map_in" => self.theme.map_in.clone(),
-            "theme.map_out" => self.theme.map_out.clone(),
             "theme.git_modified" => self.theme.git_modified.clone(),
             "theme.git_added" => self.theme.git_added.clone(),
             "theme.git_ignored" => self.theme.git_ignored.clone(),
@@ -593,8 +589,6 @@ impl Config {
             "theme.link" => self.theme.link = v.to_string(),
             "theme.code" => self.theme.code = v.to_string(),
             "theme.marker" => self.theme.marker = v.to_string(),
-            "theme.map_in" => self.theme.map_in = v.to_string(),
-            "theme.map_out" => self.theme.map_out = v.to_string(),
             "theme.git_modified" => self.theme.git_modified = v.to_string(),
             "theme.git_added" => self.theme.git_added = v.to_string(),
             "theme.git_ignored" => self.theme.git_ignored = v.to_string(),

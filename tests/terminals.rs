@@ -472,6 +472,19 @@ fn typing_editing_and_saving_reach_the_file() {
         tiny.wait_for("ab# Notes");
         tiny.send("c");
     }
+    // Tab at the start of the line indents it, and Shift+Tab, as a terminal
+    // sends it, takes the indent off again.
+    tiny.wait_for("abc# Notes");
+    let at = tiny.find("abc# Notes").expect("on the screen");
+    tiny.send("\x1b[H\t");
+    tiny.wait_until("Tab to indent the line", |t| {
+        t.find("abc# Notes")
+            .is_some_and(|(x, y)| y == at.1 && x > at.0)
+    });
+    tiny.send("\x1b[Z");
+    tiny.wait_until("Shift+Tab to take the indent off", |t| {
+        t.find("abc# Notes") == Some(at)
+    });
     tiny.send("\x13");
     tiny.wait_for("Saved");
     let saved = std::fs::read_to_string(tiny.project.path().join("notes.md")).unwrap();
@@ -664,14 +677,6 @@ fn the_function_and_control_keys_open_what_they_should() {
             tiny.wait_until("the help to close", |t| !t.text().contains(help));
         }
     }
-    // Ctrl+L, the map, which also takes Shift+Tab as a terminal sends it.
-    // Its title at the corner of its border: a bare "MAP" could be anywhere.
-    let map = "\u{250c} MAP ";
-    tiny.send("\x0c");
-    tiny.wait_for(map);
-    tiny.send("\x1b[Z");
-    tiny.send("\x1b");
-    tiny.wait_until("the map to close", |t| !t.text().contains(map));
     // Ctrl+W, two panes: two titles beside the browser's.
     tiny.send("\x17");
     tiny.wait_until("two panes", |t| t.row(0).matches('\u{250c}').count() == 3);

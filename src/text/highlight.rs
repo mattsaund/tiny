@@ -70,7 +70,7 @@
 //! `two_face`, not syntect's own defaults. syntect ships 75 syntaxes and the
 //! gaps in them are not exotic: no TypeScript, no TOML, no Kotlin, no Swift,
 //! no Dockerfile. `two_face` is the same curated set `bat` uses, and brings it
-//! to 213. The cost is about 600 KiB of binary; the alternative was a table
+//! to 221. The cost is about 600 KiB of binary; the alternative was a table
 //! mapping `.ts` onto JavaScript and hoping, which is worse than it sounds
 //! because a wrong grammar mis-styles a file confidently.
 //!
@@ -97,7 +97,7 @@ pub type Piece = (Style, String);
 
 /// Owns the loaded syntax definitions and the active theme.
 ///
-/// Construction unpacks 213 syntax definitions, which is the single most
+/// Construction unpacks 221 syntax definitions, which is the single most
 /// expensive thing tiny does at startup, so `App` builds exactly one and keeps
 /// it for the life of the program. Changing `syntax_theme` goes through
 /// [`Highlighter::set_theme`], which swaps only the theme; rebuilding the
@@ -127,6 +127,16 @@ const MAX_HIGHLIGHT_LINE: usize = 16 * 1024;
 /// that we know better than the grammar, and it is only true here because we
 /// are the ones who chose the extension.
 const NAME_OVERRIDES: &[(&str, &str)] = &[(crate::config::CONF_NAME, "toml")];
+
+/// Extensions no grammar claims, and the extension of the one that reads
+/// them.
+///
+/// Unlike an override, these only fill a gap. `.mjs` and `.cjs` are
+/// JavaScript, as modules of the two kinds. `.jsx` is JavaScript with markup
+/// in it, which the JavaScript grammar takes for comparisons; the TSX grammar
+/// reads the markup, and TypeScript is JavaScript with more, so it reads the
+/// rest as well.
+const EXTENSION_ALIASES: &[(&str, &str)] = &[("mjs", "js"), ("cjs", "js"), ("jsx", "tsx")];
 
 /// How many lines apart the saved parser states in a [`Resume`] sit.
 ///
@@ -350,6 +360,17 @@ impl Highlighter {
         Self::with_theme("base16-ocean.dark").0
     }
 
+    /// The grammars alone, unpacked afresh and shared with nothing: for
+    /// reading a project for what it defines, after which they go, and every
+    /// pattern they built goes with them. See `text::definitions`.
+    pub fn grammars() -> Self {
+        Self {
+            syntaxes: two_face::syntax::extra_newlines(),
+            theme: Theme::default(),
+            theme_name: String::new(),
+        }
+    }
+
     /// Build with a named syntect theme. Returns a warning alongside when the
     /// name is not one syntect ships, so a typo in `tiny.conf` is visible
     /// rather than silently ignored.
@@ -395,6 +416,8 @@ impl Highlighter {
     /// `Cargo.lock`) and the grammars register those names in the same field
     /// syntect matches extensions against. Extension is the ordinary case, and
     /// the first line catches `#!/usr/bin/env python` on a script with neither.
+    /// An extension no grammar claims may have a stand-in in
+    /// [`EXTENSION_ALIASES`], tried before the first line.
     ///
     /// A name in [`NAME_OVERRIDES`] wins over all three; see there for why.
     pub fn syntax_for_path(&self, path: &Path, first_line: &str) -> &SyntaxReference {
@@ -413,6 +436,13 @@ impl Highlighter {
                 path.extension()
                     .and_then(|e| e.to_str())
                     .and_then(|e| self.syntaxes.find_syntax_by_extension(e))
+            })
+            .or_else(|| {
+                let ext = path.extension()?.to_str()?;
+                let (_, to) = EXTENSION_ALIASES
+                    .iter()
+                    .find(|(from, _)| from.eq_ignore_ascii_case(ext))?;
+                self.syntaxes.find_syntax_by_extension(to)
             })
             .or_else(|| self.syntaxes.find_syntax_by_first_line(first_line))
             .unwrap_or_else(|| self.plain())
@@ -726,24 +756,11 @@ impl Highlighter {
     }
 }
 
-/// What a grammar says a word is, for the map and for `goto function`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Role {
-    /// The name of something being defined: a function, a class, a type.
-    Defined,
-    /// The name of something being called, or a class being used.
-    Called,
-}
-
-/// One word a grammar gave a [`Role`], and where it is.
+/// A name a grammar marks as defined, a function, a class or a type, and
+/// where it is: its line, and its column on it in characters.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Named {
-    pub role: Role,
+pub struct Defined {
     pub name: String,
-    /// Whether it was reached through something, `obj.load()` or
-    /// `helpers::load()`, rather than on its own.
-    pub qualified: bool,
-    /// Its line, and its column on it in characters.
     pub line: usize,
     pub col: usize,
 }
@@ -751,21 +768,26 @@ pub struct Named {
 /// The scopes the grammars name things with. Sublime's grammars, and the
 /// TextMate ones converted alongside them, mostly agree on these: a
 /// definition's name is `entity.name.function`, `entity.name.class` and their
-/// kind, and a call is `variable.function`, or in the TextMate ones an
-/// `entity.name.function` inside `meta.function-call`. A class used rather
-/// than defined is `support.class`, or `entity.other.inherited-class` after
-/// an `extends`.
-///
-/// Where a grammar marks no calls at all, as Kotlin's, Ruby's and Swift's do
-/// not, a plain word just before a `(` is one; a grammar always marks the
-/// keywords that come before one, `if (` and its kind, so they are not.
+/// kind. In the TextMate ones, the same `entity.name.function` inside
+/// `meta.function-call` is a call.
 struct Scopes {
     defined: Vec<Scope>,
-    called: Vec<Scope>,
     function: Scope,
     in_call: Scope,
-    /// What a word with nothing more particular to say about it is in.
-    plain: Vec<Scope>,
+    /// A function being defined, its name, parameters and body: inside one,
+    /// a call around it is no longer what the word is part of.
+    in_function: Scope,
+    /// What a name given a value cannot be: a parameter, whose default a
+    /// function may be, or a type, a keyword, a constant.
+    not_a_name: Vec<Scope>,
+    /// What every grammar's keywords are under, and its builtins.
+    keyword: Vec<Scope>,
+    builtin: Scope,
+    /// The words that say, somewhere inside a keyword's scope, that it makes
+    /// a function: `storage.type.function`, `keyword.declaration.function`,
+    /// `storage.type.function.lambda`, `keyword.operator.closure`. As atoms,
+    /// the numbers scopes are made of.
+    makes_function: Vec<u16>,
 }
 
 static SCOPES: std::sync::LazyLock<Scopes> = std::sync::LazyLock::new(|| {
@@ -782,23 +804,40 @@ static SCOPES: std::sync::LazyLock<Scopes> = std::sync::LazyLock::new(|| {
             "entity.name.type",
             "entity.name.union",
             "entity.name.constructor",
+            "entity.name.macro",
             // Swift's grammar says it its own way.
             "entity.type.function",
         ]),
-        called: all(&[
-            "variable.function",
-            "support.class",
-            "entity.other.inherited-class",
-        ]),
         function: Scope::new("entity.name.function").expect("a scope"),
         in_call: Scope::new("meta.function-call").expect("a scope"),
-        plain: all(&["meta", "variable.other", "source"]),
+        in_function: Scope::new("meta.function").expect("a scope"),
+        not_a_name: all(&[
+            "variable.parameter",
+            "entity.name.type",
+            "storage",
+            "support",
+            "keyword",
+            "constant",
+        ]),
+        keyword: all(&["keyword", "storage"]),
+        builtin: Scope::new("support").expect("a scope"),
+        makes_function: ["function", "lambda", "closure", "anonymous"]
+            .iter()
+            .filter_map(|word| Scope::new(word).ok())
+            .map(|scope| scope.atom_at(0))
+            .collect(),
     }
 });
 
-/// Formats with nothing in them to define or call: read for the files they
-/// name (see `map::scan`), never with their grammar.
-const NOTHING_TO_CALL: &[&str] = &[
+/// The words that make a function in one language or another, for the
+/// grammars that scope them like any other keyword or builtin: Kotlin's
+/// `fun`, Elixir's `fn`, Ruby's `lambda` and `proc`. The same list for every
+/// language, and only where its grammar says the word is a keyword, so a
+/// variable called `fn` is still a variable.
+const FUNCTION_WORDS: &[&str] = &["function", "func", "fn", "fun", "lambda", "proc", "sub"];
+
+/// Formats with nothing in them to define, so nothing to read them for.
+const NOTHING_DEFINED: &[&str] = &[
     "Plain Text",
     "JSON",
     "YAML",
@@ -808,7 +847,7 @@ const NOTHING_TO_CALL: &[&str] = &[
     "CSS",
     "SCSS",
     "Sass",
-    "LESS",
+    "Less",
     "INI",
     "CSV",
     "TSV",
@@ -821,27 +860,28 @@ const NOTHING_TO_CALL: &[&str] = &[
 ];
 
 impl Highlighter {
-    /// The grammar to read `path` with for what it defines and calls, when it
-    /// is in a language that has those at all: not plain text, and not a
-    /// format like JSON or HTML.
+    /// The grammar to read `path` with for what it defines, when it is in a
+    /// language that defines things at all: not plain text, and not a format
+    /// like JSON or HTML.
     pub fn code_syntax(&self, path: &Path, first_line: &str) -> Option<&SyntaxReference> {
         let syntax = self.syntax_for_path(path, first_line);
-        (!NOTHING_TO_CALL.contains(&syntax.name.as_str())).then_some(syntax)
+        (!NOTHING_DEFINED.contains(&syntax.name.as_str())).then_some(syntax)
     }
 
     /// Read `text` with `syntax`'s grammar, its first `most` lines, and hand
-    /// back every word it named as defined or called, in order.
+    /// back every name it defines, in order.
     ///
-    /// The same parse that colors the file, without the coloring: for every
-    /// language tiny has a grammar for, which is 213 of them, rather than the
-    /// few tree-sitter is compiled in for. A line too long to color is skipped
-    /// here too, and one the grammar will not parse ends the reading.
-    pub fn names(&self, syntax: &SyntaxReference, text: &str, most: usize) -> Vec<Named> {
+    /// The same parse that colors the file, without the coloring, so every
+    /// language tiny has a grammar for, 221 of them, is read the same way. A
+    /// line too long to color is skipped here too, and one the grammar will
+    /// not parse ends the reading.
+    pub fn definitions(&self, syntax: &SyntaxReference, text: &str, most: usize) -> Vec<Defined> {
         let scopes = &*SCOPES;
         let mut parse = ParseState::new(syntax);
         let mut stack = ScopeStack::new();
         let mut out = Vec::new();
         let mut buf = String::new();
+        let mut tokens = Vec::new();
         for (n, line) in text.lines().take(most).enumerate() {
             if line.len() > MAX_HIGHLIGHT_LINE {
                 continue;
@@ -852,6 +892,7 @@ impl Highlighter {
             let Ok(ops) = parse.parse_line(&buf, &self.syntaxes) else {
                 break;
             };
+            tokens.clear();
             let mut from = 0;
             for (at, op) in ops
                 .iter()
@@ -859,92 +900,236 @@ impl Highlighter {
                 .chain([(buf.len(), &ScopeStackOp::Noop)])
             {
                 if at > from {
-                    names_in(scopes, &stack, &buf, from..at, n, &mut out);
+                    tokens.push(Token::new(scopes, &stack, from..at));
                     from = at;
                 }
                 // A grammar's ops may not balance; what is left is still the
                 // best idea of where the line is.
                 let _ = stack.apply(op);
             }
+            defined_on(scopes, &buf, &tokens, n, &mut out);
         }
         out
     }
 }
 
-/// The words in `span` of `line` that the scopes they sit in give a role.
-///
-/// A span is what the grammar scoped as one: a single name, when it said
-/// anything about it, or a run of text it said nothing about, which is where
-/// a call the grammar does not mark is looked for.
-fn names_in(
-    scopes: &Scopes,
-    stack: &ScopeStack,
-    line: &str,
+/// One span of a line as the grammar scoped it, and what the reading needs
+/// to know about it.
+struct Token {
     span: std::ops::Range<usize>,
-    n: usize,
-    out: &mut Vec<Named>,
-) {
-    let all = stack.as_slice();
-    // A word's own scope is the innermost, or one in from it.
-    let own = &all[all.len().saturating_sub(2)..];
-    let has = |list: &[Scope]| own.iter().any(|s| list.iter().any(|p| p.is_prefix_of(*s)));
-    let plain = all
-        .last()
-        .is_none_or(|s| scopes.plain.iter().any(|p| p.is_prefix_of(*s)));
-    let in_call = all.iter().any(|s| scopes.in_call.is_prefix_of(*s));
-    let function = own.iter().any(|s| scopes.function.is_prefix_of(*s));
+    /// Its own scopes: the innermost, and the one out from it. An empty
+    /// scope where there are fewer, which no scope looked for is a prefix of.
+    own: [Scope; 2],
+    /// In a call, and nearer to it than to any function defined inside it.
+    in_call: bool,
+}
+
+impl Token {
+    fn new(scopes: &Scopes, stack: &ScopeStack, span: std::ops::Range<usize>) -> Self {
+        let all = stack.as_slice();
+        let mut own = [Scope::default(); 2];
+        for (slot, scope) in own.iter_mut().zip(all.iter().rev()) {
+            *slot = *scope;
+        }
+        // A function written inside a call's arguments, a callback, defines
+        // its own names. `meta.function` is no prefix of
+        // `meta.function-call`, whose last word is another word.
+        let nearest = |p: &Scope| all.iter().rposition(|s| p.is_prefix_of(*s));
+        let in_call = match (nearest(&scopes.in_call), nearest(&scopes.in_function)) {
+            (Some(call), Some(function)) => call > function,
+            (call, _) => call.is_some(),
+        };
+        Token { span, own, in_call }
+    }
+
+    fn has(&self, list: &[Scope]) -> bool {
+        self.own
+            .iter()
+            .any(|s| list.iter().any(|p| p.is_prefix_of(*s)))
+    }
+
+    /// Whether this token, `word`, is what makes a function in its language.
+    /// Either its grammar says so, in one scope that is a keyword's and says
+    /// it (not a keyword inside a scope that does, such as a string's prefix
+    /// in a function's parameters), or it is one of [`FUNCTION_WORDS`],
+    /// scoped as a keyword or a builtin.
+    fn makes_function(&self, scopes: &Scopes, word: &str) -> bool {
+        let keyword = |s: Scope| scopes.keyword.iter().any(|k| k.is_prefix_of(s));
+        let says_so = self.own.iter().any(|s| {
+            keyword(*s)
+                && (0..s.len() as usize).any(|i| scopes.makes_function.contains(&s.atom_at(i)))
+        });
+        let innermost = self.own[0];
+        says_so
+            || FUNCTION_WORDS.contains(&word)
+                && (keyword(innermost) || scopes.builtin.is_prefix_of(innermost))
+    }
+}
+
+/// The names defined on `line`, the `n`th, in the order they are on it.
+///
+/// Two ways. The grammar marks a name as defined, which is most of them in
+/// most languages. Or a name is given a function, `save = function`, `f :=
+/// func`, `square = lambda`, `pick = (a) =>`, which a good many grammars
+/// leave as a plain variable given a value.
+fn defined_on(scopes: &Scopes, line: &str, tokens: &[Token], n: usize, out: &mut Vec<Defined>) {
+    let mut found: Vec<std::ops::Range<usize>> = Vec::new();
+    for token in tokens.iter().filter(|t| t.has(&scopes.defined)) {
+        let function = token.own.iter().any(|s| scopes.function.is_prefix_of(*s));
+        for run in runs(line, token.span.clone()) {
+            let before = line[..run.start].trim_end();
+            let opens = line[run.end..].trim_start().starts_with('(');
+            // In the TextMate grammars a function's name in a call is a call,
+            // and a name being defined is not written in the middle of an
+            // expression: Dart's grammar marks its calls this way.
+            if function && (token.in_call || (opens && in_expression(before))) {
+                continue;
+            }
+            match found.last_mut() {
+                // One name the grammar marked in two pieces, as CoffeeScript's
+                // does: a definition goes on to the end of its word.
+                Some(last) if last.end == run.start => last.end = run.end,
+                _ => found.push(run),
+            }
+        }
+    }
+    for op in assignments(line) {
+        if let Some(name) = given_a_function(scopes, line, tokens, op)
+            && !found
+                .iter()
+                .any(|r| r.start < name.end && name.start < r.end)
+        {
+            found.push(name);
+        }
+    }
+    found.sort_by_key(|r| r.start);
+    out.extend(found.into_iter().map(|r| Defined {
+        name: line[r.clone()].to_string(),
+        line: n,
+        col: line[..r.start].chars().count(),
+    }));
+}
+
+/// Every run of name characters in `span` of `line`, not counting one that
+/// starts with a digit. Found by character, so that a wide one between two
+/// words cannot be cut in half.
+fn runs(line: &str, span: std::ops::Range<usize>) -> Vec<std::ops::Range<usize>> {
     let text = &line[span.clone()];
-    // Every run of name characters in the span, found by character so that a
-    // wide one between two words cannot be cut in half.
-    let mut runs = Vec::new();
+    let mut out = Vec::new();
     let mut began = None;
     for (i, c) in text.char_indices().chain([(text.len(), ' ')]) {
         match (is_name_char(c), began) {
             (true, None) => began = Some(i),
             (false, Some(b)) => {
-                runs.push(b..i);
+                if !text[b..].starts_with(|c: char| c.is_ascii_digit()) {
+                    out.push(span.start + b..span.start + i);
+                }
                 began = None;
             }
             _ => {}
         }
     }
-    for run in runs {
-        let word = &text[run.clone()];
-        let start = span.start + run.start;
-        if word.starts_with(|c: char| c.is_ascii_digit()) {
-            continue;
+    out
+}
+
+/// Where `line` gives something a value: each `=` and `:=` that is not part
+/// of a comparison, an arrow, or an operator that does sums on the way.
+fn assignments(line: &str) -> impl Iterator<Item = std::ops::Range<usize>> + '_ {
+    let bytes = line.as_bytes();
+    line.match_indices('=').filter_map(move |(i, _)| {
+        if matches!(bytes.get(i + 1), Some(b'=' | b'>' | b'~')) {
+            return None;
         }
-        let before = line[..start].trim_end();
-        let after = line[start + word.len()..].trim_start();
-        let opens = after.starts_with('(');
-        let role = if function && opens && in_expression(before) {
-            // A name being defined is not written in the middle of an
-            // expression: Dart's grammar marks its calls this way.
-            Role::Called
-        } else if in_call && function {
-            Role::Called
-        } else if has(&scopes.defined) {
-            Role::Defined
-        } else if has(&scopes.called) || (plain && opens) {
-            Role::Called
-        } else {
-            continue;
-        };
-        out.push(Named {
-            role,
-            name: word.to_string(),
-            qualified: before.ends_with('.')
-                || before.ends_with("::")
-                || before.ends_with("->")
-                || before.ends_with(':'),
-            line: n,
-            col: line[..start].chars().count(),
-        });
+        match i.checked_sub(1).map(|p| bytes[p]) {
+            Some(b':') => Some(i - 1..i + 1),
+            Some(
+                b'=' | b'!' | b'<' | b'>' | b'+' | b'-' | b'*' | b'/' | b'%' | b'&' | b'|' | b'^'
+                | b'~' | b'?' | b'.',
+            ) => None,
+            _ => Some(i..i + 1),
+        }
+    })
+}
+
+/// The name the assignment `op` gives a function to, if what it gives is one:
+/// a keyword that makes a function (`function`, `func`, `lambda`, `sub`,
+/// `fn`), or parameters and the arrow that makes them a function's
+/// (`x => x`, `(int x) =>`, `x -> x`).
+fn given_a_function(
+    scopes: &Scopes,
+    line: &str,
+    tokens: &[Token],
+    op: std::ops::Range<usize>,
+) -> Option<std::ops::Range<usize>> {
+    let at = |i: usize| {
+        let k = tokens.partition_point(|t| t.span.end <= i);
+        tokens.get(k).filter(|t| t.span.contains(&i))
+    };
+    // The name: the word just before.
+    let end = line[..op.start].trim_end().len();
+    let mut start = line[..end]
+        .char_indices()
+        .rev()
+        .take_while(|(_, c)| is_name_char(*c))
+        .last()?
+        .0;
+    // `$square`, where the grammar scopes the `$` on its own.
+    if line[start..end].starts_with('$') && at(start).is_some_and(|t| t.span.end == start + 1) {
+        start += 1;
     }
+    let name = at(end - 1)?;
+    if start == end
+        || line[start..end].starts_with(|c: char| c.is_ascii_digit())
+        || name.in_call
+        || name.has(&scopes.not_a_name)
+    {
+        return None;
+    }
+    // What it is given.
+    let k = op.end + (line[op.end..].len() - line[op.end..].trim_start().len());
+    let given = at(k)?;
+    let word_len = line[k..]
+        .find(|c: char| !is_name_char(c))
+        .unwrap_or(line.len() - k);
+    let word = &line[k..k + word_len];
+    if given.makes_function(scopes, word) {
+        return Some(start..end);
+    }
+    let p = parameters_end(line, k)?;
+    let q = p + (line[p..].len() - line[p..].trim_start().len());
+    let arrow = at(q)?;
+    (arrow.span.start == q
+        && (line[q..].starts_with("=>") || line[q..].starts_with("->"))
+        && arrow.makes_function(scopes, ""))
+    .then_some(start..end)
+}
+
+/// Where parameters that start at `k` in `line` end: one name on its own, or
+/// everything up to the parenthesis that closes the one at `k`.
+fn parameters_end(line: &str, k: usize) -> Option<usize> {
+    let rest = &line[k..];
+    if !rest.starts_with('(') {
+        let len = rest.find(|c: char| !is_name_char(c)).unwrap_or(rest.len());
+        return (len > 0).then_some(k + len);
+    }
+    let mut depth = 0usize;
+    for (i, c) in rest.char_indices() {
+        match c {
+            '(' => depth += 1,
+            ')' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(k + i + 1);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 /// What a name in code is made of.
-fn is_name_char(c: char) -> bool {
+pub(crate) fn is_name_char(c: char) -> bool {
     c.is_alphanumeric() || c == '_' || c == '$'
 }
 
@@ -1128,6 +1313,10 @@ mod tests {
         let want = [
             ("app.ts", "TypeScript"),
             ("app.tsx", "TypeScriptReact"),
+            ("server.mjs", "JavaScript"),
+            ("config.cjs", "JavaScript"),
+            ("App.jsx", "TypeScriptReact"),
+            ("Old.MJS", "JavaScript"),
             ("Cargo.toml", "TOML"),
             ("main.kt", "Kotlin"),
             ("View.swift", "Swift"),

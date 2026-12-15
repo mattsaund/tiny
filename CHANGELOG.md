@@ -3,6 +3,41 @@
 Each version is a `v` tag, with ready-made binaries on its
 [release page](https://github.com/mattsaund/tiny/releases).
 
+## 0.9.0 - 2026-12-15
+
+- **The map is gone.** The window `Ctrl+L` opened, `*map` and `*goto map`,
+  its keys and its two colors are taken out, and `Ctrl+L` does nothing now. A
+  `tiny.conf` that still names the map's colors or keys loads as before, and
+  they are let go of without a word.
+- **Every language is read the same way.** tiny no longer carries tree-sitter,
+  which read Rust, Python and JavaScript for the map and for `*goto function`.
+  `*goto function` reads every file with the grammar that colors it, all 221
+  of them, so no language comes before another. Rust, Python and JavaScript
+  lose nothing by it: every definition tree-sitter found in tiny's own code
+  and in a website's is found. tiny is 2.4 MB smaller for it.
+- **`*goto function` finds more, in every language.** A function written
+  inside a call, as a callback or a test's body, is found where it is
+  written. So is a function given to a name, `save = function`, `helper :=
+  func`, `square = lambda`, `my $run = sub`, `pick = (a) =>`, in every
+  language whose grammar says what makes a function. A name a grammar marks
+  in two pieces, as CoffeeScript's does, is found whole.
+- **`*goto function` reads only what can answer.** A file can only define a
+  name it says, so only the code files that say it, as a word of its own,
+  are parsed, on all of the machine's cores. While the name is typed, what
+  has been read is kept until the bar closes, and a pause in typing parses
+  no more than a moment's worth; past that, the bar says Enter will look.
+  When the bar closes, everything the reading built goes and its memory is
+  handed back, so tiny is near where it was before, rather than holding
+  about 100 MB until it quits.
+- **No more freezing on some JavaScript.** A `return` with no semicolon and a
+  block comment after it, `return x` and then `/* ... */`, sent the grammar
+  round in a circle: tiny stopped drawing, and its memory grew until it was
+  closed. The grammars are bat 0.27.0's now, which read it, and which add
+  COBOL, Caddyfile, CUE and JCL, color Rust's `async` and `await` as
+  keywords, and read Kotlin better.
+- **`.mjs`, `.cjs` and `.jsx` files are JavaScript.** They are colored as it,
+  and `*goto function` reads them, as 0.8.1 did for the map.
+
 ## 0.8.1 - 2026-11-30
 
 - **A no to the update question is for good.** Answer `n` and tiny never asks

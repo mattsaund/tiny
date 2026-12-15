@@ -1,7 +1,7 @@
 //! `*cd`: another folder as the project, without leaving tiny.
 //!
 //! tiny opens on one folder, and that folder is the project: what the
-//! browser shows, what search and the map look through, and what the git
+//! browser shows, what search and the commands look through, and what the git
 //! window is about. `*cd ~/notes` makes another folder the project, the way
 //! `cd` moves a shell: a name is a folder in the project, `..` is the folder
 //! above it, `~` is home and `*cd` alone goes there, a path from the top of
@@ -13,7 +13,7 @@
 //! browser moves away from them: changing projects drops nothing anyone
 //! typed. What belonged to the folder left behind is let go of and found
 //! again for the new one: the browser's rows and colors, the names a command
-//! looks up, the git window and the map. The browser comes back if it was
+//! looks up, and the git window. The browser comes back if it was
 //! hidden, with the keyboard in it, since a folder just opened is somewhere
 //! to look around in first. A push or a clone that is still running has to
 //! finish first, since what it does when it is done is about the project it
@@ -105,7 +105,6 @@ impl App {
         self.forget_names();
         self.last_jump = None;
         self.git = GitPane::default();
-        self.map = None;
         self.recolor_elsewhere();
         self.recommitted();
         // The new folder, in the main window, with the browser on screen and

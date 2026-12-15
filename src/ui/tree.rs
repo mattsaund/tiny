@@ -219,9 +219,9 @@ pub(super) fn draw_results(f: &mut Frame, app: &App, area: Rect, b: &Bar) -> Opt
     let query = Matcher::new(&b.input);
     let mut lines: Vec<Line> = Vec::with_capacity(height);
     for (i, hit) in b.results.iter().enumerate().skip(scroll).take(height) {
-        // Forward slashes, whatever the platform: the map writes paths this
-        // way, wikilinks are written this way, and one program showing the
-        // same path two ways is one program too many.
+        // Forward slashes, whatever the platform: the commands write paths
+        // this way, wikilinks are written this way, and one program showing
+        // the same path two ways is one program too many.
         let rel = hit
             .path
             .strip_prefix(&root)

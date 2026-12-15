@@ -1,9 +1,10 @@
 //! Spreading one job over every core.
 //!
-//! The two things tiny does to a whole project at once (search it, and map
-//! it) are a loop over files where no file needs another's answer. Reading
-//! and parsing them one at a time leaves every core but one idle while the
-//! user waits, so both hand the loop to [`par_map`] instead.
+//! The two things tiny does to a whole project at once (search it, and read
+//! it for `goto function`) are a loop over files where no file needs
+//! another's answer. Reading them one at a time leaves every core but one
+//! idle while the user waits, so both hand the loop to [`par_map`] instead,
+//! on as many threads as the machine has.
 //!
 //! Plain scoped threads rather than a thread-pool crate: the work arrives as
 //! one batch, the threads live exactly as long as it, and nothing outlives the
@@ -17,14 +18,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 /// Items are handed out one at a time from a shared counter rather than split
 /// into fixed chunks up front, because what they cost is wildly uneven (one
 /// generated parser is worth a thousand notes) and a fixed split leaves
-/// cores idle behind whichever chunk drew the expensive ones. Each thread
-/// gets its own `state`, for things like a tree-sitter context that cannot be
-/// shared.
-pub fn par_map<T: Sync, R: Send, S>(
-    items: &[T],
-    state: impl Fn() -> S + Sync,
-    work: impl Fn(&mut S, usize, &T) -> R + Sync,
-) -> Vec<R> {
+/// cores idle behind whichever chunk drew the expensive ones.
+pub fn par_map<T: Sync, R: Send>(items: &[T], work: impl Fn(usize, &T) -> R + Sync) -> Vec<R> {
     let threads = std::thread::available_parallelism()
         .map_or(1, |n| n.get())
         .min(items.len());
@@ -34,12 +29,11 @@ pub fn par_map<T: Sync, R: Send, S>(
         let workers: Vec<_> = (0..threads)
             .map(|_| {
                 scope.spawn(|| {
-                    let mut st = state();
                     let mut done = Vec::new();
                     loop {
                         let i = next.fetch_add(1, Ordering::Relaxed);
                         let Some(item) = items.get(i) else { break };
-                        done.push((i, work(&mut st, i, item)));
+                        done.push((i, work(i, item)));
                     }
                     done
                 })
@@ -56,6 +50,27 @@ pub fn par_map<T: Sync, R: Send, S>(
         .collect()
 }
 
+/// Hand what a big job freed back to the system, once it is over.
+///
+/// Memory let go of is kept by the allocator for the next time, and after a
+/// job that built a lot on every core and let it all go, that is tens of
+/// megabytes held for nothing until tiny quits. glibc's allocator gives it
+/// back when asked; on macOS and Windows the allocator decides for itself, and
+/// this does nothing.
+pub fn give_back_memory() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    {
+        unsafe extern "C" {
+            fn malloc_trim(pad: usize) -> std::ffi::c_int;
+        }
+        // SAFETY: glibc's own function, which takes any size, only releases
+        // memory nothing is using, and touches nothing of ours.
+        unsafe {
+            malloc_trim(0);
+        }
+    }
+}
+
 /// How many threads [`par_map`] will use, for callers that size their batches
 /// by it.
 pub fn threads() -> usize {
@@ -69,7 +84,7 @@ mod tests {
     #[test]
     fn answers_come_back_in_the_order_of_the_items() {
         let items: Vec<usize> = (0..1000).collect();
-        let out = par_map(&items, || (), |_, i, x| (i, x * 2));
+        let out = par_map(&items, |i, x| (i, x * 2));
         for (n, (i, doubled)) in out.into_iter().enumerate() {
             assert_eq!((i, doubled), (n, n * 2));
         }
@@ -77,7 +92,7 @@ mod tests {
 
     #[test]
     fn nothing_to_do_is_nothing_done() {
-        let out: Vec<u8> = par_map(&[] as &[u8], || (), |_, _, x| *x);
+        let out: Vec<u8> = par_map(&[] as &[u8], |_, x| *x);
         assert!(out.is_empty());
     }
 }

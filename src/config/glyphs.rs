@@ -27,8 +27,8 @@
 //! # Where the set reaches
 //!
 //! [`Palette`](super::Palette) carries the active set, so everything that
-//! draws already has it: pane borders, the browser's folder markers, the
-//! map, markdown's bullets, rules, gutters and tables, and the arrows
+//! draws already has it: pane borders, the browser's folder markers,
+//! markdown's bullets, rules, gutters and tables, and the arrows
 //! and ellipses in the status line and the git window. A test renders every
 //! screen with `ascii` and checks that nothing outside ASCII reaches it, which
 //! is what keeps a new screen from quietly drawing a character the set does
@@ -134,14 +134,6 @@ pub struct Glyphs {
     pub continued: &'static str,
     /// Between a picture's width and height.
     pub times: &'static str,
-    /// The map's lines, indexed by the direction bits a line leaves a
-    /// cell by: up 1, down 2, left 4, right 8.
-    pub map_lines: [char; 16],
-    /// A map box's corners, clockwise from the top left. Rounded where the
-    /// font has them, which keeps a box apart from a line turning a corner.
-    pub map_corners: [char; 4],
-    pub map_horizontal: char,
-    pub map_vertical: char,
     /// Beside a line number: the line is new or changed since the last
     /// commit, which its color tells apart; lines were taken out after it;
     /// and lines were taken out before it, which only the first line says.
@@ -167,12 +159,6 @@ pub static UNICODE: Glyphs = Glyphs {
     arrow: "→",
     continued: "↳",
     times: "×",
-    map_lines: [
-        ' ', '│', '│', '│', '─', '┘', '┐', '┤', '─', '└', '┌', '├', '─', '┴', '┬', '┼',
-    ],
-    map_corners: ['╭', '╮', '╰', '╯'],
-    map_horizontal: '─',
-    map_vertical: '│',
     line_changed: "┃",
     line_deleted_below: "▁",
     line_deleted_above: "▔",
@@ -183,9 +169,8 @@ pub static UNICODE: Glyphs = Glyphs {
 /// 437, the IBM PC's, which every console font still starts from, and WGL4,
 /// the set every Windows font is made to cover. So square corners rather
 /// than rounded ones, ► rather than ▸, and a double rule where the Unicode
-/// set has a heavy one; a map box has double edges, which keeps it apart
-/// from a single line turning a corner the way rounded corners do. `...`
-/// and `x`, because neither `…` nor `×` is in code page 437.
+/// set has a heavy one. `...` and `x`, because neither `…` nor `×` is in code
+/// page 437.
 pub static CONSOLE: Glyphs = Glyphs {
     border: border::PLAIN,
     folder_open: "▼ ",
@@ -200,12 +185,6 @@ pub static CONSOLE: Glyphs = Glyphs {
     arrow: "→",
     continued: "└",
     times: "x",
-    map_lines: [
-        ' ', '│', '│', '│', '─', '┘', '┐', '┤', '─', '└', '┌', '├', '─', '┴', '┬', '┼',
-    ],
-    map_corners: ['╔', '╗', '╚', '╝'],
-    map_horizontal: '═',
-    map_vertical: '║',
     line_changed: "▌",
     line_deleted_below: "▄",
     line_deleted_above: "▀",
@@ -235,12 +214,6 @@ pub static ASCII: Glyphs = Glyphs {
     arrow: "->",
     continued: ">",
     times: "x",
-    map_lines: [
-        ' ', '|', '|', '|', '-', '+', '+', '+', '-', '+', '+', '+', '-', '+', '+', '+',
-    ],
-    map_corners: ['+', '+', '+', '+'],
-    map_horizontal: '-',
-    map_vertical: '|',
     line_changed: "|",
     line_deleted_below: "_",
     line_deleted_above: "^",
@@ -286,10 +259,6 @@ mod tests {
         ]
         .concat();
         out.extend(g.bullets.iter().copied());
-        out.extend(g.map_lines.iter());
-        out.extend(g.map_corners.iter());
-        out.push(g.map_horizontal);
-        out.push(g.map_vertical);
         out
     }
 

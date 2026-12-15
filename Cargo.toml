@@ -1,6 +1,6 @@
 [package]
 name = "tiny"
-version = "0.8.1"
+version = "0.9.0"
 edition = "2024"
 # Let-chains, which this uses throughout, landed in 1.88.
 rust-version = "1.88"
@@ -23,16 +23,12 @@ portable-pty = "0.9.0"
 pulldown-cmark = { version = "0.13.4", default-features = false }
 ratatui = "0.30.2"
 # Patterns in search and replace (see `search`). Already in the build for
-# tree-sitter, with these same features.
+# syntect, with these same features.
 regex = "1.13.1"
 serde = { version = "1.0.229", features = ["derive"] }
 syntect = { version = "5.3.0", default-features = false, features = ["parsing", "default-themes", "dump-load", "regex-fancy"] }
 toml = "1.1.4"
-tree-sitter-javascript = "0.25.0"
-tree-sitter-python = "0.25.0"
-tree-sitter-rust = "0.24.2"
-tree-sitter-tags = "0.26.13"
-two-face = { version = "0.5.2", default-features = false, features = ["syntect-fancy"] }
+two-face = { version = "0.5.3", default-features = false, features = ["syntect-fancy"] }
 unicode-segmentation = "1.13.3"
 unicode-width = "0.2.2"
 vt100 = "0.18.1"
@@ -73,9 +69,8 @@ panic = "abort"
 
 # Optimized for size rather than speed: code nobody waits on. Reading the
 # config, running a plugin's Lua, starting the shell in the terminal pane and
-# describing an error each run when asked, not while anything is drawn. The
-# grammars behind the map are not here: the map is built while you wait, and
-# at this setting it took 40% longer. Together, 0.16 MB.
+# describing an error each run when asked, not while anything is drawn.
+# Together, 0.16 MB.
 [profile.release.package.toml]
 opt-level = "s"
 [profile.release.package.toml_parser]

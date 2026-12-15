@@ -26,18 +26,16 @@ pub enum Focus {
 
 /// Which window is on screen.
 ///
-/// `Ctrl+G` and `Ctrl+L` switch to the other two, and each key takes you back
-/// again; they are windows rather than overlays, so there is no stack to pop
-/// and no "back" that could land you somewhere you did not choose. Esc from
-/// either returns to [`Window::Main`] as well, which is where the files are.
+/// `Ctrl+G` switches to git and takes you back again; it is a window rather
+/// than an overlay, so there is no stack to pop and no "back" that could land
+/// you somewhere you did not choose. Esc from it returns to [`Window::Main`]
+/// as well, which is where the files are.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Window {
     /// The browser and the file: what tiny opens on.
     Main,
     /// Git, and what has changed.
     Source,
-    /// The map.
-    Map,
 }
 
 /// The character that turns the bar from a search into a command line.

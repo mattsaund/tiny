@@ -555,11 +555,6 @@ Written from each crate's own license files by
 - License: MIT OR Apache-2.0, taken as MIT
 - Copyright (c) 2017 Nikolai Vazquez
 
-### streaming-iterator 0.1.9
-
-- License: MIT OR Apache-2.0, taken as MIT
-- Copyright (c) 2016 Steven Fackler
-
 ### strsim 0.11.1
 
 - License: MIT
@@ -627,37 +622,7 @@ Written from each crate's own license files by
 - License: MIT OR Apache-2.0, taken as MIT
 - Copyright (c) Individual contributors
 
-### tree-sitter 0.26.13
-
-- License: MIT
-- Copyright (c) 2018 Max Brunsfeld
-
-### tree-sitter-javascript 0.25.0
-
-- License: MIT
-- Copyright (c) 2014 Max Brunsfeld
-
-### tree-sitter-language 0.1.7
-
-- License: MIT
-- Copyright (c) 2018 Max Brunsfeld
-
-### tree-sitter-python 0.25.0
-
-- License: MIT
-- Copyright (c) 2016 Max Brunsfeld
-
-### tree-sitter-rust 0.24.2
-
-- License: MIT
-- Copyright (c) 2017 Maxim Sokolov
-
-### tree-sitter-tags 0.26.13
-
-- License: MIT
-- Copyright (c) 2018 Max Brunsfeld
-
-### two-face 0.5.2+bat-0.26.1
+### two-face 0.5.3+bat-0.27.0
 
 - License: MIT OR Apache-2.0, taken as MIT
 - Copyright (c) 2023-2025 The \`two-face\` developers (https://codeberg.org/CosmicHarper/two-face).

@@ -22,7 +22,6 @@
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use crate::config::keys::{Action, Context as KeyContext, Keymap, from_terminal};
-use crate::map::view::Intent;
 use crate::text::editor::Editor;
 
 use super::App;
@@ -260,11 +259,10 @@ impl App {
                 Mode::Normal => {}
             };
         }
-        // With nothing over it, the window that is not the main one takes the
-        // whole screen and every key with it. In the main window the arrows
-        // pick a part until Enter goes into one, see `navigate`.
+        // With nothing over it, the git window takes the whole screen and
+        // every key with it. In the main window the arrows pick a part until
+        // Enter goes into one, see `navigate`.
         match self.window {
-            Window::Map => self.on_map_key(key),
             Window::Source => self.on_source_key(key),
             Window::Main if !self.entered => self.on_pick_key(key),
             Window::Main => match self.focus {
@@ -373,7 +371,6 @@ impl App {
         };
         match action {
             Some(Action::WindowSource) => Some(Window::Source),
-            Some(Action::WindowMap) => Some(Window::Map),
             _ => None,
         }
     }
@@ -398,48 +395,6 @@ impl App {
             return;
         };
         self.mode = Mode::Help(next);
-    }
-
-    /// Forward a key to the map and act on what it asks for. The view
-    /// handles its own navigation; only opening a file and closing the map
-    /// need application state.
-    fn on_map_key(&mut self, key: KeyEvent) {
-        // The global chords work here too, and so does the bare `/` that
-        // opens the bar: the map's filter is the bar, drawn where it always
-        // is. Checked before the map's own keys, like everywhere else.
-        if let Some(action) = self.keymap.find(KeyContext::Global, &key)
-            && self.on_global_action(action)
-        {
-            return;
-        }
-        // Resolved here rather than inside the view: the map does not need to
-        // know how a key becomes an action, only which one it was.
-        let action = self.keymap.find(KeyContext::Map, &key);
-        let intent = match self.map.as_mut() {
-            Some(view) => view.on_key(action),
-            None => return,
-        };
-        match intent {
-            Intent::None => {}
-            Intent::Turned(kind, on) => {
-                self.status = format!("{} {kind}", if on { "showing" } else { "hiding" });
-            }
-            Intent::Close => self.show_window(Window::Main),
-            Intent::Open(path) => {
-                self.window = Window::Main;
-                self.open_path(&path);
-            }
-            Intent::Rebuild => {
-                // Read the project again, and keep looking at it the way it
-                // was being looked at.
-                let old = self.map.take();
-                self.open_map();
-                if let (Some(old), Some(view)) = (old, &mut self.map) {
-                    view.carry_over(&old);
-                    self.status = "refreshed the map".into();
-                }
-            }
-        }
     }
 
     /// Every action in [`KeyContext::Global`] that means the same thing
@@ -605,11 +560,8 @@ impl App {
             Mode::Settings(_) | Mode::Keybinds(_) => return,
             _ => {}
         }
-        match self.window {
-            Window::Source => return self.scroll_git(down, column, row),
-            // One screen, walked with the arrows: nothing to scroll.
-            Window::Map => return,
-            Window::Main => {}
+        if self.window == Window::Source {
+            return self.scroll_git(down, column, row);
         }
         let step: isize = if down { 1 } else { -1 };
         let at = ratatui::layout::Position::new(column, row);

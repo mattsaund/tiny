@@ -15,9 +15,8 @@
 //! `Enter` and `Tab` move and edit text while you are typing into it, and
 //! rebinding those would leave a keyboard that cannot type.
 //!
-//! Everything else (the browser, a note being read, the map, the git
-//! window, and every chord that reaches out of the pane you are in) is
-//! bindable.
+//! Everything else (the browser, a note being read, the git window, and
+//! every chord that reaches out of the pane you are in) is bindable.
 //!
 //! # Contexts
 //!
@@ -29,9 +28,9 @@
 //!
 //! An action lists the panes it works in, and most movements work in several.
 //! Moving up is one action, `up`, bound to one key; the browser, a note being
-//! read, the map and the git window each answer it in their own way. `open` is
-//! the same idea for Enter: it opens a file in the browser and on the map, and
-//! stages one in the git window; one row to find, and one key to rebind.
+//! read and the git window each answer it in their own way. `open` is the same
+//! idea for Enter: it opens a file in the browser and stages one in the git
+//! window; one row to find, and one key to rebind.
 //!
 //! Everything in `Global` that has to work while you type is a chord. In the
 //! editor a letter is a letter being typed, so a control that must work there
@@ -143,7 +142,6 @@ pub enum Context {
     Tree,
     /// The editor, and the one key that leaves it.
     Editor,
-    Map,
     /// The source-control window: the change list and its buttons.
     Source,
 }
@@ -154,7 +152,6 @@ impl Context {
             Context::Global => "ANYWHERE",
             Context::Tree => "BROWSER",
             Context::Editor => "EDITOR",
-            Context::Map => "MAP",
             Context::Source => "GIT",
         }
     }
@@ -224,7 +221,6 @@ pub enum Action {
     Command,
     Help,
     WindowSource,
-    WindowMap,
     ToggleTreePane,
     NewWindow,
     NextPane,
@@ -267,13 +263,6 @@ pub enum Action {
     EditorCursorDown,
     MacroRecord,
     MacroPlay,
-    // The map
-    MapNext,
-    MapPrevious,
-    MapWikilinks,
-    MapLinks,
-    MapCalls,
-    MapReferences,
     // Source control
     SourceOpen,
     BranchNew,
@@ -300,7 +289,7 @@ type Row = (
 );
 
 /// The panes that are navigated rather than typed into.
-const PANES: &[Context] = &[Context::Tree, Context::Map, Context::Source];
+const PANES: &[Context] = &[Context::Tree, Context::Source];
 
 const TABLE: &[Row] = &[
     (
@@ -342,13 +331,6 @@ const TABLE: &[Row] = &[
         "ctrl+g",
     ),
     (
-        Action::WindowMap,
-        &[Context::Global],
-        "map",
-        "map",
-        "ctrl+l",
-    ),
-    (
         Action::ToggleTreePane,
         &[Context::Global],
         "browser",
@@ -384,14 +366,14 @@ const TABLE: &[Row] = &[
     (Action::Down, PANES, "down", "", "down k"),
     (
         Action::Left,
-        &[Context::Tree, Context::Map, Context::Source],
+        &[Context::Tree, Context::Source],
         "left",
         "out of a folder",
         "left j",
     ),
     (
         Action::Right,
-        &[Context::Tree, Context::Map, Context::Source],
+        &[Context::Tree, Context::Source],
         "right",
         "into a folder",
         "right l",
@@ -426,30 +408,19 @@ const TABLE: &[Row] = &[
     ),
     (
         Action::Open,
-        &[Context::Tree, Context::Map, Context::Source],
+        &[Context::Tree, Context::Source],
         "open",
         "or stage, in git",
         "enter",
     ),
     (
         Action::Back,
-        &[
-            Context::Tree,
-            Context::Editor,
-            Context::Map,
-            Context::Source,
-        ],
+        &[Context::Tree, Context::Editor, Context::Source],
         "back",
         "out, to pick another part",
         "esc",
     ),
-    (
-        Action::Refresh,
-        &[Context::Map, Context::Source],
-        "refresh",
-        "",
-        "r",
-    ),
+    (Action::Refresh, &[Context::Source], "refresh", "", "r"),
     (
         Action::Narrower,
         &[Context::Tree, Context::Source],
@@ -612,42 +583,6 @@ const TABLE: &[Row] = &[
         "what was recorded",
         "ctrl+p",
     ),
-    (Action::MapNext, &[Context::Map], "map.next", "", "tab"),
-    (
-        Action::MapPrevious,
-        &[Context::Map],
-        "map.previous",
-        "",
-        "shift+tab",
-    ),
-    (
-        Action::MapWikilinks,
-        &[Context::Map],
-        "map.wikilinks",
-        "show or hide",
-        "1",
-    ),
-    (
-        Action::MapLinks,
-        &[Context::Map],
-        "map.links",
-        "show or hide",
-        "2",
-    ),
-    (
-        Action::MapCalls,
-        &[Context::Map],
-        "map.calls",
-        "show or hide",
-        "3",
-    ),
-    (
-        Action::MapReferences,
-        &[Context::Map],
-        "map.references",
-        "show or hide",
-        "4",
-    ),
     (
         Action::SourceOpen,
         &[Context::Source],
@@ -694,7 +629,6 @@ const TABLE: &[Row] = &[
 const RENAMED: &[(&str, &str)] = &[
     ("bar", "search"),
     ("window_source", "git"),
-    ("window_map", "map"),
     ("fold_tree", "browser"),
     ("tree.open", "open"),
     ("map.open", "open"),
@@ -707,6 +641,15 @@ const RENAMED: &[(&str, &str)] = &[
 /// override of one is dropped rather than guessed onto a neighbor, where it
 /// could take a key like Esc away from the action that needs it.
 const RETIRED: &[&str] = &[
+    // The map, gone in 0.9.0, and every key it had.
+    "map",
+    "window_map",
+    "map.next",
+    "map.previous",
+    "map.wikilinks",
+    "map.links",
+    "map.calls",
+    "map.references",
     "command",
     "window_main",
     "jump_up",
@@ -917,7 +860,7 @@ impl Keymap {
     /// is about to shadow.
     ///
     /// Two actions clash when they share a key *and* a pane. Sharing only a
-    /// key is how Tab steps through the map and opens a file from the git
+    /// key is how Tab finishes a word in a file and opens one from the git
     /// window.
     pub fn clashes(&self, action: Action, key: &Key) -> Vec<Action> {
         let contexts = action.contexts();
@@ -1138,14 +1081,14 @@ mod tests {
     fn an_older_config_keeps_meaning_what_it_meant() {
         let mut keys = BTreeMap::new();
         keys.insert("bar".to_string(), "ctrl+o".to_string());
-        keys.insert("window_map".to_string(), "ctrl+w".to_string());
+        keys.insert("window_source".to_string(), "ctrl+w".to_string());
         keys.insert("tree.open".to_string(), "o".to_string());
         keys.insert("jump_up".to_string(), "ctrl+up".to_string());
         keys.insert("editor.undo".to_string(), "ctrl+u".to_string());
         migrate(&mut keys);
 
         assert_eq!(keys.get("search").map(String::as_str), Some("ctrl+o"));
-        assert_eq!(keys.get("map").map(String::as_str), Some("ctrl+w"));
+        assert_eq!(keys.get("git").map(String::as_str), Some("ctrl+w"));
         assert_eq!(keys.get("open").map(String::as_str), Some("o"));
         assert_eq!(keys.get("editor.undo").map(String::as_str), Some("ctrl+u"));
         assert!(!keys.contains_key("jump_up"), "a retired action is dropped");
@@ -1158,8 +1101,35 @@ mod tests {
                 Context::Tree,
                 &ev(KeyCode::Char('w'), KeyModifiers::CONTROL)
             ),
-            Some(Action::WindowMap)
+            Some(Action::WindowSource)
         );
+    }
+
+    #[test]
+    fn the_maps_keys_are_let_go_of_without_a_word() {
+        // What a tiny.conf from before 0.9.0 may hold for the map.
+        let mut keys = BTreeMap::new();
+        for (name, spec) in [
+            ("map", "ctrl+l"),
+            ("window_map", "ctrl+y"),
+            ("map.next", "tab"),
+            ("map.previous", "shift+tab"),
+            ("map.wikilinks", "1"),
+            ("map.links", "2"),
+            ("map.calls", "c"),
+            ("map.references", "4"),
+            ("editor.undo", "ctrl+u"),
+        ] {
+            keys.insert(name.to_string(), spec.to_string());
+        }
+        migrate(&mut keys);
+        assert_eq!(
+            keys.keys().map(String::as_str).collect::<Vec<_>>(),
+            ["editor.undo"],
+            "only what still means something is left"
+        );
+        let (_, warning) = Keymap::new(&keys, Keyboard::Standard);
+        assert!(warning.is_none(), "and nothing is complained about");
     }
 
     #[test]
@@ -1216,10 +1186,12 @@ mod tests {
     fn shift_tab_is_the_key_the_terminal_sends_for_it() {
         // crossterm reports Shift+Tab as BackTab with Shift set, on every
         // platform; the shipped binding used to want it without.
-        let (map, _) = Keymap::new(&BTreeMap::new(), Keyboard::Standard);
+        let mut over = BTreeMap::new();
+        over.insert("help".to_string(), "shift+tab".to_string());
+        let (map, _) = Keymap::new(&over, Keyboard::Standard);
         assert_eq!(
-            map.resolve(Context::Map, &ev(KeyCode::BackTab, KeyModifiers::SHIFT)),
-            Some(Action::MapPrevious)
+            map.resolve(Context::Tree, &ev(KeyCode::BackTab, KeyModifiers::SHIFT)),
+            Some(Action::Help)
         );
         assert_eq!(
             Key::parse("backtab"),
@@ -1271,7 +1243,7 @@ mod tests {
         let k = ev(KeyCode::Char('k'), KeyModifiers::NONE);
         // One action, answered by each pane in its own way.
         assert_eq!(map.resolve(Context::Tree, &k), Some(Action::Down));
-        assert_eq!(map.resolve(Context::Map, &k), Some(Action::Down));
+        assert_eq!(map.resolve(Context::Source, &k), Some(Action::Down));
         // The editor has no bare-letter bindings: there, k is the letter k.
         assert_eq!(map.resolve(Context::Editor, &k), None);
     }
@@ -1280,12 +1252,7 @@ mod tests {
     fn esc_is_back_everywhere_and_back_from_the_browser_is_out() {
         let map = Keymap::default();
         let esc = ev(KeyCode::Esc, KeyModifiers::NONE);
-        for ctx in [
-            Context::Tree,
-            Context::Editor,
-            Context::Map,
-            Context::Source,
-        ] {
+        for ctx in [Context::Tree, Context::Editor, Context::Source] {
             assert_eq!(map.resolve(ctx, &esc), Some(Action::Back), "{ctx:?}");
         }
     }
@@ -1294,7 +1261,7 @@ mod tests {
     fn enter_is_one_action_in_every_pane_that_opens_things() {
         let map = Keymap::default();
         let enter = ev(KeyCode::Enter, KeyModifiers::NONE);
-        for ctx in [Context::Tree, Context::Map, Context::Source] {
+        for ctx in [Context::Tree, Context::Source] {
             assert_eq!(map.resolve(ctx, &enter), Some(Action::Open), "{ctx:?}");
         }
         assert_eq!(
@@ -1344,7 +1311,7 @@ mod tests {
     fn one_movement_is_one_action_in_every_pane_that_has_it() {
         let map = Keymap::default();
         let down = ev(KeyCode::Down, KeyModifiers::NONE);
-        for ctx in [Context::Tree, Context::Map, Context::Source] {
+        for ctx in [Context::Tree, Context::Source] {
             assert_eq!(
                 map.resolve(ctx, &down),
                 Some(Action::Down),
@@ -1357,7 +1324,7 @@ mod tests {
         let (map, warning) = Keymap::new(&over, Keyboard::default());
         assert!(warning.is_none());
         let n = ev(KeyCode::Char('n'), KeyModifiers::NONE);
-        for ctx in [Context::Tree, Context::Map, Context::Source] {
+        for ctx in [Context::Tree, Context::Source] {
             assert_eq!(map.resolve(ctx, &n), Some(Action::Down), "{ctx:?}");
         }
     }
@@ -1366,12 +1333,7 @@ mod tests {
     fn the_global_chords_reach_every_context() {
         let map = Keymap::default();
         let save = ev(KeyCode::Char('s'), KeyModifiers::CONTROL);
-        for ctx in [
-            Context::Tree,
-            Context::Map,
-            Context::Source,
-            Context::Editor,
-        ] {
+        for ctx in [Context::Tree, Context::Source, Context::Editor] {
             assert_eq!(map.resolve(ctx, &save), Some(Action::Save));
         }
     }

@@ -31,8 +31,8 @@ use crate::config::Config;
 use crate::text::search::{self, Hit, HitKind};
 
 use super::App;
-use super::mode::{Bar, COMMAND_SIGIL, Cycle, Focus, Mode, Window};
-use super::parts::{edit_field, plural, safe_join};
+use super::mode::{Bar, COMMAND_SIGIL, Cycle, Focus, Mode};
+use super::parts::{edit_field, safe_join};
 use super::preview::Preview;
 
 /// Entries that could finish the path fragment `typed`, as whole paths
@@ -443,13 +443,6 @@ impl App {
             (Preview::Buffer { path, .. }, Focus::Editor) => Some(path.clone()),
             _ => None,
         };
-        // Over the map the bar is the map's filter, and opening it starts a
-        // new one: the last filter is not something to carry into this search
-        // without being asked for again.
-        let filtering = self.window == Window::Map;
-        if filtering {
-            self.filter_map("");
-        }
         self.mode = Mode::Bar(Bar::new(String::new(), home));
         // The names a command looks up are listed once per bar, and the disk
         // may have moved on since the last one.
@@ -478,25 +471,6 @@ impl App {
             b.cursor = b.input.chars().count();
             b.stale = true;
         }
-    }
-
-    /// Narrow the map to what has been typed, and say what is left of it.
-    ///
-    /// The map's half of the bar. Filtering the map and searching the project
-    /// are the same question asked about two pictures of the same files, so
-    /// they are one field in one place; which one the typing reaches is
-    /// decided by the window the bar is drawn over, not by a second key.
-    pub(super) fn filter_map(&mut self, query: &str) {
-        let Some(view) = self.map.as_mut() else {
-            return;
-        };
-        view.set_filter(query);
-        let query = query.trim();
-        self.status = match (query.is_empty(), view.count()) {
-            (true, _) => String::new(),
-            (false, (_, 0)) => format!("found nothing for {query}"),
-            (false, (_, n)) => format!("found {n} file{} for {query}", plural(n)),
-        };
     }
 
     /// Keys for the search and command bar.
@@ -533,22 +507,12 @@ impl App {
         }
         match key.code {
             KeyCode::Esc => {
-                // Putting the bar away over the map puts its filter away too,
-                // so what you come back to is the whole map.
-                if self.filtering_map(&b) {
-                    self.filter_map("");
-                } else {
-                    self.status.clear();
-                }
+                self.status.clear();
                 return;
             }
             KeyCode::Enter => {
                 if b.is_command() {
                     self.run_command(b.command());
-                } else if self.filtering_map(&b) {
-                    // The filter stays and the keyboard goes back to the map,
-                    // which is what Enter meant when the map had its own box.
-                    self.filter_map(&b.input);
                 } else if let Some(hit) = b.results.get(b.selected).cloned() {
                     self.jump_to(&hit);
                     self.status = found(b.results.len(), &b.input);
@@ -631,11 +595,7 @@ impl App {
             b.stale = true;
         } else {
             b.plan = None;
-            if self.window == Window::Map {
-                self.filter_map(&b.input);
-            } else {
-                b.stale = true;
-            }
+            b.stale = true;
         }
         self.mode = Mode::Bar(b);
     }
@@ -656,6 +616,11 @@ impl App {
     /// after every key a test sends, so nothing ever draws or reads stale
     /// results.
     pub fn settle(&mut self) {
+        // What reading code for the bar kept goes once it has closed, however
+        // it closed.
+        if !matches!(self.mode, Mode::Bar(_)) {
+            self.forget_reading();
+        }
         if !matches!(&self.mode, Mode::Bar(b) if b.stale) {
             return;
         }
@@ -677,12 +642,6 @@ impl App {
         b.stale = false;
         self.run_search(b);
         self.preview_hit(b);
-    }
-
-    /// Whether what is being typed is narrowing the map rather than searching
-    /// the project. A command is neither, whatever window it was typed in.
-    fn filtering_map(&self, b: &Bar) -> bool {
-        self.window == Window::Map && !b.is_command()
     }
 
     /// The query the bar is currently searching for, if it is searching.

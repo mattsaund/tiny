@@ -9,8 +9,8 @@
 //! Nothing here watches anything. [`App::refresh_git`] asks git what has
 //! changed, and the answer is held until something asks again, which is every
 //! time the window is switched to, and after every action that could have
-//! changed it. That is the same bargain the map makes, and for the same
-//! reason: a repository is cheap to re-read and expensive to keep in step.
+//! changed it: a repository is cheap to re-read and expensive to keep in
+//! step.
 //!
 //! # One job at a time
 //!

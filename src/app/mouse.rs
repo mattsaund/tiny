@@ -9,7 +9,7 @@
 //!
 //! In a list, the first click picks and the second does: a second click on
 //! the browser's cursor opens what it is on, as Enter would, and the same
-//! goes for the git window's rows and buttons and the map's boxes. A double
+//! goes for the git window's rows and buttons. A double
 //! click is two clicks, so it opens.
 //!
 //! A scrollbar is taken hold of and moved, see [`super::scrollbar`].
@@ -24,7 +24,7 @@
 //!
 //! Only `ui` knows where anything was drawn, so every frame it writes down
 //! what each part of the screen held: the browser's rows, each pane's lines
-//! (see [`TextHits`]), the search results, the map's boxes, the git window's
+//! (see [`TextHits`]), the search results, the git window's
 //! rows and the lines between parts (see [`Divider`]). A click is read
 //! against the last frame, which is the one that was being looked at.
 //!
@@ -293,9 +293,6 @@ impl App {
                 }
                 // Anywhere else puts the bar away, as Esc does, and goes on
                 // to whatever was clicked.
-                if self.window == Window::Map {
-                    self.filter_map("");
-                }
             }
             // A question, the settings, the keybinds: answered with keys.
             other => {
@@ -327,7 +324,6 @@ impl App {
             return;
         }
         match self.window {
-            Window::Map => self.press_map(at),
             Window::Source => self.press_git(at),
             Window::Main => self.press_main(at, mods, count),
         }
@@ -507,24 +503,6 @@ impl App {
             && ed.anchor == Some(ed.pos())
         {
             ed.anchor = None;
-        }
-    }
-
-    /// A box on the map: the cursor to it, and a second time, open it.
-    fn press_map(&mut self, at: Position) {
-        let Some(&(_, node)) = self.last_map_boxes.iter().find(|(r, _)| r.contains(at)) else {
-            return;
-        };
-        let Some(view) = self.map.as_mut() else {
-            return;
-        };
-        if view.selected != node {
-            view.selected = node;
-            return;
-        }
-        if let Some(path) = view.selected_node().map(|n| n.path.clone()) {
-            self.window = Window::Main;
-            self.open_path(&path);
         }
     }
 

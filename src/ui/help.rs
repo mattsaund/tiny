@@ -51,9 +51,9 @@ use KeyRow::{Blank, Bound, Fixed, Heading, Merged};
 /// The keys half of `?`, in the order someone learning tiny needs them.
 ///
 /// Moving first, because that is what you do before anything else; then the
-/// things you do to a file; then the windows; then the keys only git and the
-/// map have. Each key appears once: Enter is "open" in the browser and on the
-/// map and "stage" in git, and that is one row saying so rather than three.
+/// things you do to a file; then the windows; then the keys only git has.
+/// Each key appears once: Enter is "open" in the browser and "stage" in git,
+/// and that is one row saying so rather than two.
 const KEYS: &[KeyRow] = &[
     Heading("MOVE"),
     Merged(
@@ -107,7 +107,6 @@ const KEYS: &[KeyRow] = &[
     Bound(&[Action::Bar], "search, *command"),
     Bound(&[Action::Command], "a command"),
     Bound(&[Action::WindowSource], "git"),
-    Bound(&[Action::WindowMap], "map"),
     Bound(&[Action::NewWindow], "new window"),
     Bound(&[Action::NextPane], "next pane"),
     Bound(&[Action::Terminal], "terminal"),
@@ -119,8 +118,8 @@ const KEYS: &[KeyRow] = &[
     Bound(&[Action::Help], "help"),
     Bound(&[Action::Quit], "quit"),
     Blank,
-    Heading("GIT AND THE MAP"),
-    Merged(&[Action::SourceOpen, Action::MapNext], "edit, next file"),
+    Heading("GIT"),
+    Bound(&[Action::SourceOpen], "edit the file"),
     Bound(&[Action::Refresh], "refresh"),
     Merged(
         &[
@@ -130,15 +129,6 @@ const KEYS: &[KeyRow] = &[
             Action::BranchMerge,
         ],
         "branch: new, delete, rename, merge",
-    ),
-    Merged(
-        &[
-            Action::MapWikilinks,
-            Action::MapLinks,
-            Action::MapCalls,
-            Action::MapReferences,
-        ],
-        "link kinds",
     ),
 ];
 

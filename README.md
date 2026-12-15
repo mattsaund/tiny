@@ -1,8 +1,8 @@
 # tiny
 
 Tiny is an IDE, text editor, personal knowledge management system, and file
-browser that lives in the terminal. Search, git, a map, a terminal and
-plugins are built in. Plain files in plain folders; nothing proprietary.
+browser that lives in the terminal. Search, git, a terminal and plugins are
+built in. Plain files in plain folders; nothing proprietary.
 
 **Full installation size:**\
 8.64 MB Linux (x86_64), 7.93 MB Linux (arm64)\
@@ -92,13 +92,6 @@ green and ignored ones in gray. Beside the line numbers, lines new since the
 last commit are marked green, changed ones blue, and red marks where lines were
 deleted. No repository yet: initialize, publish or clone from the same window.
 
-## Map
-
-![the map](docs/map.png)
-
-`Ctrl+L`. Wikilinks, markdown links, calls and paths between files, in any
-language: green reaches this file, red is what it reaches.
-
 ## Notes, pictures, PDFs
 
 ![markdown, rendered](docs/markdown.png)
@@ -127,7 +120,7 @@ addresses open in your browser, links to files open in tiny.
 | `Ctrl+C`, `Ctrl+X`, `Ctrl+V` | copy, cut, paste |
 | `Alt+N`, `Alt+Shift+Up`/`Down` | more cursors |
 | `Ctrl+R`, `Ctrl+P` | record keys, play them |
-| `Ctrl+G`, `Ctrl+L` | git, map |
+| `Ctrl+G` | git |
 | `Ctrl+W`, `Ctrl+O` | next pane, terminal |
 | `Ctrl+T`, `<` `>` | hide the browser, its width |
 | `.` | hide hidden files, or show them |

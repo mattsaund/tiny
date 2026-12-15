@@ -59,10 +59,6 @@ fn moving_about_says_nothing() {
     quiet(&app, "the outline on the browser");
     app.on_key(k(KeyCode::Enter));
     quiet(&app, "the browser gone into");
-    open_map(&mut app);
-    quiet(&app, "the map");
-    app.on_key(k(KeyCode::Esc));
-    quiet(&app, "the map left");
     settings(&mut app);
     quiet(&app, "the settings");
     app.on_key(k(KeyCode::Esc));
@@ -215,49 +211,6 @@ fn a_copy_into_another_folder_says_where_it_went() {
 }
 
 #[test]
-fn the_map_says_what_was_done_to_it_and_not_what_it_holds() {
-    let (_td, mut app) = fixture();
-    open_map(&mut app);
-    assert_eq!(app.status, "");
-    app.on_key(ch('1'));
-    assert_eq!(app.status, "hiding wikilinks");
-    app.on_key(ch('1'));
-    assert_eq!(app.status, "showing wikilinks");
-    for (key, kind) in [('2', "links"), ('3', "calls"), ('4', "references")] {
-        app.on_key(ch(key));
-        assert_eq!(app.status, format!("hiding {kind}"));
-    }
-    // Moving about on it has nothing to say, and its title keeps the counts.
-    app.on_key(k(KeyCode::Down));
-    assert_eq!(app.status, "hiding references");
-    let out = joined(&mut app);
-    assert!(out.contains("files |"), "{out}");
-    app.on_key(ch('r'));
-    assert_eq!(app.status, "refreshed the map");
-}
-
-#[test]
-fn filtering_the_map_says_how_many_files_it_found() {
-    let (_td, mut app) = fixture();
-    open_map(&mut app);
-    let (all, _) = app.map.as_ref().unwrap().count();
-    assert!(all > 2, "more than the filter leaves: {all}");
-    app.on_key(ctrl('f'));
-    type_str(&mut app, "src");
-    assert_eq!(app.status, "found 1 file for src");
-    for _ in 0.."src".len() {
-        app.on_key(k(KeyCode::Backspace));
-    }
-    assert_eq!(app.status, "", "with nothing asked for, nothing is found");
-    type_str(&mut app, ".md");
-    assert_eq!(app.status, "found 2 files for .md");
-    type_str(&mut app, "zz");
-    assert_eq!(app.status, "found nothing for .mdzz");
-    app.on_key(k(KeyCode::Esc));
-    assert_eq!(app.status, "", "and the filter is off again");
-}
-
-#[test]
 fn what_is_said_is_about_the_last_thing_done() {
     let (_td, mut app) = typing_in("one\ntwo\n");
     app.on_key(ctrl('k'));
@@ -333,7 +286,7 @@ fn the_controls_follow_what_the_cursor_is_on() {
     fs::write(td.path().join("blob.bin"), [0u8, 159, 146, 150, 0, 1]).unwrap();
     command(&mut app, "reload");
     into_browser(&mut app);
-    let rest = "/ search | Ctrl+G git | Ctrl+L map | ? help | Esc out";
+    let rest = "/ search | Ctrl+G git | ? help | Esc out";
     select(&mut app, "design.md");
     assert_eq!(controls(&mut app), format!("Enter edit | {rest}"));
     select(&mut app, "notes");
@@ -383,13 +336,6 @@ fn the_bar_carries_its_own_controls_beside_what_is_typed() {
 
     command_bar(&mut app);
     let own = "Tab complete | Enter run | Esc close";
-    assert!(top(&mut app).contains(own), "{}", top(&mut app));
-    assert_eq!(controls(&mut app), "");
-    app.on_key(k(KeyCode::Esc));
-
-    open_map(&mut app);
-    app.on_key(ctrl('f'));
-    let own = "narrowing the map | Enter keep | Esc clear";
     assert!(top(&mut app).contains(own), "{}", top(&mut app));
     assert_eq!(controls(&mut app), "");
 }
@@ -451,23 +397,6 @@ fn the_controls_while_picking_a_part() {
 }
 
 #[test]
-fn the_controls_of_the_map_name_its_keys_as_they_are_bound() {
-    let (_td, mut app) = fixture();
-    open_map(&mut app);
-    assert_eq!(
-        controls(&mut app),
-        "arrows move | Enter open | 1-4 kinds | / filter | r refresh | Esc back"
-    );
-    app.config.keys.insert("map.calls".into(), "c".into());
-    app.apply_config();
-    assert!(
-        controls(&mut app).contains("| 1 2 c 4 kinds |"),
-        "{}",
-        controls(&mut app)
-    );
-}
-
-#[test]
 fn an_action_with_no_key_is_not_among_the_controls() {
     let (_td, mut app) = typing_in("one\n");
     // Its key taken for something else leaves an action with none.
@@ -497,9 +426,6 @@ fn the_controls_of_the_open_windows_differ() {
     add(&mut app, "the browser");
     app.on_key(k(KeyCode::Esc));
     add(&mut app, "picking a part");
-    open_map(&mut app);
-    add(&mut app, "the map");
-    app.on_key(k(KeyCode::Esc));
     app.on_key(ctrl('g'));
     add(&mut app, "git");
     app.on_key(k(KeyCode::Esc));

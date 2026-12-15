@@ -39,11 +39,12 @@
 //! a needle may ask for is whole words, so that replacing `hi` leaves `this`
 //! alone, or a pattern, which says exactly what it means.
 //!
-//! # Shared with the graph
+//! # Shared with the commands
 //!
-//! [`walk`] is `pub` because `graph::build` uses the same traversal, and the
-//! two must agree on what counts as part of the project; otherwise a file
-//! could be searchable but absent from the graph, or the reverse.
+//! [`walk_all`] is `pub` because the commands look names up in the same
+//! traversal, and the two must agree on what counts as part of the project;
+//! otherwise a file could be searchable but not found by name, or the
+//! reverse.
 //!
 //! # Shared with the screen
 //!
@@ -169,11 +170,9 @@ pub fn search(root: &Path, query: &str, opts: &Opts) -> Vec<Hit> {
     // splitting into lines happens only where there is something to find.
     let batch = parallel::threads() * 32;
     'files: for chunk in files.chunks(batch) {
-        let texts = par_map(
-            chunk,
-            || (),
-            |_, _, path| read_text(path).ok().filter(|text| matcher.is_in(text)),
-        );
+        let texts = par_map(chunk, |_, path| {
+            read_text(path).ok().filter(|text| matcher.is_in(text))
+        });
         for (path, text) in chunk.iter().zip(texts) {
             if names.len() + contents.len() >= opts.max_results {
                 break 'files;
@@ -232,11 +231,9 @@ pub fn lines_where(
     let mut out = Vec::new();
     let batch = parallel::threads() * 32;
     for chunk in files.chunks(batch) {
-        let texts = par_map(
-            chunk,
-            || (),
-            |_, _, path| read_text(path).ok().filter(|text| in_file(text)),
-        );
+        let texts = par_map(chunk, |_, path| {
+            read_text(path).ok().filter(|text| in_file(text))
+        });
         for (path, text) in chunk.iter().zip(texts) {
             let Some(text) = text else { continue };
             // Split once, not counted down to on every hit: a file that
@@ -408,11 +405,9 @@ pub fn count(root: &Path, needle: &Needle, opts: &Opts, skip: &dyn Fn(&Path) -> 
     }
     let mut files = walk(root, opts);
     files.retain(|path| !skip(path));
-    let counts = par_map(
-        &files,
-        || (),
-        |_, _, path| read_text(path).map_or(0, |text| needle.find_in(&text).len()),
-    );
+    let counts = par_map(&files, |_, path| {
+        read_text(path).map_or(0, |text| needle.find_in(&text).len())
+    });
     let mut report = Report::default();
     for n in counts.into_iter().filter(|n| *n > 0) {
         report.files += 1;
@@ -728,7 +723,7 @@ fn read_text(path: &Path) -> Result<String> {
 
 /// Every candidate file under `root`, in sorted directory order.
 ///
-/// Shared with `graph::build`, so the two always agree on what the project
+/// Shared with the commands, so the two always agree on what the project
 /// contains. Iterative with an explicit stack rather than recursive, so a
 /// pathologically deep tree cannot blow the call stack.
 ///
@@ -749,29 +744,11 @@ pub struct Walked {
     /// Every folder under the root, empty ones included, in the same sorted
     /// order. The root itself is not one of them.
     pub folders: Vec<PathBuf>,
-    /// Whether the walk stopped at its limit with more still to see.
-    pub truncated: bool,
 }
 
 /// [`walk`], keeping the folders: what a command looks a name up in, since
 /// `goto folder notes` has to find a folder with nothing in it too.
 pub fn walk_all(root: &Path, opts: &Opts) -> Walked {
-    walk_up_to(root, opts, usize::MAX, &Skip::default())
-}
-
-/// Folders and files a walk leaves out besides the ones [`Opts`] names: for
-/// the map, what git ignores, see `git::ignored`.
-#[derive(Debug, Default)]
-pub struct Skip {
-    pub dirs: std::collections::HashSet<PathBuf>,
-    pub files: std::collections::HashSet<PathBuf>,
-}
-
-/// [`walk_all`], stopping once it has found `max_files` files, and leaving
-/// out what `skip` names: for the map, which reads every one of them while
-/// the user waits, and opened on a home folder would otherwise read
-/// everything in it.
-pub fn walk_up_to(root: &Path, opts: &Opts, max_files: usize, skip: &Skip) -> Walked {
     let mut out = Walked::default();
     let mut stack = vec![root.to_path_buf()];
     while let Some(dir) = stack.pop() {
@@ -798,20 +775,13 @@ pub fn walk_up_to(root: &Path, opts: &Opts, max_files: usize, skip: &Skip) -> Wa
             }
             let path = entry.path();
             if ft.is_dir() {
-                if !skip.dirs.contains(&path) {
-                    dirs.push(path);
-                }
-            } else if !skip.files.contains(&path) {
+                dirs.push(path);
+            } else {
                 files.push(path);
             }
         }
         files.sort();
         out.files.extend(files);
-        if out.files.len() >= max_files {
-            out.truncated = out.files.len() > max_files || !stack.is_empty() || !dirs.is_empty();
-            out.files.truncate(max_files);
-            break;
-        }
         dirs.sort();
         // Pushed reversed so the stack pops them in sorted order.
         for d in dirs.into_iter().rev() {

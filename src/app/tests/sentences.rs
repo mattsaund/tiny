@@ -127,6 +127,53 @@ fn goto_function_finds_it_in_any_language() {
 }
 
 #[test]
+fn goto_function_reads_only_the_code_its_name_is_in_until_the_bar_closes() {
+    let (td, mut app) = project();
+    fs::write(td.path().join("src/other.py"), "def first():\n    pass\n").unwrap();
+    command(&mut app, "reload");
+
+    command_bar(&mut app);
+    type_str(&mut app, "goto function load");
+    // main.py calls it and utils.py defines it; other.py never says it.
+    let both = vec!["main.py".to_string(), "utils.py".to_string()];
+    assert_eq!(app.definitions_read(), Some(both));
+    app.on_key(k(KeyCode::Esc));
+    assert_eq!(
+        app.definitions_read(),
+        None,
+        "and it all goes as the bar closes"
+    );
+
+    command(&mut app, "goto function load");
+    assert_eq!(at(&app), ("utils.py".into(), 1));
+    assert_eq!(
+        app.definitions_read(),
+        None,
+        "Enter reads afresh, and lets go"
+    );
+}
+
+#[test]
+fn a_name_in_more_code_than_a_pause_can_read_is_looked_for_on_enter() {
+    let (td, mut app) = project();
+    // More lines saying it than a pause may parse, on any number of cores.
+    let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
+    let body: String = (0..2100).map(|i| format!("x{i} = next\n")).collect();
+    for i in 0..=cores {
+        fs::write(td.path().join(format!("src/gen{i}.py")), &body).unwrap();
+    }
+    fs::write(td.path().join("src/it.py"), "def next():\n    pass\n").unwrap();
+    command(&mut app, "reload");
+    let said = previewed(&mut app, "goto function next");
+    assert!(
+        said.starts_with("ERR Enter looks for function next in"),
+        "{said}"
+    );
+    command(&mut app, "goto function next");
+    assert_eq!(at(&app), ("it.py".into(), 1));
+}
+
+#[test]
 fn goto_word_looks_through_the_project_and_again_goes_on_to_the_next() {
     let (_td, mut app) = project();
     command(&mut app, "goto word widget");
@@ -320,8 +367,8 @@ fn every_way_in_still_cannot_leave_the_project() {
 #[test]
 fn windows_open_by_name() {
     let (_td, mut app) = project();
-    command(&mut app, "open the map");
-    assert_eq!(app.window, Window::Map);
+    command(&mut app, "open git");
+    assert_eq!(app.window, Window::Source);
     command(&mut app, "show help");
     assert!(matches!(app.mode, Mode::Help(_)));
 }

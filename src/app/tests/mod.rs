@@ -15,7 +15,7 @@ pub(super) use super::*;
 pub(super) use crate::app::mode::*;
 pub(super) use crate::app::parts::*;
 pub(super) use crate::app::preview::*;
-pub(super) use crate::config::keys::{Action, Keyboard};
+pub(super) use crate::config::keys::Action;
 pub(super) use crate::config::{GlyphSet, Side};
 pub(super) use crossterm::event::KeyEventKind;
 pub(super) use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -32,7 +32,6 @@ mod fileops;
 mod glyphs;
 mod layout;
 mod links;
-mod map;
 mod mouse;
 mod navigation;
 mod plugins;
@@ -305,11 +304,6 @@ pub(super) fn same_file(a: &Path, b: &Path) -> bool {
 /// Open the settings area. A command now, not a key, see `config::keys`.
 pub(super) fn settings(app: &mut App) {
     command(app, "config");
-}
-
-/// Switch to the map window, the way `Ctrl+L` does.
-pub(super) fn open_map(app: &mut App) {
-    app.on_key(ctrl('l'));
 }
 
 pub(super) fn select(app: &mut App, name: &str) {

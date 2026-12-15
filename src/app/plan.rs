@@ -20,13 +20,15 @@
 //! name up as you type is a lookup and not a walk; running the command lists
 //! them afresh, so what Enter acts on is the disk as it is.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use anyhow::anyhow;
 
-use crate::map::scan;
-use crate::parallel::par_map;
+use crate::parallel::{give_back_memory, par_map};
+use crate::text::definitions;
 use crate::text::editor::Editor;
+use crate::text::highlight::Highlighter;
 use crate::text::markdown;
 use crate::text::search::{self, Hit, HitKind, Matcher, Needle, Report};
 
@@ -43,6 +45,13 @@ const MAX_SPOTS: usize = 1000;
 /// functions answer to a name: it says it will look, and Enter looks.
 const MAX_PREVIEW_CODE_FILES: usize = 2000;
 
+/// How many lines of code a pause in typing may parse for `goto function`,
+/// for each core: what a core reads in a tenth of a second or so. A name half
+/// typed can be a word in most of a project (`next`, `get`); past this, the
+/// bar says Enter will look rather than stop to look, and as the name grows
+/// it says fewer files and is read.
+const PREVIEW_LINES_PER_CORE: usize = 2000;
+
 /// Every file and folder in the project, listed once for looking names up in,
 /// and, once a `goto` has asked, every definition and heading in it, so
 /// typing the rest of a name filters a list rather than reading the project
@@ -58,10 +67,46 @@ pub struct Names {
     /// rather than for every entry on every keystroke.
     files_rel: Vec<String>,
     folders_rel: Vec<String>,
-    /// Every function-like definition, by name.
-    definitions: Option<Vec<(String, Hit)>>,
     /// Every markdown heading, by its title in lower case.
     headings: Option<Vec<(String, Hit)>>,
+    /// What reading code for `goto function` keeps until the bar closes.
+    reading: Option<Reading>,
+}
+
+/// What reading code for its definitions keeps while the bar is open: the
+/// copy of the grammars it reads with, with the patterns they have built, and
+/// what each file it has read defines. A key typed next reads only what it
+/// has not, and when the bar closes it all goes, see [`App::forget_reading`].
+struct Reading {
+    grammars: Highlighter,
+    read: HashMap<PathBuf, Vec<(String, Hit)>>,
+}
+
+impl std::fmt::Debug for Reading {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Reading({} files)", self.read.len())
+    }
+}
+
+#[cfg(test)]
+impl App {
+    /// The files reading for `goto function` keeps, by name and sorted, or
+    /// `None` when it keeps nothing.
+    pub(super) fn definitions_read(&self) -> Option<Vec<String>> {
+        let reading = self.names.as_ref()?.reading.as_ref()?;
+        let mut read: Vec<String> = reading
+            .read
+            .keys()
+            .map(|p| {
+                p.file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect();
+        read.sort();
+        Some(read)
+    }
 }
 
 impl Names {
@@ -198,8 +243,20 @@ impl App {
 
     /// Forget the listing, so the next lookup sees the disk as it is now.
     pub(super) fn forget_names(&mut self) {
+        self.forget_reading();
         self.names = None;
         self.replace_count = None;
+    }
+
+    /// Let go of what reading code for `goto function` kept, once the bar it
+    /// was for has closed, and hand the memory back.
+    pub(super) fn forget_reading(&mut self) {
+        let reading = self.names.as_mut().and_then(|n| n.reading.take());
+        if reading.is_some() {
+            drop(reading);
+            // The copy has gone, and every pattern it built on every thread.
+            give_back_memory();
+        }
     }
 
     /// A path as the project spells it: from the root, forward slashes.
@@ -652,64 +709,100 @@ impl App {
     /// Where functions called `name` are defined, in one file or the whole
     /// project. An exact match wins; failing any, the same name in another
     /// case.
-    ///
-    /// The project's definitions are read once while the bar is open and
-    /// looked through in place after that, so a keystroke costs a filter of
-    /// the list rather than a copy of it.
     fn definitions(&mut self, name: &str, file: Option<PathBuf>) -> Result<Vec<Hit>, String> {
-        if let Some(f) = file {
-            return Ok(named(&self.read_definitions(&[f]), name));
-        }
         self.names();
-        let names = self.names.as_ref().expect("listed just above");
-        if names.definitions.is_none() {
-            let code = names
-                .files
-                .iter()
-                .filter(|p| scan::readable_code(p, &self.highlighter))
-                .count();
-            // Too many to read on a pause in typing; Enter reads them.
-            if code > MAX_PREVIEW_CODE_FILES && self.planning_for_preview {
-                return Err(format!(
-                    "Enter looks for function {name} in {code} code files"
-                ));
-            }
-            let all = self.read_definitions(&names.files);
-            self.names.as_mut().expect("listed just above").definitions = Some(all);
-        }
-        let all = self.names.as_ref().and_then(|n| n.definitions.as_deref());
-        Ok(named(all.unwrap_or_default(), name))
+        let mut names = self.names.take().expect("listed just above");
+        // Too much to read on a pause in typing; Enter reads it.
+        let most = self.planning_for_preview.then(|| {
+            let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
+            (MAX_PREVIEW_CODE_FILES, PREVIEW_LINES_PER_CORE * cores)
+        });
+        let found = self.read_definitions(&mut names, file.as_deref(), most, name);
+        self.names = Some(names);
+        found.map_err(|code| format!("Enter looks for function {name} in {code} code files"))
     }
 
-    /// Every definition in `files`, read the way the map reads them, from
-    /// the open buffer where there is one, unsaved edits and all.
-    fn read_definitions(&self, files: &[PathBuf]) -> Vec<(String, Hit)> {
-        let hl = &self.highlighter;
-        let code: Vec<&PathBuf> = files
+    /// The definitions called `name` in the project's code, or in `only`,
+    /// from the open buffer where there is one, unsaved edits and all, on
+    /// every core.
+    ///
+    /// Only a file `name` is written in, as a word of its own, can define it,
+    /// so no other is parsed. What is parsed is kept, with the copy of the
+    /// grammars it was read with (see `text::definitions`), until the bar
+    /// closes: a key typed next reads only the files it has not, and a name
+    /// half typed is seldom a word of its own anywhere.
+    ///
+    /// More code files than the first of `most` are not looked through, nor
+    /// more lines than its second parsed, and how many files there are to
+    /// look through, or to parse, comes back instead.
+    fn read_definitions(
+        &self,
+        names: &mut Names,
+        only: Option<&Path>,
+        most: Option<(usize, usize)>,
+        name: &str,
+    ) -> Result<Vec<Hit>, usize> {
+        let reading = names.reading.get_or_insert_with(|| Reading {
+            grammars: Highlighter::grammars(),
+            read: HashMap::new(),
+        });
+        let candidates: Vec<&Path> = match only {
+            Some(f) => vec![f],
+            None => names.files.iter().map(PathBuf::as_path).collect(),
+        };
+        let code: Vec<&Path> = candidates
+            .into_iter()
+            .filter(|p| definitions::is_code(p, &reading.grammars))
+            .collect();
+        if most.is_some_and(|(files, _)| code.len() > files) {
+            return Err(code.len());
+        }
+        // What has not been read yet and says the name: looked through on
+        // every core, and only then parsed.
+        let fresh: Vec<&Path> = code
             .iter()
-            .filter(|p| scan::readable_code(p, hl))
+            .copied()
+            .filter(|p| !reading.read.contains_key(*p))
             .collect();
         let buffers = &self.buffers;
-        par_map(&code, tree_sitter_tags::TagsContext::new, |ctx, _, path| {
+        let texts = par_map(&fresh, |_, path| {
             let text = match buffers.get(*path) {
                 Some(ed) => ed.to_text(),
-                None => match scan::read_text(path) {
-                    Some(t) => t,
-                    None => return Vec::new(),
-                },
+                None => definitions::read_text(path)?,
             };
+            definitions::mentions(&text, name).then_some(text)
+        });
+        let saying: Vec<(&Path, String)> = fresh
+            .into_iter()
+            .zip(texts)
+            .filter_map(|(path, text)| Some((path, text?)))
+            .collect();
+        if let Some((_, lines)) = most {
+            let to_parse: usize = saying.iter().map(|(_, text)| text.lines().count()).sum();
+            if to_parse > lines {
+                return Err(saying.len());
+            }
+        }
+        let grammars = &reading.grammars;
+        let found = par_map(&saying, |_, (path, text)| {
             let lines: Vec<&str> = text.lines().collect();
-            scan::definitions_of(ctx, hl, path, &text)
+            definitions::defined_in(grammars, path, text)
                 .into_iter()
                 .map(|(n, line, col)| {
                     let hit = spot(path, line, col, lines.get(line).copied().unwrap_or(""));
                     (n, hit)
                 })
                 .collect::<Vec<_>>()
-        })
-        .into_iter()
-        .flatten()
-        .collect()
+        });
+        for ((path, _), defined) in saying.iter().zip(found) {
+            reading.read.insert(path.to_path_buf(), defined);
+        }
+        let all: Vec<&(String, Hit)> = code
+            .iter()
+            .filter_map(|p| reading.read.get(*p))
+            .flatten()
+            .collect();
+        Ok(named(&all, name))
     }
 
     /// Markdown headings with `name` in them, ignoring case, in one file or
@@ -734,28 +827,24 @@ impl App {
     fn read_headings(&self, files: &[PathBuf]) -> Vec<(String, Hit)> {
         let notes: Vec<&PathBuf> = files.iter().filter(|p| markdown::is_markdown(p)).collect();
         let buffers = &self.buffers;
-        par_map(
-            &notes,
-            || (),
-            |_, _, path| {
-                let text = match buffers.get(*path) {
-                    Some(ed) => ed.to_text(),
-                    None => scan::read_text(path).unwrap_or_default(),
-                };
-                let mut fenced = false;
-                let mut out = Vec::new();
-                for (n, line) in text.lines().enumerate() {
-                    if line.trim_start().starts_with("```") {
-                        fenced = !fenced;
-                        continue;
-                    }
-                    if let Some(title) = heading_text(line).filter(|_| !fenced) {
-                        out.push((title.to_lowercase(), spot(path, n, 0, line)));
-                    }
+        par_map(&notes, |_, path| {
+            let text = match buffers.get(*path) {
+                Some(ed) => ed.to_text(),
+                None => definitions::read_text(path).unwrap_or_default(),
+            };
+            let mut fenced = false;
+            let mut out = Vec::new();
+            for (n, line) in text.lines().enumerate() {
+                if line.trim_start().starts_with("```") {
+                    fenced = !fenced;
+                    continue;
                 }
-                out
-            },
-        )
+                if let Some(title) = heading_text(line).filter(|_| !fenced) {
+                    out.push((title.to_lowercase(), spot(path, n, 0, line)));
+                }
+            }
+            out
+        })
         .into_iter()
         .flatten()
         .collect()
@@ -896,7 +985,6 @@ impl App {
             Plan::Reveal(p) => format!("shows the folder {}/", self.rel(p)),
             Plan::Window(w) => match w {
                 Window::Browser => "goes back to the browser".into(),
-                Window::Map => "opens the map".into(),
                 Window::Git => "opens git".into(),
                 Window::Help => "shows every key and command".into(),
                 Window::Settings => "opens the settings".into(),
@@ -1023,7 +1111,6 @@ impl App {
             Plan::Window(w) => {
                 match w {
                     Window::Browser => self.show_window(AppWindow::Main),
-                    Window::Map => self.show_window(AppWindow::Map),
                     Window::Git => self.show_window(AppWindow::Source),
                     Window::Help => self.mode = Mode::Help(0),
                     Window::Settings => self.open_settings(),
@@ -1196,7 +1283,7 @@ fn what_of(target: &Target) -> String {
 
 /// The definitions called `name`, by their places. An exact match wins;
 /// failing any, the same name in another case.
-fn named(all: &[(String, Hit)], name: &str) -> Vec<Hit> {
+fn named(all: &[&(String, Hit)], name: &str) -> Vec<Hit> {
     let exact = all.iter().any(|(n, _)| n == name);
     all.iter()
         .filter(|(n, _)| {

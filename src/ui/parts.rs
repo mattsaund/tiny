@@ -73,9 +73,9 @@ impl Outline {
 /// Returns the *inner* rectangle to draw content into, so callers do not have
 /// to know which of the two modes is in effect. Every pane of the main window
 /// goes through here, which is what keeps `borders = false` from needing a
-/// second code path in each drawing function. The git and map windows keep
-/// their boxes either way: their parts sit side by side, and the box is what
-/// tells one from the next.
+/// second code path in each drawing function. The git window keeps its boxes
+/// either way: its parts sit side by side, and the box is what tells one from
+/// the next.
 pub(super) fn pane<'a>(
     f: &mut Frame,
     area: Rect,

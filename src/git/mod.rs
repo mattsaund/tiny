@@ -240,37 +240,6 @@ impl Diff {
 /// its parents, which is more than anyone opening the window needs.
 pub const NO_REPOSITORY: &str = "no git repository";
 
-/// What git leaves out of the repository `dir` is in, as `.gitignore` and
-/// the rest of its rules say: the folders it ignores whole, and the files.
-/// Nothing at all when `dir` is in no repository, or there is no git.
-///
-/// git's own answer rather than a reading of `.gitignore` here: its rules
-/// have patterns, exceptions, a file in every folder and one for the whole
-/// machine, and git already knows every one of them.
-pub fn ignored(dir: &Path) -> crate::text::search::Skip {
-    let mut skip = crate::text::search::Skip::default();
-    let Ok(out) = run::git(
-        dir,
-        &[
-            "ls-files",
-            "-z",
-            "--others",
-            "--ignored",
-            "--exclude-standard",
-            "--directory",
-        ],
-    ) else {
-        return skip;
-    };
-    for entry in out.split('\0').filter(|e| !e.is_empty()) {
-        match entry.strip_suffix('/') {
-            Some(folder) => skip.dirs.insert(dir.join(folder)),
-            None => skip.files.insert(dir.join(entry)),
-        };
-    }
-    skip
-}
-
 /// The repository a project sits in.
 #[derive(Debug, Clone)]
 pub struct Repo {

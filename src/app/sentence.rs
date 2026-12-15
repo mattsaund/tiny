@@ -128,7 +128,6 @@ pub enum Target {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Window {
     Browser,
-    Map,
     Git,
     Help,
     Settings,
@@ -709,7 +708,7 @@ fn goto(w: &[Word]) -> Sentence {
     Sentence::Goto { target, within }
 }
 
-/// `goto map`, `open git`: one of tiny's own windows, when that is all that
+/// `goto git`, `open help`: one of tiny's own windows, when that is all that
 /// was said. A quoted word is a file's name instead.
 fn window_named(w: &[Word]) -> Option<Window> {
     let [only] = w else { return None };
@@ -717,7 +716,6 @@ fn window_named(w: &[Word]) -> Option<Window> {
         return None;
     }
     Some(match only.text.to_lowercase().as_str() {
-        "map" | "graph" => Window::Map,
         "git" | "source" | "changes" => Window::Git,
         "browser" | "tree" | "files" => Window::Browser,
         "help" | "keys" => Window::Help,
@@ -946,8 +944,7 @@ pub const VERBS: &[&str] = &[
 
 /// What may follow `goto`, for completing the second word.
 pub const KINDS: &[&str] = &[
-    "line", "function", "word", "text", "heading", "file", "folder", "project", "map", "git",
-    "help",
+    "line", "function", "word", "text", "heading", "file", "folder", "project", "git", "help",
 ];
 
 #[cfg(test)]
@@ -1124,7 +1121,7 @@ mod tests {
 
     #[test]
     fn windows_open_by_name_unless_quoted() {
-        assert_eq!(parse("goto map"), goes(Target::Window(Window::Map), None));
+        assert_eq!(parse("goto git"), goes(Target::Window(Window::Git), None));
         assert_eq!(parse("open git"), goes(Target::Window(Window::Git), None));
         assert_eq!(parse("help"), goes(Target::Window(Window::Help), None));
         assert_eq!(
@@ -1132,9 +1129,14 @@ mod tests {
             goes(Target::Window(Window::Settings), None)
         );
         assert_eq!(
-            parse("open \"map\""),
+            parse("open \"git\""),
+            goes(Target::Anything("git".into()), None),
+            "a file called git"
+        );
+        assert_eq!(
+            parse("goto map"),
             goes(Target::Anything("map".into()), None),
-            "a file called map"
+            "there is no map any more: a file called map, if there is one"
         );
     }
 

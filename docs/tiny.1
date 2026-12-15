@@ -5,7 +5,7 @@
 .\"
 .\" A test in src/main.rs reads this against the keymap and the options, so a
 .\" key or an option that changes without changing here fails the build.
-.TH TINY 1 2026-11-30 "tiny 0.8.1" "User Commands"
+.TH TINY 1 2026-12-15 "tiny 0.9.0" "User Commands"
 .SH NAME
 tiny \- an IDE, text editor, knowledge manager and file browser in the \%terminal
 .SH SYNOPSIS
@@ -149,9 +149,6 @@ The bar, with a command begun.
 .B Ctrl+G
 The git window, and back.
 .TP
-.B Ctrl+L
-The map, and back.
-.TP
 .B Ctrl+T
 Hide or show the browser.
 .TP
@@ -246,7 +243,7 @@ A screen down.
 .B "Ctrl+Home, Ctrl+End"
 The first and the last line.
 .TP
-.B "Tab, Shift+Tab"
+.B Tab
 At the end of a word, Tab finishes it with a longer word from the file,
 the nearest first, and Tab again puts in the next.
 Anywhere else it puts spaces up to the next tab stop, or with lines
@@ -305,7 +302,7 @@ most keep Shift and a drag for selecting their own text, which still copies
 anything on the screen.
 .PP
 In a list, the first click picks and the second opens: a row of the browser,
-a box on the map, a change or a button in the git window.
+a change or a button in the git window.
 A search result opens with one.
 A click goes into the part it lands on, the terminal included.
 A drag on the border between two parts resizes them: the browser's edge,
@@ -325,25 +322,6 @@ A click on a link follows it: a web address opens in your browser, and a
 link to a file, or a wikilink, opens that file in tiny.
 In text being edited a click places the cursor, so there it is Ctrl and a
 click.
-.SS The map
-.TP
-.B "Up, Down, Left, Right, i, k, j, l"
-Move to the nearest file that way.
-.TP
-.B "Tab, Shift+Tab"
-The next and the previous file.
-.TP
-.B Enter
-Edit the file.
-.TP
-.B "1, 2, 3, 4"
-Show or hide wikilinks, links, calls and references.
-.TP
-.B r
-Read the project again.
-.TP
-.B Esc
-Back to the browser.
 .SS The git window
 .TP
 .B "Up, Down, i, k"

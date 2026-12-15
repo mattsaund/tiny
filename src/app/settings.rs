@@ -73,17 +73,13 @@ impl App {
         self.palette = super::palette_for(&self.config, &self.host);
         // Formatted in the old palette.
         self.block_rows.borrow_mut().clear();
-        // The map's names were cut with the old glyph set's ellipsis.
-        if let Some(map) = &mut self.map {
-            map.label_with(self.palette.glyphs.ellipsis);
-        }
         let (keymap, keys_warning) = Keymap::new(&self.config.keys, self.keyboard);
         self.keymap = keymap;
         if keys_warning.is_some() {
             warning = keys_warning;
         }
         // Swap the theme in place, and only when it is a different one.
-        // Rebuilding the highlighter would re-unpack all 213 grammars, and
+        // Rebuilding the highlighter would re-unpack all 221 grammars, and
         // even a swap re-reads the theme set; this runs after every change to
         // any setting, a key, or a plugin's `tiny.set`.
         if self.highlighter.theme_name() != self.config.syntax_theme {
