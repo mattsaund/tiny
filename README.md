@@ -5,9 +5,9 @@ browser that lives in the terminal. Search, git, a terminal and plugins are
 built in. Plain files in plain folders; nothing proprietary.
 
 **Full installation size:**\
-6.30 MB Linux (x86_64), 5.65 MB Linux (arm64)\
-5.64 MB macOS (Intel), 5.07 MB macOS (Apple silicon)\
-5.90 MB Windows (x86_64), 5.24 MB Windows (arm64)
+6.30 MB Linux (x86_64), 5.66 MB Linux (arm64)\
+5.64 MB macOS (Intel), 5.08 MB macOS (Apple silicon)\
+5.91 MB Windows (x86_64), 5.25 MB Windows (arm64)
 
 [Benchmarks](docs/benchmarks.md) against micro and Neovim.
 
