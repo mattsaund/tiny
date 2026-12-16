@@ -3,6 +3,21 @@
 Each version is a `v` tag, with ready-made binaries on its
 [release page](https://github.com/mattsaund/tiny/releases).
 
+## 0.9.1 - 2026-12-16
+
+- **`*goto function` is quicker.** A file is read only as far as the last line
+  that says the name, since no line after it can define it. Enter goes by what
+  the bar read while the name was typed, and what was found is kept from one
+  command to the next, so running the same `goto` again to go on to the next
+  place reads nothing at all. A file that has changed since is read again. On
+  a website's JavaScript, Enter takes 0.13 s rather than 0.35 s, on tiny's own
+  code 0.06 s rather than 0.20 s, and going on to the next of 16 functions
+  called `new` takes 0.06 s rather than 0.35 s.
+- **Less memory while a name is typed.** The bar reads code on no more than
+  eight threads while the name is typed. On a machine with 28, it held 120 MB
+  at most rather than 230 MB. Enter still reads on every core, and what the
+  reading built is handed back when the bar closes.
+
 ## 0.9.0 - 2026-12-15
 
 - **The map is gone.** The window `Ctrl+L` opened, `*map` and `*goto map`,

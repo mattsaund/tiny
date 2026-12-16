@@ -9,7 +9,7 @@
 //! language. Where a grammar leaves a function given to a name, `square =
 //! lambda`, as a plain variable, the same few rules find it in all of them.
 //!
-//! # A copy to read with, and nothing kept
+//! # A copy to read with, and only the answers kept
 //!
 //! A grammar builds its patterns the first time they are used, and keeps
 //! them, along with what each thread that used them needed to run them. For
@@ -17,7 +17,8 @@
 //! every core, it was eighty megabytes and more, held until tiny quit. So a
 //! project is read with a copy of the grammars made for the reading, see
 //! [`Highlighter::grammars`], and when the copy goes, everything it built goes
-//! with it.
+//! with it. What the reading found, the names and where they are, is small,
+//! and `app::plan` keeps it for the next time.
 
 use std::io::Read;
 use std::path::Path;
@@ -34,37 +35,56 @@ pub fn is_code(path: &Path, hl: &Highlighter) -> bool {
     hl.code_syntax(path, "").is_some()
 }
 
-/// Every callable thing defined in `text`, the file at `path`, as its name,
-/// line and character column: where `goto function` lands. Test code is
-/// included: going to a test is a perfectly good thing to want.
-pub fn defined_in(hl: &Highlighter, path: &Path, text: &str) -> Vec<(String, usize, usize)> {
+/// Every callable thing defined in the first `lines` lines of `text`, the
+/// file at `path`, as its name, line and character column: where `goto
+/// function` lands. Test code is included: going to a test is a perfectly
+/// good thing to want.
+///
+/// A file is read from its top, since what a line means depends on every line
+/// above it, and as far as `lines` asks: a definition at line 20,000 is as good
+/// a place to go as one at line 20, but past the last line a name is written
+/// on, nothing defines it, see [`last_mention`].
+pub fn defined_in(
+    hl: &Highlighter,
+    path: &Path,
+    text: &str,
+    lines: usize,
+) -> Vec<(String, usize, usize)> {
     let first = text.lines().next().unwrap_or_default();
     let Some(syntax) = hl.code_syntax(path, first) else {
         return Vec::new();
     };
-    // The whole file, as far as `MAX_BYTES` lets one be: a definition at line
-    // 20,000 is as good a place to go as one at line 20.
-    hl.definitions(syntax, text, usize::MAX)
+    hl.definitions(syntax, text, lines)
         .into_iter()
         .map(|d| (d.name, d.line, d.col))
         .collect()
 }
 
-/// Whether `name` is written in `text` as a word of its own, in any case:
-/// the only files a function called `name` can be defined in, so the only
-/// ones worth reading for it. A `$` just before it still counts, since a
-/// grammar may scope `$square`'s `$` apart from the name.
-pub fn mentions(text: &str, name: &str) -> bool {
+/// The line `name` is last written on in `text`, counted from 0, as a word of
+/// its own and in any case, or `None` when it is not written there at all.
+///
+/// A function called `name` can only be defined in a file that says it, on a
+/// line that says it, so this is how far a file is worth reading for one, if
+/// at all. A `$` just before it still counts, since a grammar may scope
+/// `$square`'s `$` apart from the name.
+pub fn last_mention(text: &str, name: &str) -> Option<usize> {
     if name.is_empty() {
-        return false;
+        return None;
     }
+    // Lowered byte for byte, so a place in one is the same place in the other.
     let text = text.to_ascii_lowercase();
     let name = name.to_ascii_lowercase();
-    text.match_indices(&name).any(|(i, _)| {
+    let at = text.rmatch_indices(&name).map(|(i, _)| i).find(|&i| {
         let before = text[..i].chars().next_back();
         let after = text[i + name.len()..].chars().next();
         !before.is_some_and(|c| is_name_char(c) && c != '$') && !after.is_some_and(is_name_char)
-    })
+    })?;
+    Some(
+        text.as_bytes()[..at]
+            .iter()
+            .filter(|&&b| b == b'\n')
+            .count(),
+    )
 }
 
 /// Read a file if it is small enough and looks like text: `None` for one
@@ -96,7 +116,7 @@ mod tests {
     }
 
     fn names(path: &str, text: &str) -> Vec<String> {
-        defined_in(&hl(), Path::new(path), text)
+        defined_in(&hl(), Path::new(path), text, usize::MAX)
             .into_iter()
             .map(|(n, ..)| n)
             .collect()
@@ -123,8 +143,24 @@ mod tests {
     #[test]
     fn a_long_file_is_read_to_its_end() {
         let text = "x = 1\n".repeat(12_000) + "def late():\n    pass\n";
-        let found = defined_in(&hl(), Path::new("a.py"), &text);
+        let found = defined_in(&hl(), Path::new("a.py"), &text, usize::MAX);
         assert_eq!(found, [("late".to_string(), 12_000, 4)]);
+    }
+
+    #[test]
+    fn a_file_is_read_only_as_far_as_it_is_asked() {
+        let text = "def first():\n    pass\n\ndef second():\n    pass\n";
+        let hl = hl();
+        let read = |lines| -> Vec<String> {
+            defined_in(&hl, Path::new("a.py"), text, lines)
+                .into_iter()
+                .map(|(n, ..)| n)
+                .collect()
+        };
+        assert_eq!(read(1), ["first"]);
+        assert_eq!(read(3), ["first"], "the line before the second");
+        assert_eq!(read(4), ["first", "second"]);
+        assert_eq!(read(usize::MAX), ["first", "second"]);
     }
 
     #[test]
@@ -248,6 +284,7 @@ mod tests {
             &hl(),
             Path::new("a.py"),
             "x = 1\n\ndef  load():\n    pass\n",
+            usize::MAX,
         );
         assert_eq!(found, [("load".to_string(), 2, 5)]);
     }
@@ -264,6 +301,7 @@ mod tests {
 
     #[test]
     fn a_name_is_mentioned_as_a_word_of_its_own_in_any_case() {
+        let mentions = |text: &str, name: &str| last_mention(text, name).is_some();
         assert!(mentions("fn load() {}", "load"));
         assert!(mentions("fn Load() {}", "load"), "any case");
         assert!(
@@ -294,10 +332,29 @@ mod tests {
 ",
             ),
         ] {
-            for (name, ..) in defined_in(&hl, Path::new(path), text) {
-                assert!(mentions(text, &name), "{path}: {name}");
+            for (name, line, _) in defined_in(&hl, Path::new(path), text, usize::MAX) {
+                assert!(
+                    last_mention(text, &name) >= Some(line),
+                    "{path}: {name} on line {line}"
+                );
             }
         }
+    }
+
+    #[test]
+    fn the_last_line_a_name_is_written_on_is_how_far_to_read() {
+        assert_eq!(last_mention("load();\nfn load() {}\nx\n", "load"), Some(1));
+        assert_eq!(
+            last_mention("fn load() {}\nlet loader = 1;\n", "load"),
+            Some(0),
+            "a longer word after it is not it"
+        );
+        assert_eq!(
+            last_mention("a\r\nb\r\nLOAD\r\n", "load"),
+            Some(2),
+            "lines ended either way, and any case"
+        );
+        assert_eq!(last_mention("loader\nreload\n", "load"), None);
     }
 
     #[test]

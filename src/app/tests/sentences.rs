@@ -127,7 +127,7 @@ fn goto_function_finds_it_in_any_language() {
 }
 
 #[test]
-fn goto_function_reads_only_the_code_its_name_is_in_until_the_bar_closes() {
+fn goto_function_reads_only_the_code_its_name_is_in_and_keeps_only_what_it_found() {
     let (td, mut app) = project();
     fs::write(td.path().join("src/other.py"), "def first():\n    pass\n").unwrap();
     command(&mut app, "reload");
@@ -136,21 +136,77 @@ fn goto_function_reads_only_the_code_its_name_is_in_until_the_bar_closes() {
     type_str(&mut app, "goto function load");
     // main.py calls it and utils.py defines it; other.py never says it.
     let both = vec!["main.py".to_string(), "utils.py".to_string()];
-    assert_eq!(app.definitions_read(), Some(both));
+    assert_eq!(app.definitions_read(), both);
+    assert!(app.grammars_held());
     app.on_key(k(KeyCode::Esc));
-    assert_eq!(
-        app.definitions_read(),
-        None,
-        "and it all goes as the bar closes"
+    assert!(
+        !app.grammars_held(),
+        "the copy of the grammars goes as the bar closes"
     );
+    assert_eq!(app.definitions_read(), both, "and what it found stays");
 
     command(&mut app, "goto function load");
     assert_eq!(at(&app), ("utils.py".into(), 1));
+    assert!(!app.grammars_held(), "Enter lets go of the copy too");
+    command(&mut app, "goto function main");
     assert_eq!(
         app.definitions_read(),
-        None,
-        "Enter reads afresh, and lets go"
+        ["main.py"],
+        "once Enter has looked, only what said the name is kept"
     );
+}
+
+/// How many files this thread's `goto function` has parsed so far.
+fn files_parsed() -> usize {
+    crate::app::plan::FILES_PARSED.with(std::cell::Cell::get)
+}
+
+#[test]
+fn enter_parses_again_only_what_changed_since_the_bar_read_it() {
+    let (td, mut app) = project();
+    command_bar(&mut app);
+    type_str(&mut app, "goto function save");
+    let before = files_parsed();
+    app.on_key(k(KeyCode::Enter));
+    assert_eq!(at(&app), ("utils.py".into(), 5));
+    assert_eq!(
+        files_parsed(),
+        before,
+        "what the bar read was not parsed again"
+    );
+    command(&mut app, "goto function save");
+    assert_eq!(files_parsed(), before, "nor by the same command again");
+
+    // main.py is not open, so what it says is what is on the disk, and that
+    // changes while the bar is open: `main` moves up, so reading it as far
+    // as before would be far enough.
+    command_bar(&mut app);
+    type_str(&mut app, "goto function main");
+    fs::write(td.path().join("src/main.py"), "def main():\n    return 1\n").unwrap();
+    let before = files_parsed();
+    app.on_key(k(KeyCode::Enter));
+    assert_eq!(at(&app), ("main.py".into(), 1), "the file as it is now");
+    assert_eq!(files_parsed(), before + 1);
+}
+
+#[test]
+fn a_file_read_part_way_is_read_further_for_a_name_further_down() {
+    let (td, mut app) = project();
+    fs::write(
+        td.path().join("src/two.py"),
+        "def first():\n    pass\n\n\ndef second():\n    pass\n",
+    )
+    .unwrap();
+    command(&mut app, "reload");
+    command_bar(&mut app);
+    // Read only as far as the line `first` is on.
+    type_str(&mut app, "goto function first");
+    for _ in "first".chars() {
+        app.on_key(k(KeyCode::Backspace));
+    }
+    type_str(&mut app, "second");
+    app.on_key(k(KeyCode::Enter));
+    assert_eq!(at(&app), ("two.py".into(), 5));
 }
 
 #[test]

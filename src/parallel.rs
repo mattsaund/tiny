@@ -20,9 +20,21 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 /// generated parser is worth a thousand notes) and a fixed split leaves
 /// cores idle behind whichever chunk drew the expensive ones.
 pub fn par_map<T: Sync, R: Send>(items: &[T], work: impl Fn(usize, &T) -> R + Sync) -> Vec<R> {
-    let threads = std::thread::available_parallelism()
-        .map_or(1, |n| n.get())
-        .min(items.len());
+    par_map_on(threads(), items, work)
+}
+
+/// [`par_map`] on no more than `most` threads.
+///
+/// For a job each of whose threads keeps memory of its own while the job's
+/// results are in use: the allocator's pool for the thread, and whatever the
+/// work builds for it, such as a grammar's patterns ready to run. Past a few
+/// threads that grows with every core, while the answer comes no sooner.
+pub fn par_map_on<T: Sync, R: Send>(
+    most: usize,
+    items: &[T],
+    work: impl Fn(usize, &T) -> R + Sync,
+) -> Vec<R> {
+    let threads = most.max(1).min(items.len());
     let next = AtomicUsize::new(0);
     let mut out: Vec<Option<R>> = (0..items.len()).map(|_| None).collect();
     std::thread::scope(|scope| {
@@ -94,5 +106,22 @@ mod tests {
     fn nothing_to_do_is_nothing_done() {
         let out: Vec<u8> = par_map(&[] as &[u8], |_, x| *x);
         assert!(out.is_empty());
+        let out: Vec<u8> = par_map_on(0, &[] as &[u8], |_, x| *x);
+        assert!(out.is_empty());
+    }
+
+    #[test]
+    fn no_more_threads_than_asked_for_and_never_none() {
+        let items: Vec<usize> = (0..200).collect();
+        for most in [0, 1, 3] {
+            let ids = std::sync::Mutex::new(std::collections::HashSet::new());
+            let out = par_map_on(most, &items, |_, x| {
+                ids.lock().unwrap().insert(std::thread::current().id());
+                x + 1
+            });
+            assert_eq!(out, (1..=200).collect::<Vec<_>>(), "all of it, in order");
+            let used = ids.lock().unwrap().len();
+            assert!((1..=most.max(1)).contains(&used), "{most}: {used} threads");
+        }
     }
 }

@@ -9,6 +9,8 @@ built in. Plain files in plain folders; nothing proprietary.
 5.64 MB macOS (Intel), 5.07 MB macOS (Apple silicon)\
 5.90 MB Windows (x86_64), 5.24 MB Windows (arm64)
 
+[Benchmarks](docs/benchmarks.md) against micro and Neovim.
+
 Try it here: https://msaunders.dev/tiny/
 
 ![tiny editing its own source](docs/browser.png)
@@ -183,21 +185,6 @@ glyphs = "ascii"
 down        = "z"
 editor.undo = "ctrl+u"
 ```
-
-## Contributing
-
-**AI policy.** I am open to AI and agentic coding, but the code written needs
-to follow specific guidelines:
-
-1. MUST be human readable, acceptable variable/function names.
-2. Easily traceable, following a good program flow.
-3. Contributors MUST look at and document code and code changes. You need to
-   understand the code that is being written.
-
-**Tests.** `cargo test`, `cargo clippy` and `cargo fmt`. CI runs all three on
-Linux, macOS and Windows, and starts tiny in a terminal there: under eleven
-terminal names, at several sizes, and inside tmux and GNU screen. A version
-is released by tagging it; see `.github/workflows/release.yml`.
 
 ## License and credits
 

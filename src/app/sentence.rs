@@ -117,7 +117,7 @@ pub enum Target {
     File(String),
     /// `folder notes`.
     Folder(String),
-    /// One of tiny's own windows: `goto map`, `open git`, `show help`.
+    /// One of tiny's own windows: `goto git`, `open settings`, `show help`.
     Window(Window),
     /// No kind was given (`goto notes`) so whatever answers to the name:
     /// a file, a folder, a function, a heading, then a word.

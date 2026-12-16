@@ -25,7 +25,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::anyhow;
 
-use crate::parallel::{give_back_memory, par_map};
+use crate::parallel::{give_back_memory, par_map, par_map_on};
 use crate::text::definitions;
 use crate::text::editor::Editor;
 use crate::text::highlight::Highlighter;
@@ -46,16 +46,23 @@ const MAX_SPOTS: usize = 1000;
 const MAX_PREVIEW_CODE_FILES: usize = 2000;
 
 /// How many lines of code a pause in typing may parse for `goto function`,
-/// for each core: what a core reads in a tenth of a second or so. A name half
-/// typed can be a word in most of a project (`next`, `get`); past this, the
-/// bar says Enter will look rather than stop to look, and as the name grows
-/// it says fewer files and is read.
-const PREVIEW_LINES_PER_CORE: usize = 2000;
+/// for each thread it reads on: what a core reads in a tenth of a second or
+/// so. A name half typed can be a word in most of a project (`next`, `get`);
+/// past this, the bar says Enter will look rather than stop to look, and as
+/// the name grows it says fewer files and is read.
+const PREVIEW_LINES_PER_THREAD: usize = 2000;
+
+/// The most threads `goto function` reads code on while the name is typed.
+/// Each keeps memory of its own until the bar closes: the allocator's, and
+/// every pattern of every grammar it ran, ready to run again. On a machine
+/// with 28 threads that came to 250 MB while the bar was open, against 120 MB
+/// on eight. Enter reads on every core, since the bar closes as soon as that
+/// reading is done, and the copy of the grammars goes with all it built.
+const PREVIEW_THREADS: usize = 8;
 
 /// Every file and folder in the project, listed once for looking names up in,
-/// and, once a `goto` has asked, every definition and heading in it, so
-/// typing the rest of a name filters a list rather than reading the project
-/// again.
+/// and, once a `goto` has asked, every heading in it, so typing the rest of a
+/// name filters a list rather than reading the project again.
 #[derive(Debug, Default)]
 pub struct Names {
     files: Vec<PathBuf>,
@@ -69,33 +76,84 @@ pub struct Names {
     folders_rel: Vec<String>,
     /// Every markdown heading, by its title in lower case.
     headings: Option<Vec<(String, Hit)>>,
-    /// What reading code for `goto function` keeps until the bar closes.
-    reading: Option<Reading>,
 }
 
 /// What reading code for its definitions keeps while the bar is open: the
-/// copy of the grammars it reads with, with the patterns they have built, and
-/// what each file it has read defines. A key typed next reads only what it
-/// has not, and when the bar closes it all goes, see [`App::forget_reading`].
-struct Reading {
+/// copy of the grammars it reads with, with the patterns they have built for
+/// every thread that ran them. When the bar closes it goes, and that memory is
+/// handed back, see [`App::forget_reading`].
+pub(super) struct Reading {
     grammars: Highlighter,
-    read: HashMap<PathBuf, Vec<(String, Hit)>>,
+}
+
+/// What `goto function` found in each file it parsed, kept from one bar to the
+/// next: the names and places of what is defined, which is little, checked
+/// against what the file says now before it is used. Running the same `goto`
+/// again, to go on to the next place, parses nothing. Only the files that
+/// said the name the last command looked for are kept.
+pub(super) type Found = HashMap<PathBuf, Parsed>;
+
+/// One file as it was parsed for its definitions.
+pub(super) struct Parsed {
+    /// What the file said, as a hash: one that says something else since is
+    /// parsed again.
+    text: u64,
+    /// How many of its lines were read, from the top.
+    lines: usize,
+    defined: Vec<(String, Hit)>,
+}
+
+impl Reading {
+    fn new() -> Self {
+        Reading {
+            grammars: Highlighter::grammars(),
+        }
+    }
 }
 
 impl std::fmt::Debug for Reading {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "Reading({} files)", self.read.len())
+        write!(f, "Reading")
     }
+}
+
+impl std::fmt::Debug for Parsed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "Parsed({} lines, {} defined)",
+            self.lines,
+            self.defined.len()
+        )
+    }
+}
+
+/// What `text` says, as a number to compare with what it said before.
+fn hash_of(text: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    text.hash(&mut h);
+    h.finish()
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many files this thread's `goto function` has parsed, for the
+    /// tests to see what was parsed again and what was not.
+    pub(super) static FILES_PARSED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 #[cfg(test)]
 impl App {
-    /// The files reading for `goto function` keeps, by name and sorted, or
-    /// `None` when it keeps nothing.
-    pub(super) fn definitions_read(&self) -> Option<Vec<String>> {
-        let reading = self.names.as_ref()?.reading.as_ref()?;
-        let mut read: Vec<String> = reading
-            .read
+    /// Whether the copy of the grammars `goto function` reads with is held.
+    pub(super) fn grammars_held(&self) -> bool {
+        self.reading.is_some()
+    }
+
+    /// The files whose definitions `goto function` keeps, by name and sorted.
+    pub(super) fn definitions_read(&self) -> Vec<String> {
+        let mut read: Vec<String> = self
+            .found
             .keys()
             .map(|p| {
                 p.file_name()
@@ -105,7 +163,7 @@ impl App {
             })
             .collect();
         read.sort();
-        Some(read)
+        read
     }
 }
 
@@ -242,8 +300,11 @@ impl App {
     }
 
     /// Forget the listing, so the next lookup sees the disk as it is now.
+    ///
+    /// What `goto function` found stays: it is checked against what each file
+    /// says now before it is used, so the listing made afresh when Enter runs
+    /// a command does not parse it all again.
     pub(super) fn forget_names(&mut self) {
-        self.forget_reading();
         self.names = None;
         self.replace_count = None;
     }
@@ -251,8 +312,7 @@ impl App {
     /// Let go of what reading code for `goto function` kept, once the bar it
     /// was for has closed, and hand the memory back.
     pub(super) fn forget_reading(&mut self) {
-        let reading = self.names.as_mut().and_then(|n| n.reading.take());
-        if reading.is_some() {
+        if let Some(reading) = self.reading.take() {
             drop(reading);
             // The copy has gone, and every pattern it built on every thread.
             give_back_memory();
@@ -711,41 +771,46 @@ impl App {
     /// case.
     fn definitions(&mut self, name: &str, file: Option<PathBuf>) -> Result<Vec<Hit>, String> {
         self.names();
-        let mut names = self.names.take().expect("listed just above");
         // Too much to read on a pause in typing; Enter reads it.
         let most = self.planning_for_preview.then(|| {
-            let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
-            (MAX_PREVIEW_CODE_FILES, PREVIEW_LINES_PER_CORE * cores)
+            let threads = crate::parallel::threads().min(PREVIEW_THREADS);
+            (MAX_PREVIEW_CODE_FILES, PREVIEW_LINES_PER_THREAD * threads)
         });
-        let found = self.read_definitions(&mut names, file.as_deref(), most, name);
-        self.names = Some(names);
-        found.map_err(|code| format!("Enter looks for function {name} in {code} code files"))
+        let reading = self.reading.take().unwrap_or_else(Reading::new);
+        let mut found = std::mem::take(&mut self.found);
+        let answer = self.read_definitions(&reading, &mut found, file.as_deref(), most, name);
+        self.reading = Some(reading);
+        self.found = found;
+        answer.map_err(|code| format!("Enter looks for function {name} in {code} code files"))
     }
 
     /// The definitions called `name` in the project's code, or in `only`,
     /// from the open buffer where there is one, unsaved edits and all, on
-    /// every core.
+    /// every core, or while the name is typed (with `most`) on no more than
+    /// [`PREVIEW_THREADS`].
     ///
     /// Only a file `name` is written in, as a word of its own, can define it,
-    /// so no other is parsed. What is parsed is kept, with the copy of the
-    /// grammars it was read with (see `text::definitions`), until the bar
-    /// closes: a key typed next reads only the files it has not, and a name
-    /// half typed is seldom a word of its own anywhere.
+    /// and only on a line it is written on, so no other file is parsed, and
+    /// none past the last such line. They are parsed with `reading`, the copy
+    /// of the grammars kept while the bar is open (see `text::definitions`),
+    /// and what each defines is kept in `found`. A key typed next, Enter, or
+    /// the same command run again parses a file again only if it says
+    /// something else now, or has to be read further than it was; and a name
+    /// half typed is seldom a word of its own anywhere. Once Enter has looked,
+    /// only the files that said the name are kept.
     ///
     /// More code files than the first of `most` are not looked through, nor
     /// more lines than its second parsed, and how many files there are to
-    /// look through, or to parse, comes back instead.
+    /// look through, or that say the name, comes back instead.
     fn read_definitions(
         &self,
-        names: &mut Names,
+        reading: &Reading,
+        found: &mut Found,
         only: Option<&Path>,
         most: Option<(usize, usize)>,
         name: &str,
     ) -> Result<Vec<Hit>, usize> {
-        let reading = names.reading.get_or_insert_with(|| Reading {
-            grammars: Highlighter::grammars(),
-            read: HashMap::new(),
-        });
+        let names = self.names.as_ref().expect("listed by `definitions`");
         let candidates: Vec<&Path> = match only {
             Some(f) => vec![f],
             None => names.files.iter().map(PathBuf::as_path).collect(),
@@ -757,50 +822,75 @@ impl App {
         if most.is_some_and(|(files, _)| code.len() > files) {
             return Err(code.len());
         }
-        // What has not been read yet and says the name: looked through on
-        // every core, and only then parsed.
-        let fresh: Vec<&Path> = code
-            .iter()
-            .copied()
-            .filter(|p| !reading.read.contains_key(*p))
-            .collect();
+        let threads = match most {
+            Some(_) => crate::parallel::threads().min(PREVIEW_THREADS),
+            None => crate::parallel::threads(),
+        };
+        // Every one looked through as it is now: whether it says the name,
+        // and as far as which line.
         let buffers = &self.buffers;
-        let texts = par_map(&fresh, |_, path| {
+        let looked = par_map_on(threads, &code, |_, path| {
             let text = match buffers.get(*path) {
                 Some(ed) => ed.to_text(),
                 None => definitions::read_text(path)?,
             };
-            definitions::mentions(&text, name).then_some(text)
+            let lines = definitions::last_mention(&text, name)? + 1;
+            let said = hash_of(&text);
+            Some((text, lines, said))
         });
-        let saying: Vec<(&Path, String)> = fresh
+        let saying: Vec<(&Path, String, usize, u64)> = code
             .into_iter()
-            .zip(texts)
-            .filter_map(|(path, text)| Some((path, text?)))
+            .zip(looked)
+            .filter_map(|(path, looked)| {
+                let (text, lines, said) = looked?;
+                Some((path, text, lines, said))
+            })
             .collect();
-        if let Some((_, lines)) = most {
-            let to_parse: usize = saying.iter().map(|(_, text)| text.lines().count()).sum();
-            if to_parse > lines {
+        // What was parsed already, of the same text and far enough, stands.
+        let to_parse: Vec<&(&Path, String, usize, u64)> = saying
+            .iter()
+            .filter(|(path, _, lines, said)| {
+                !found
+                    .get(*path)
+                    .is_some_and(|p| p.text == *said && p.lines >= *lines)
+            })
+            .collect();
+        if let Some((_, most_lines)) = most {
+            let lines: usize = to_parse.iter().map(|(_, _, lines, _)| lines).sum();
+            if lines > most_lines {
                 return Err(saying.len());
             }
         }
         let grammars = &reading.grammars;
-        let found = par_map(&saying, |_, (path, text)| {
-            let lines: Vec<&str> = text.lines().collect();
-            definitions::defined_in(grammars, path, text)
+        let defined = par_map_on(threads, &to_parse, |_, (path, text, lines, _)| {
+            let all: Vec<&str> = text.lines().take(*lines).collect();
+            definitions::defined_in(grammars, path, text, *lines)
                 .into_iter()
                 .map(|(n, line, col)| {
-                    let hit = spot(path, line, col, lines.get(line).copied().unwrap_or(""));
+                    let hit = spot(path, line, col, all.get(line).copied().unwrap_or(""));
                     (n, hit)
                 })
                 .collect::<Vec<_>>()
         });
-        for ((path, _), defined) in saying.iter().zip(found) {
-            reading.read.insert(path.to_path_buf(), defined);
+        #[cfg(test)]
+        FILES_PARSED.with(|n| n.set(n.get() + to_parse.len()));
+        for ((path, _, lines, said), defined) in to_parse.iter().zip(defined) {
+            let parsed = Parsed {
+                text: *said,
+                lines: *lines,
+                defined,
+            };
+            found.insert(path.to_path_buf(), parsed);
         }
-        let all: Vec<&(String, Hit)> = code
+        if most.is_none() {
+            let said: std::collections::HashSet<&Path> =
+                saying.iter().map(|(path, ..)| *path).collect();
+            found.retain(|path, _| said.contains(path.as_path()));
+        }
+        let all: Vec<&(String, Hit)> = saying
             .iter()
-            .filter_map(|p| reading.read.get(*p))
-            .flatten()
+            .filter_map(|(path, ..)| found.get(*path))
+            .flat_map(|p| &p.defined)
             .collect();
         Ok(named(&all, name))
     }

@@ -303,6 +303,14 @@ pub struct App {
     /// command says. Kept while the bar is open, so it is not walked again on
     /// every keystroke; dropped when a command runs, see `plan`.
     names: Option<plan::Names>,
+    /// The copy of the grammars `goto function` parses with, kept while the
+    /// bar is open, see `plan`.
+    reading: Option<plan::Reading>,
+    /// What `goto function` found in the files it parsed, kept from one bar
+    /// to the next and checked before it is used, see `plan`. Apart from
+    /// `names`, so the listing made afresh when a command runs does not take
+    /// it with it.
+    found: plan::Found,
     /// The last count across the project of what a replace would change, so
     /// typing its replacement does not count the same thing again on every
     /// pause. Forgotten along with `names`.
@@ -488,6 +496,8 @@ impl App {
             update_asker: update::Asker::Start,
             update_on_exit: None,
             names: None,
+            reading: None,
+            found: Default::default(),
             replace_count: None,
             last_jump: None,
             previous_root: None,

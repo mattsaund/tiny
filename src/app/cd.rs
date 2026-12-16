@@ -103,6 +103,7 @@ impl App {
         // previewed.
         self.rebuild_rows();
         self.forget_names();
+        self.found.clear();
         self.last_jump = None;
         self.git = GitPane::default();
         self.recolor_elsewhere();
