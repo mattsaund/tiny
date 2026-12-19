@@ -25,8 +25,9 @@
 //!   escape sequence (OSC 52) that asks it to set the clipboard. Most
 //!   terminals do it (kitty, WezTerm, foot, Alacritty, iTerm2, Windows
 //!   Terminal, GNU screen if it is handed over wrapped) and the rest ignore
-//!   it. There is no reading the clipboard back this way, so a paste there is
-//!   tiny's own copy, or the terminal's paste key.
+//!   it, but for two consoles that would print it and are not asked. There is
+//!   no reading the clipboard back this way, so a paste there is tiny's own
+//!   copy, or the terminal's paste key.
 //!
 //! The tests never touch any of it: a clipboard made with `system` false is
 //! tiny's own alone, so running them does not overwrite what the person
@@ -47,9 +48,10 @@ impl Clipboard {
         Self { last: None, system }
     }
 
-    /// Copy `text`, which is whole lines when `whole_lines` is set.
-    pub fn copy(&mut self, text: String, whole_lines: bool) {
-        if self.system && !set_system(&text) {
+    /// Copy `text`, which is whole lines when `whole_lines` is set. `ask` is
+    /// whether the terminal can be asked, where nothing else takes it.
+    pub fn copy(&mut self, text: String, whole_lines: bool, ask: bool) {
+        if self.system && !set_system(&text) && ask {
             osc52(&text);
         }
         self.last = Some((text, whole_lines));
@@ -385,22 +387,22 @@ mod tests {
     fn without_the_system_tiny_keeps_its_own_copy() {
         let mut clip = Clipboard::new(false);
         assert_eq!(clip.paste(), None, "nothing copied yet");
-        clip.copy("a line\n".into(), true);
+        clip.copy("a line\n".into(), true, true);
         assert_eq!(clip.paste(), Some(("a line\n".to_string(), true)));
-        clip.copy("a word".into(), false);
+        clip.copy("a word".into(), false, true);
         assert_eq!(clip.paste(), Some(("a word".to_string(), false)));
     }
 
     #[test]
     fn whole_lines_are_known_again_whatever_their_line_breaks() {
         let mut clip = Clipboard::new(false);
-        clip.copy("one\ntwo\n".into(), true);
+        clip.copy("one\ntwo\n".into(), true, true);
         assert!(
             clip.whole_lines("one\r\ntwo\r\n"),
             "as Windows hands it back"
         );
         assert!(!clip.whole_lines("one\ntwo"), "not quite the same text");
-        clip.copy("one\ntwo\n".into(), false);
+        clip.copy("one\ntwo\n".into(), false, true);
         assert!(!clip.whole_lines("one\ntwo\n"), "copied as a selection");
     }
 }

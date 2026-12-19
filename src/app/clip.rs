@@ -48,7 +48,8 @@ impl App {
         };
         let verb = if cut { "cut" } else { "copied" };
         self.status = format!("{verb} {}", amount(&text, whole));
-        self.text_clipboard.copy(text, whole);
+        self.text_clipboard
+            .copy(text, whole, self.host.takes_messages());
     }
 
     /// `Ctrl+V` in a file: what was copied, at every cursor.

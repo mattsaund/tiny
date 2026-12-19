@@ -153,6 +153,13 @@ pub enum Console {
     /// `wscons`, OpenBSD's and NetBSD's: a byte is a character, a bright
     /// color is a bold one, and the lines are the VT100's.
     Wscons,
+    /// `syscons`, DragonFly's, which FreeBSD had before `vt`: a byte is a
+    /// character, a bright color is a bold one, and its keys are those of
+    /// SCO's. What it is asked and does not know, it prints.
+    Syscons,
+    /// illumos', and Sun's before it. It answers nothing, and prints what is
+    /// for the terminal rather than the screen, as the clipboard is.
+    Sun,
     /// Windows' own, around Command Prompt or PowerShell when nothing else
     /// is.
     Windows,
@@ -163,7 +170,8 @@ impl Console {
     /// and DragonFly's are `ttyv0` to `ttyvf`, OpenBSD's `ttyC0` and on (and
     /// `ttyD0` for a second screen), NetBSD's `ttyE0` and on, and `constty`
     /// for the one it boots on. Only on those systems: elsewhere the same
-    /// names are serial ports.
+    /// names are serial ports. The rest are known by a name that nothing else
+    /// has, over ssh too.
     fn find(os: &str, term: &str, device: &str) -> Option<Self> {
         let screen = |letters: &str| {
             let mut name = device.strip_prefix("/dev/tty").unwrap_or("").chars();
@@ -174,10 +182,13 @@ impl Console {
             )
         };
         match os {
-            "freebsd" | "dragonfly" if screen("v") => Some(Console::FreeBsd),
+            "freebsd" if screen("v") => Some(Console::FreeBsd),
+            "dragonfly" if screen("v") => Some(Console::Syscons),
             "openbsd" if screen("CDEFGH") => Some(Console::Wscons),
             "netbsd" if screen("EFGH") || device == "/dev/constty" => Some(Console::Wscons),
             _ if term == "linux" => Some(Console::Linux),
+            _ if term.starts_with("cons25") => Some(Console::Syscons),
+            _ if term.starts_with("sun") => Some(Console::Sun),
             _ => None,
         }
     }
@@ -260,6 +271,8 @@ pub struct Signs<'a> {
     pub device: &'a str,
     /// Whether it reads UTF-8, once it has been asked and has answered.
     pub utf8: Option<bool>,
+    /// Whether it has no lines to draw a frame with, see [`has_no_lines`].
+    pub no_lines: bool,
 }
 
 /// The device standard input, output or error is, whichever is a terminal.
@@ -292,6 +305,34 @@ fn device() -> String {
     String::new()
 }
 
+/// Whether the console called `device` has no lines, not even a VT100's, which
+/// it shows as question marks. OpenBSD's does not, on any machine newer than a
+/// VGA card: there the system draws the letters itself, from fonts that stop at
+/// Latin-1. It says which kind of screen it has.
+#[cfg(target_os = "openbsd")]
+fn has_no_lines(device: &str) -> bool {
+    use std::ffi::{c_int, c_ulong};
+    use std::os::fd::AsRawFd;
+    unsafe extern "C" {
+        fn ioctl(fd: c_int, request: c_ulong, ...) -> c_int;
+    }
+    // Both from <dev/wscons/wsconsio.h>. The cards that have a font of their
+    // own, with lines in it, are an ISA VGA, a PCI one and an EGA.
+    const WSDISPLAYIO_GTYPE: c_ulong = 0x4004_5740;
+    const CARDS: [c_int; 3] = [7, 8, 23];
+    let mut kind: c_int = 0;
+    let said = std::fs::File::open(device).is_ok_and(|console| {
+        // SAFETY: what it is asked for is one `int`, and `kind` is that.
+        unsafe { ioctl(console.as_raw_fd(), WSDISPLAYIO_GTYPE, &mut kind) == 0 }
+    });
+    said && !CARDS.contains(&kind)
+}
+
+#[cfg(not(target_os = "openbsd"))]
+fn has_no_lines(_device: &str) -> bool {
+    false
+}
+
 /// The terminal around tmux, by its name and its device, where that may be a
 /// console: tmux calls itself the same thing whatever it is drawn on. Asked of
 /// tmux, which takes a few milliseconds, so only with no desktop in sight.
@@ -311,16 +352,24 @@ fn around_tmux() -> Option<(String, String)> {
 }
 
 impl Host {
+    /// Whether it can be sent something that is not for the screen, as the
+    /// clipboard is. One that cannot prints it.
+    pub fn takes_messages(&self) -> bool {
+        !matches!(self.console, Some(Console::Syscons | Console::Sun))
+    }
+
     /// Look at the terminal tiny was started in. `utf8` is what it answered
     /// when it was asked, if it has been, see [`Host::ask`].
     pub fn detect(utf8: Option<bool>) -> Self {
         let env = |var: &str| std::env::var(var).ok().filter(|v| !v.is_empty());
         let os = std::env::consts::OS;
+        let device = device();
         let mut host = Self::read(&Signs {
             env: &env,
             os,
-            device: &device(),
+            device: &device,
             utf8,
+            no_lines: has_no_lines(&device),
         });
         // Inside tmux on a console, the characters and the colors are still
         // that console's. tmux brings down what it is given, but not well: a
@@ -330,9 +379,12 @@ impl Host {
             && let Some(console) = Console::find(os, &term, &device)
         {
             host.characters = GlyphSet::Console;
-            if console == Console::Wscons {
+            if matches!(console, Console::Wscons | Console::Syscons) {
                 host.utf8 = false;
                 host.characters = GlyphSet::Vt100;
+            }
+            if has_no_lines(&device) {
+                host.characters = GlyphSet::Ascii;
             }
             if host.colors != Colors::None {
                 host.colors = Colors::Ansi16;
@@ -391,7 +443,7 @@ impl Host {
             Colors::Truecolor
         } else if matches!(
             console,
-            Some(Console::Linux | Console::FreeBsd | Console::Wscons)
+            Some(Console::Linux | Console::FreeBsd | Console::Wscons | Console::Syscons)
         ) {
             // Whatever it calls itself.
             Colors::Ansi16
@@ -430,8 +482,14 @@ impl Host {
                 let l = locale.to_ascii_lowercase();
                 l.contains("utf-8") || l.contains("utf8")
             });
-        let old = plain || bytes || console == Some(Console::Wscons);
-        let guess = locale.unwrap_or(true) && !old;
+        let old = plain || bytes || matches!(console, Some(Console::Wscons | Console::Syscons));
+        let guess = if console == Some(Console::Sun) {
+            // illumos' own has read it since 2020. One at the far end of ssh
+            // may be older.
+            signs.os == "illumos"
+        } else {
+            locale.unwrap_or(true) && !old
+        };
         let utf8 = signs.utf8.unwrap_or(guess);
         // GNU screen reads UTF-8 only where it was started in a locale that
         // does, or told to, and these others have it as a setting.
@@ -443,12 +501,17 @@ impl Host {
             && !windows
             && !modern
             && !matches!(term.as_str(), "dumb" | "unknown" | "vt52")
-            && console != Some(Console::FreeBsd)
+            && !matches!(
+                console,
+                Some(Console::FreeBsd | Console::Syscons | Console::Sun)
+            )
             && (old || depends || term.is_empty() || locale == Some(false));
-        let characters = if !utf8 {
+        let characters = if signs.no_lines {
+            GlyphSet::Ascii
+        } else if !utf8 {
             // The VT100 could draw lines before there was a Unicode to have
             // them in, and nearly every terminal since still can.
-            if named(NO_LINES) {
+            if named(NO_LINES) || console == Some(Console::Syscons) {
                 GlyphSet::Ascii
             } else {
                 GlyphSet::Vt100
@@ -466,12 +529,8 @@ impl Host {
         Self {
             characters,
             colors,
-            // Windows' console draws faint text at full strength, and so do
-            // the BSDs'.
-            faint: !matches!(
-                console,
-                Some(Console::Windows | Console::FreeBsd | Console::Wscons)
-            ),
+            // Every other console draws faint text at full strength.
+            faint: matches!(console, None | Some(Console::Linux)),
             utf8,
             console,
             ask,
@@ -496,6 +555,7 @@ mod tests {
             os,
             device,
             utf8,
+            no_lines: false,
         })
     }
 
@@ -649,6 +709,19 @@ mod tests {
             assert_eq!(h.characters, GlyphSet::Console, "{os}");
             assert!(h.utf8 && !h.ask, "{os}");
         }
+        // Drawn by the system, as on any machine of today, OpenBSD's has no
+        // lines, whatever it reads.
+        for utf8 in [None, Some(false), Some(true)] {
+            let h = Host::read(&Signs {
+                env: &|var| (var == "TERM").then(|| "vt220".to_string()),
+                os: "openbsd",
+                device: "/dev/ttyC0",
+                utf8,
+                no_lines: true,
+            });
+            assert_eq!(h.characters, GlyphSet::Ascii, "{utf8:?}");
+            assert_eq!(h.utf8, utf8 == Some(true));
+        }
         // The same names are serial ports elsewhere, and a real VT220 on a
         // BSD's serial port is still one.
         for (os, device) in [
@@ -660,6 +733,58 @@ mod tests {
         ] {
             let h = read(os, device, &[("TERM", "vt220")], None);
             assert_eq!((h.console, h.colors), (None, Colors::None), "{os} {device}");
+        }
+    }
+
+    #[test]
+    fn dragonflys_console_and_illumos_are_asked_nothing_they_would_print() {
+        let locale = ("LANG", "en_US.UTF-8");
+        for (os, device, term) in [
+            // As it logs somebody in, and whatever they make of it.
+            ("dragonfly", "/dev/ttyv0", "cons25"),
+            ("dragonfly", "/dev/ttyv3", "xterm"),
+            // From there over ssh.
+            ("linux", "/dev/pts/3", "cons25"),
+        ] {
+            let h = read(os, device, &[("TERM", term), locale], None);
+            assert_eq!(
+                h,
+                Host {
+                    characters: GlyphSet::Ascii,
+                    colors: Colors::Ansi16,
+                    faint: false,
+                    utf8: false,
+                    console: Some(Console::Syscons),
+                    ask: false,
+                },
+                "{os} {device} {term}"
+            );
+            assert!(!h.takes_messages());
+        }
+        let sun = [("TERM", "sun-color")];
+        let here = read("illumos", "/dev/console", &sun, None);
+        assert_eq!(
+            here,
+            Host {
+                characters: GlyphSet::Console,
+                colors: Colors::Ansi16,
+                faint: false,
+                utf8: true,
+                console: Some(Console::Sun),
+                ask: false,
+            }
+        );
+        assert!(!here.takes_messages());
+        // One far away may be from before it read UTF-8, and cannot say so.
+        let there = read("linux", "/dev/pts/3", &sun, None);
+        assert_eq!(there.characters, GlyphSet::Ascii);
+        assert!(!there.utf8 && !there.ask);
+        // And in a window on a desktop they are like any other system.
+        for os in ["dragonfly", "illumos"] {
+            let vars = [("TERM", "xterm-256color"), locale];
+            let h = read(os, "/dev/pts/3", &vars, None);
+            assert_eq!((h.console, h.characters), (None, GlyphSet::Unicode), "{os}");
+            assert!(h.takes_messages(), "{os}");
         }
     }
 

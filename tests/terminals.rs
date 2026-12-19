@@ -64,6 +64,20 @@ const WSCONS: Kind = Kind {
     ..MODERN
 };
 
+/// DragonFly's, which does not answer either.
+#[cfg(unix)]
+const SYSCONS: Kind = Kind {
+    answers: false,
+    ..WSCONS
+};
+
+/// Sun's, which learned UTF-8 on illumos, and is taken to have only there.
+#[cfg(unix)]
+const SUN: Kind = Kind {
+    utf8: cfg!(target_os = "illumos"),
+    ..SYSCONS
+};
+
 /// A terminal that reads bytes, as far as [`vt100`] cannot play one: each byte
 /// past ASCII is a character of its own, and the VT100's line drawing turns
 /// letters into lines while it is on.
@@ -126,6 +140,9 @@ struct Tiny {
     /// terminal, as a terminal does.
     keys: Arc<Mutex<Box<dyn Write + Send>>>,
     screen: Arc<Mutex<vt100::Parser>>,
+    /// Everything tiny wrote to it, as it wrote it.
+    #[cfg(unix)]
+    written: Arc<Mutex<Vec<u8>>>,
     reader: Option<JoinHandle<()>>,
     project: tempfile::TempDir,
     /// Where its config lives, so nobody's real one is read or written.
@@ -144,8 +161,11 @@ fn nz(n: u16) -> NonZeroU16 {
 
 /// Everything a terminal says about itself, which tiny reads to decide
 /// what to draw with: none of it is taken from the terminal running the
-/// tests, or what tiny draws would depend on where they run.
+/// tests, or what tiny draws would depend on where they run. Nor is the
+/// desktop, whose clipboard belongs to whoever is running them.
 const TERMINAL_VARIABLES: &[&str] = &[
+    "DISPLAY",
+    "WAYLAND_DISPLAY",
     "TERM",
     "COLORTERM",
     "TERM_PROGRAM",
@@ -271,6 +291,10 @@ impl Tiny {
         let mut from_tiny = pty.master.try_clone_reader().unwrap();
         let into = Arc::clone(&screen);
         let answer = Arc::clone(&keys);
+        #[cfg(unix)]
+        let written = Arc::new(Mutex::new(Vec::new()));
+        #[cfg(unix)]
+        let write_down = Arc::clone(&written);
         let reader = std::thread::spawn(move || {
             let mut buf = [0u8; 16 * 1024];
             let mut bytes = Bytes::default();
@@ -279,6 +303,8 @@ impl Tiny {
                     Ok(0) | Err(_) => break,
                     Ok(n) => n,
                 };
+                #[cfg(unix)]
+                write_down.lock().unwrap().extend_from_slice(&buf[..n]);
                 let mut shown = buf[..n].to_vec();
                 if !kind.utf8 {
                     shown = bytes.shown(&shown);
@@ -304,6 +330,8 @@ impl Tiny {
             child,
             keys,
             screen,
+            #[cfg(unix)]
+            written,
             reader: Some(reader),
             project,
             _config: config,
@@ -311,10 +339,26 @@ impl Tiny {
     }
 
     /// Type `bytes` the way a terminal would send them.
-    fn send(&mut self, bytes: &str) {
+    fn send(&mut self, bytes: impl AsRef<[u8]>) {
         let mut keys = self.keys.lock().unwrap();
-        keys.write_all(bytes.as_bytes()).unwrap();
+        keys.write_all(bytes.as_ref()).unwrap();
         keys.flush().unwrap();
+    }
+
+    /// The same a byte at a time, as some systems hand them over. Whether they
+    /// came as soon after each other as they do there: a busy machine can keep
+    /// a test waiting for longer than tiny waits for the rest of a key.
+    #[cfg(unix)]
+    fn send_in_pieces(&mut self, bytes: &str) -> bool {
+        let mut together = true;
+        let mut last = Instant::now();
+        for byte in bytes.bytes() {
+            self.send([byte]);
+            together &= last.elapsed() < Duration::from_millis(15);
+            last = Instant::now();
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        together
     }
 
     /// The screen as text, a line per row.
@@ -375,7 +419,7 @@ impl Tiny {
     /// 1. `button` 0 is the left; 32 more is a drag.
     fn mouse(&mut self, button: u8, (x, y): (u16, u16), down: bool) {
         let end = if down { 'M' } else { 'm' };
-        self.send(&format!("\x1b[<{button};{};{}{end}", x + 1, y + 1));
+        self.send(format!("\x1b[<{button};{};{}{end}", x + 1, y + 1));
     }
 
     fn click(&mut self, at: (u16, u16)) {
@@ -568,6 +612,36 @@ fn the_arrows_work_however_the_terminal_spells_them() {
     tiny.quit();
 }
 
+#[cfg(unix)]
+#[test]
+fn a_key_that_arrives_a_byte_at_a_time_is_one_key() {
+    // DragonFly hands them over like that, and so does a slow serial line. An
+    // arrow was an Esc, which steps out of the browser, and two letters.
+    for _ in 0..20 {
+        let mut tiny = Tiny::start("xterm-256color", 100, 30);
+        tiny.wait_for("README.md");
+        let root = tiny.on();
+        let mut together = true;
+        for key in ["\x1b[B", "\x1bOB", "\x1b[1;1B", "\x1b[A"] {
+            together &= tiny.send_in_pieces(key);
+        }
+        if !together {
+            continue;
+        }
+        let mut other = Tiny::start("xterm-256color", 100, 30);
+        other.wait_for("README.md");
+        other.move_off("\x1b[B");
+        let third = other.move_off("\x1b[B");
+        assert_ne!(third, root);
+        tiny.wait_until("the third row", |t| t.on() == third);
+        assert!(!tiny.text().contains("arrows pick"), "{}", tiny.text());
+        other.quit();
+        tiny.quit();
+        return;
+    }
+    eprintln!("this machine was never quick enough to tell");
+}
+
 #[test]
 fn home_and_end_work_however_the_terminal_spells_them() {
     let mut tiny = Tiny::start("xterm-256color", 100, 30);
@@ -648,7 +722,7 @@ fn a_long_paste_the_terminal_does_not_mark_as_one_arrives_whole() {
     tiny.send("\r");
     tiny.wait_for("EDIT");
     let lines = "some words on a line\r".repeat(200);
-    tiny.send(&format!("{lines}and the end "));
+    tiny.send(format!("{lines}and the end "));
     tiny.wait_for("and the end # Notes");
     tiny.send("\x13");
     tiny.wait_for("Saved");
@@ -1069,6 +1143,117 @@ fn a_terminal_that_reads_bytes_gets_a_character_for_a_character() {
         tiny.wait_for("Saved");
         let saved = std::fs::read_to_string(tiny.project.path().join("acc.md")).unwrap();
         assert!(saved.starts_with("x# Caf\u{e9}\n\nna\u{ef}ve"), "{saved:?}");
+        tiny.quit();
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_letter_past_ascii_is_typed_in_one_byte_where_that_is_what_comes() {
+    // What OpenBSD's console and NetBSD's send for an accent, and for Alt with
+    // a letter, which is the same thing there: 0xee is Alt+N, and an i with a
+    // hat. It was lost, and took the key after it along.
+    let mut tiny = Tiny::start_on(WSCONS, 100, 30, &[("TERM", "vt220")]);
+    tiny.wait_for("README.md");
+    while tiny.on() != "notes.md" {
+        tiny.move_off("\x1b[B");
+    }
+    tiny.send("\r");
+    tiny.wait_for("EDIT");
+    tiny.send(b"caf\xe9, \xfcber, \xeele");
+    tiny.wait_for("cafe, uber, ile# Notes");
+    tiny.send("\x13");
+    tiny.wait_for("Saved");
+    let saved = std::fs::read_to_string(tiny.project.path().join("notes.md")).unwrap();
+    assert!(
+        saved.starts_with("caf\u{e9}, \u{fc}ber, \u{ee}le# Notes"),
+        "{saved:?}"
+    );
+    tiny.quit();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_console_is_sent_nothing_it_would_print() {
+    // DragonFly's passes over `ESC [ ?` and prints the rest, and Sun's does so
+    // with what is for the clipboard. Neither hears a question.
+    for (kind, term, never) in [
+        (
+            SYSCONS,
+            "cons25",
+            &["\x1b[?", "\x1b]", "\x1bP", "\x1b[6n"][..],
+        ),
+        (SUN, "sun-color", &["\x1b]", "\x1bP", "\x1b[6n"]),
+    ] {
+        let mut tiny = Tiny::start_on(kind, 100, 30, &[("TERM", term)]);
+        tiny.wait_for("README.md");
+        while tiny.on() != "notes.md" {
+            tiny.move_off("\x1b[B");
+        }
+        tiny.send("\r");
+        tiny.wait_for("EDIT");
+        // A line copied, which a Mac has a program of its own for.
+        if !cfg!(target_os = "macos") {
+            tiny.send("\x03");
+            tiny.wait_for("Copied");
+        }
+        // Not typing any more, so there is no cursor to show.
+        tiny.send("\x1b");
+        tiny.wait_for("VIEW");
+        if term == "cons25" {
+            tiny.wait_until("the cursor out of the way", |t| {
+                t.screen.lock().unwrap().screen().cursor_position() == (29, 99)
+            });
+        }
+        let written = Arc::clone(&tiny.written);
+        let screen = tiny.quit();
+        assert_eq!(screen.contents(), "", "{term}: cleared for the shell");
+        let written = String::from_utf8_lossy(&written.lock().unwrap()).into_owned();
+        for what in never {
+            assert!(!written.contains(what), "{term}: {what:?} in {written:?}");
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn the_keys_of_a_bare_console_do_what_they_say() {
+    // Page Down, Page Up, End, Home, Delete and Shift+Tab, as each sends them.
+    for (kind, term, [down, up, end, home, delete, back]) in [
+        (MODERN, "linux", ["[6~", "[5~", "[4~", "[1~", "[3~", "\t"]),
+        (SYSCONS, "cons25", ["[G", "[I", "[F", "[H", "\x7f", "[Z"]),
+        (
+            SUN,
+            "sun-color",
+            ["[222z", "[216z", "[220z", "[214z", "\x7f", "[Z"],
+        ),
+    ] {
+        let key = |rest: &str| match rest {
+            "\x7f" => rest.to_string(),
+            _ => format!("\x1b{rest}"),
+        };
+        let mut tiny = Tiny::start_on(kind, 100, 30, &[("TERM", term)]);
+        tiny.wait_for("README.md");
+        let first = tiny.on();
+        let last = tiny.move_off(&key(end));
+        assert_eq!(tiny.move_off(&key(home)), first, "{term}");
+        assert_eq!(tiny.move_off(&key(down)), last, "{term}");
+        assert_eq!(tiny.move_off(&key(up)), first, "{term}");
+        while tiny.on() != "notes.md" {
+            tiny.move_off("\x1b[B");
+        }
+        tiny.send("\r");
+        tiny.wait_for("EDIT");
+        tiny.send(key(delete));
+        tiny.wait_until("the hash gone", |t| !t.text().contains("# Notes"));
+        tiny.send("\tX");
+        tiny.wait_for("  X Notes");
+        tiny.send(key(back));
+        tiny.wait_until("the indent gone", |t| !t.text().contains("  X Notes"));
+        tiny.send("\x13");
+        tiny.wait_for("Saved");
+        let saved = std::fs::read_to_string(tiny.project.path().join("notes.md")).unwrap();
+        assert!(saved.starts_with("X Notes\n"), "{term}: {saved:?}");
         tiny.quit();
     }
 }

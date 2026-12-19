@@ -9,10 +9,10 @@ DragonFly BSD and illumos, in a window, over ssh, or on the bare console of a
 machine with no desktop at all. [More](#any-system-any-terminal)
 
 **Full installation size:**\
-6.35 MB Linux (x86_64), 5.69 MB Linux (arm64)\
-5.69 MB macOS (Intel), 5.12 MB macOS (Apple silicon)\
+6.34 MB Linux (x86_64), 5.68 MB Linux (arm64)\
+5.68 MB macOS (Intel), 5.10 MB macOS (Apple silicon)\
 5.96 MB Windows (x86_64), 5.29 MB Windows (arm64)\
-6.27 MB FreeBSD, 6.30 MB OpenBSD, 6.30 MB NetBSD
+6.26 MB FreeBSD, 6.29 MB OpenBSD, 6.29 MB NetBSD
 
 [Benchmarks](docs/benchmarks.md) against micro and Neovim.
 
@@ -76,8 +76,8 @@ Nothing to set up. tiny looks at the terminal it is in and uses all it has:
 |---|---|
 | kitty, Ghostty, WezTerm, foot, Alacritty, iTerm2, Konsole, GNOME Terminal, Windows Terminal, VS Code | every color and character |
 | tmux, GNU screen, ssh, xterm, PuTTY | the colors it says it has |
-| the Linux, FreeBSD and Windows consoles | what their one font has |
-| the OpenBSD and NetBSD consoles, a VT100, anything without UTF-8 | the VT100's lines, and `e` for `é` |
+| the Linux, FreeBSD, illumos and Windows consoles | what their one font has |
+| the OpenBSD, NetBSD and DragonFly consoles, a VT100, anything without UTF-8 | the VT100's lines or plain ones, and `e` for `é` |
 | a serial line | all of it, after asking how big it is |
 
 Every push is tested on all eight systems and Alpine, under 28 terminal names.

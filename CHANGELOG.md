@@ -3,6 +3,36 @@
 Each version is a `v` tag, with ready-made binaries on its
 [release page](https://github.com/mattsaund/tiny/releases).
 
+## 0.9.3 - 2026-12-19
+
+The bare consoles, done properly. This version was tried beside 0.9.2, key by
+key, on those of Linux, each of the BSDs and illumos. tiny reads the keyboard
+itself now, everywhere but on Windows, and knows more of the ways terminals have
+of spelling a key.
+
+- **Keys that arrive in pieces.** On DragonFly BSD, and over a slow serial line,
+  an arrow or a click could be taken for Esc and a few letters. tiny waits a
+  moment for the rest of a key. That makes Esc itself a fortieth of a second
+  late, and a tenth on DragonFly, which is what it takes in Vim.
+- **OpenBSD's console** had question marks for a frame on any machine newer than
+  a VGA card, since its fonts have no lines. There it gets plain ones.
+- **Accented letters on the consoles of OpenBSD and NetBSD** were lost, and took
+  the next key with them. Now they are typed, and saved as what they are. `Alt`
+  with a letter sends the very same thing there, so it types one too.
+- **DragonFly's console** had stray `25h`s all over it, and F1 to F12, Page Up,
+  Page Down, Insert and Delete did nothing. It prints whatever it is asked for
+  and does not know, so it is asked for nothing of the kind.
+- **On illumos' console** tiny starts at once rather than after two seconds, has
+  real lines and accents, and takes Home, End, Page Up, Page Down, Insert,
+  Delete, the function keys and the number pad.
+- **Shift+Tab** takes an indent off on Linux's console too, whichever way it is
+  set up to say so.
+- Also understood now: rxvt's way of saying Shift or Ctrl with a key, PuTTY's
+  function keys in its `VT100+` mode, and Alt with an arrow where that is an Esc
+  before it.
+- When the terminal goes away and nothing tells tiny so, it leaves quietly
+  rather than with a crash.
+
 ## 0.9.2 - 2026-12-19
 
 tiny works on any system and in any terminal, and every push is now tested on

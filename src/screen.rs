@@ -44,6 +44,7 @@ use ratatui::layout::{Position, Size};
 use ratatui::style::{Color, Modifier};
 
 use crate::config::{Colors, Console, Host};
+use crate::input;
 use crate::text::ascii;
 
 /// The terminal, as `main` draws on it.
@@ -56,16 +57,27 @@ const USUAL: Size = Size {
     height: 24,
 };
 
+/// Whether what came after the VT100 can be asked for: another screen, the
+/// mouse, a paste in one piece, no cursor. Every terminal ignores what it does
+/// not know of them but one, DragonFly's console, which prints the rest of it.
+static ASKING: AtomicBool = AtomicBool::new(true);
+
+fn asking() -> bool {
+    ASKING.load(Ordering::Relaxed)
+}
+
 /// Take the terminal over: every key as it is pressed, the mouse, a screen of
 /// its own where there is one, and nothing on it.
 ///
 /// Whatever is asked for here and not understood is ignored by the terminal,
-/// so it is all asked for everywhere, but for the first: with no terminal to
-/// read keys from, or to draw on, there is nothing to be done.
-pub fn take() -> io::Result<Terminal> {
+/// so it is all asked for nearly everywhere, see [`ASKING`], but for the first:
+/// with no terminal to read keys from, or to draw on, there is nothing to be
+/// done.
+pub fn take(host: &Host) -> io::Result<Terminal> {
     if !io::stdout().is_terminal() {
         return Err(io::Error::other("the output goes somewhere else"));
     }
+    ASKING.store(host.console != Some(Console::Syscons), Ordering::Relaxed);
     crossterm::terminal::enable_raw_mode()?;
     hand_back_on_panic();
     begin().inspect_err(|_| hand_back())
@@ -74,9 +86,14 @@ pub fn take() -> io::Result<Terminal> {
 /// The rest of [`take`], any of which may fail with the terminal half taken.
 fn begin() -> io::Result<Terminal> {
     let mut out = io::stdout();
-    execute!(out, EnterAlternateScreen)?;
+    if asking() {
+        execute!(out, EnterAlternateScreen)?;
+    }
     let mut terminal = ratatui::Terminal::new(Screen::new())?;
     terminal.clear()?;
+    if !asking() {
+        return Ok(terminal);
+    }
     // Wheel events only reach a program that asks for them. Without this the
     // terminal translates a notch into three arrow keys of its own, which is
     // why scrolling used to jump. And a paste from the terminal's own paste
@@ -110,16 +127,19 @@ pub fn hand_back() {
     if SHAPED.swap(false, Ordering::Relaxed) {
         let _ = queue!(out, SetCursorStyle::DefaultUserShape);
     }
-    let _ = queue!(out, DisableBracketedPaste, DisableMouseCapture);
+    if asking() {
+        let _ = queue!(out, DisableBracketedPaste, DisableMouseCapture);
+    }
     // Cleared before the shell's screen is asked for, not after: where there is
     // one, this clears tiny's, and where there is not, it clears the only one.
     let _ = queue!(
         out,
         Clear(crossterm::terminal::ClearType::All),
-        MoveTo(0, 0),
-        LeaveAlternateScreen,
-        Show
+        MoveTo(0, 0)
     );
+    if asking() {
+        let _ = queue!(out, LeaveAlternateScreen, Show);
+    }
     let _ = out.flush();
     let _ = crossterm::terminal::disable_raw_mode();
 }
@@ -143,14 +163,14 @@ fn hand_back_on_panic() {
 pub fn reads_utf8() -> Option<bool> {
     let mut out = io::stdout();
     out.write_all("\r\u{e9}".as_bytes()).ok()?;
-    let at = crossterm::cursor::position();
+    let at = input::cursor();
     // Gone before anybody sees it.
     let _ = execute!(
         out,
         MoveTo(0, 0),
         Clear(crossterm::terminal::ClearType::All)
     );
-    match at.ok()?.0 {
+    match at?.0 {
         1 => Some(true),
         2 => Some(false),
         _ => None,
@@ -161,7 +181,7 @@ pub fn reads_utf8() -> Option<bool> {
 /// screen, and ask where it came to rest.
 fn corner() -> Option<Size> {
     execute!(io::stdout(), MoveTo(998, 998)).ok()?;
-    let (column, row) = crossterm::cursor::position().ok()?;
+    let (column, row) = input::cursor()?;
     (column > 0 && row > 0).then_some(Size {
         width: column + 1,
         height: row + 1,
@@ -220,11 +240,24 @@ impl Backend for Screen {
     }
 
     fn hide_cursor(&mut self) -> io::Result<()> {
-        self.modern.hide_cursor()
+        if asking() {
+            return self.modern.hide_cursor();
+        }
+        // Where it cannot be hidden it goes to the one place nothing is ever
+        // drawn.
+        let Size { width, height } = self.size()?;
+        let corner = MoveTo(width.saturating_sub(1), height.saturating_sub(1));
+        execute!(io::stdout(), corner)
     }
 
+    /// Never an error. ratatui asks for this once more as it goes, and where it
+    /// fails says so to a terminal that may be what is gone, which is a panic.
+    /// Whatever is written next fails as well, and is heard.
     fn show_cursor(&mut self) -> io::Result<()> {
-        self.modern.show_cursor()
+        if asking() {
+            let _ = self.modern.show_cursor();
+        }
+        Ok(())
     }
 
     /// Where it was put, rather than where the terminal says it is: ratatui
@@ -290,7 +323,7 @@ impl Plain {
         // everything that says.
         let console = matches!(
             host.console,
-            Some(Console::Linux | Console::FreeBsd | Console::Wscons)
+            Some(Console::Linux | Console::FreeBsd | Console::Wscons | Console::Syscons)
         );
         let few = matches!(colors, Colors::Ansi16 | Colors::None);
         ((few || console || !host.utf8) && !cfg!(windows)).then_some(Self {
@@ -531,5 +564,10 @@ mod tests {
             Some(BYTES),
             "whatever the setting says, it reads no more than it does"
         );
+        let dragonfly = Host {
+            console: Some(Console::Syscons),
+            ..openbsd
+        };
+        assert_eq!(Plain::for_host(&dragonfly, Colors::Ansi16), Some(BYTES));
     }
 }

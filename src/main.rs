@@ -74,12 +74,13 @@ mod text;
 mod ui;
 mod update;
 
+use std::io::Write;
 use std::path::PathBuf;
 use std::time::Duration;
 
 use anyhow::{Result, anyhow};
 use crossterm::cursor::SetCursorStyle;
-use crossterm::event::{self, Event, KeyEventKind};
+use crossterm::event::{Event, KeyEventKind};
 
 use app::App;
 use config::keys::Keyboard;
@@ -148,7 +149,9 @@ fn emit(text: &str) {
 /// of just the innermost io error. Exit code 1 on failure, for scripts.
 fn main() {
     if let Err(e) = real_main() {
-        eprintln!("tiny: {e:#}");
+        // Not with `eprintln!`, which panics when it cannot be said: the
+        // terminal may be what is gone.
+        let _ = writeln!(std::io::stderr(), "tiny: {e:#}");
         std::process::exit(1);
     }
 }
@@ -266,7 +269,7 @@ fn real_main() -> Result<()> {
 
     // A clean message beats a panic when there is no terminal to draw on:
     // piping the binary or running it from a script hits this.
-    let mut terminal = screen::take().map_err(|e| {
+    let mut terminal = screen::take(&host).map_err(|e| {
         anyhow!("no interactive terminal available ({e}); tiny needs a real terminal")
     })?;
     // Where the environment leaves it in doubt, the terminal itself is asked
@@ -274,6 +277,9 @@ fn real_main() -> Result<()> {
     if host.ask {
         app.set_host(Host::detect(screen::reads_utf8()));
     }
+    // The keys come in the way it spells them, which is most of the time, but
+    // not always, the way everything else does.
+    input::read_as(app.host);
     let result = run(&mut terminal, &mut app);
     screen::hand_back();
     result?;
@@ -334,11 +340,11 @@ fn cursor_style(config: &Config) -> SetCursorStyle {
 fn run(terminal: &mut screen::Terminal, app: &mut App) -> Result<()> {
     let mut looked = std::time::Instant::now();
     app.input_waiting = input::waiting;
-    // crossterm starts hearing that the window changed size the first time
-    // it is asked for an event, so ask before the first frame. From then on
-    // a change is an event, and one before it the first draw measures. Asked
-    // only after drawing, a change in between was lost, and the frame stayed
-    // the old size until something else happened.
+    // What hears that the window changed size is set up the first time an
+    // event is asked for, so ask before the first frame. From then on a change
+    // is an event, and one before it the first draw measures. Asked only after
+    // drawing, a change in between was lost, and the frame stayed the old size
+    // until something else happened.
     let _ = input::poll(Duration::ZERO);
     // Whether the next frame is drawn only for colors still to read.
     let mut reading = false;
@@ -399,7 +405,7 @@ fn run(terminal: &mut screen::Terminal, app: &mut App) -> Result<()> {
                 }
                 continue;
             }
-            if dispatch(app, event::read()?) {
+            if dispatch(app, input::read()?) {
                 break;
             }
         }
@@ -408,7 +414,7 @@ fn run(terminal: &mut screen::Terminal, app: &mut App) -> Result<()> {
         // Each key is cheap on its own; what is not, a search of the whole
         // project, waits for `settle` and happens once for the lot.
         while !app.should_quit && input::poll(Duration::ZERO)? {
-            dispatch(app, event::read()?);
+            dispatch(app, input::read()?);
             // Someone is waiting on this frame after all.
             reading = false;
         }

@@ -42,7 +42,10 @@ pub(super) fn fit(buf: &mut Buffer, colors: Colors, host: &Host) {
     if !host.utf8 {
         let lines = host.characters == GlyphSet::Vt100;
         fit_characters(buf, |symbol| ascii::in_bytes(symbol, lines));
-    } else if matches!(host.console, Some(Console::Linux | Console::FreeBsd)) {
+    } else if matches!(
+        host.console,
+        Some(Console::Linux | Console::FreeBsd | Console::Sun)
+    ) {
         fit_characters(buf, |symbol| {
             (symbol.width() > 1).then(|| ascii::in_bytes(symbol, false))?
         });
