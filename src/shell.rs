@@ -120,16 +120,19 @@ fn nonzero(n: u16) -> NonZeroU16 {
     NonZeroU16::new(n.max(1)).unwrap_or(NonZeroU16::MIN)
 }
 
-/// Held while a shell is found and started, so that it is one at a time. Where
-/// `SHELL` is not set, as in a container, `portable-pty` looks in the password
-/// file, in a way the C library allows one thread at a time. tiny has only the
-/// one that starts shells; its tests have many, and on Alpine they crashed.
+/// Held while a shell is found and started in a terminal of its own, so that it
+/// is one at a time. Two of the C library's functions behind that answer in
+/// memory every thread shares. Where `SHELL` is not set, as in a container, one
+/// looks it up in the password file, and on Alpine two at once crashed. On
+/// FreeBSD the other names the new terminal, and two at once got the same one.
+/// tiny starts shells from one thread; its tests do from many.
 static STARTING: Mutex<()> = Mutex::new(());
 
 impl Shell {
     /// Start a shell in `folder`, `rows` by `cols`.
     pub fn start(folder: &Path, rows: u16, cols: u16) -> Result<Self> {
         let (rows, cols) = (rows.max(2), cols.max(10));
+        let starting = STARTING.lock();
         let pty = native_pty_system()
             .openpty(PtySize {
                 rows,
@@ -139,7 +142,6 @@ impl Shell {
             })
             .map_err(|e| anyhow::anyhow!("{e}"))
             .context("could not open a terminal")?;
-        let starting = STARTING.lock();
         let mut cmd = shell_command();
         cmd.cwd(folder);
         for var in OTHER_TERMINALS {
