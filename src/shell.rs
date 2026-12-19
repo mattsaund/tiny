@@ -24,6 +24,7 @@
 use std::io::{Read, Write};
 use std::num::NonZeroU16;
 use std::path::Path;
+use std::sync::Mutex;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
 use anyhow::{Context, Result};
@@ -119,6 +120,12 @@ fn nonzero(n: u16) -> NonZeroU16 {
     NonZeroU16::new(n.max(1)).unwrap_or(NonZeroU16::MIN)
 }
 
+/// Held while a shell is found and started, so that it is one at a time. Where
+/// `SHELL` is not set, as in a container, `portable-pty` looks in the password
+/// file, in a way the C library allows one thread at a time. tiny has only the
+/// one that starts shells; its tests have many, and on Alpine they crashed.
+static STARTING: Mutex<()> = Mutex::new(());
+
 impl Shell {
     /// Start a shell in `folder`, `rows` by `cols`.
     pub fn start(folder: &Path, rows: u16, cols: u16) -> Result<Self> {
@@ -132,6 +139,7 @@ impl Shell {
             })
             .map_err(|e| anyhow::anyhow!("{e}"))
             .context("could not open a terminal")?;
+        let starting = STARTING.lock();
         let mut cmd = shell_command();
         cmd.cwd(folder);
         for var in OTHER_TERMINALS {
@@ -144,6 +152,7 @@ impl Shell {
             .spawn_command(cmd)
             .map_err(|e| anyhow::anyhow!("{e}"))
             .context("could not start a shell")?;
+        drop(starting);
         // The shell has its own end now. Ours would keep the terminal open
         // after the shell exits, and the reader would never see the end.
         drop(pty.slave);

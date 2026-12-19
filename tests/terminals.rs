@@ -132,6 +132,12 @@ struct Tiny {
     _config: tempfile::TempDir,
 }
 
+/// Held while a program is started in its terminal, so that the tests, which
+/// run side by side, do it one at a time. Where `SHELL` is not set, as in a
+/// container, `portable-pty` looks in the password file, in a way the C library
+/// allows one thread at a time: on Alpine, two at once crashed the lot.
+static STARTING: Mutex<()> = Mutex::new(());
+
 fn nz(n: u16) -> NonZeroU16 {
     NonZeroU16::new(n.max(1)).expect("at least one")
 }
@@ -230,6 +236,7 @@ impl Tiny {
         };
         let pty = native_pty_system().openpty(size).unwrap();
         let tiny = env!("CARGO_BIN_EXE_tiny");
+        let starting = STARTING.lock();
         let mut cmd = match through.split_first() {
             Some((program, args)) => {
                 let mut cmd = CommandBuilder::new(program);
@@ -249,6 +256,7 @@ impl Tiny {
             cmd.env(var, value);
         }
         let child = pty.slave.spawn_command(cmd).unwrap();
+        drop(starting);
         // The child has its own end now. Ours would keep the terminal open
         // after tiny quits, so the reader below would never see the end.
         drop(pty.slave);
