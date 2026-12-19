@@ -67,6 +67,29 @@ fn push_token(
 /// past its end, and which link it is.
 pub(super) type LinkCols = (u16, u16, usize);
 
+/// One row of a wrapped run.
+pub(super) struct Wrapped {
+    pub line: Line<'static>,
+    /// Where the links on it are.
+    pub links: Vec<LinkCols>,
+    /// The line of the source that begins on it, if one does.
+    pub begins: Option<usize>,
+}
+
+/// A run of styled text to wrap, with what is known of each of its spans: one
+/// of `links` and one of `lines` for each.
+pub(super) struct Run<'a> {
+    pub spans: &'a [Span<'static>],
+    /// Which link a span is part of, if any.
+    pub links: &'a [Option<usize>],
+    /// Which line of the source it is from.
+    pub lines: &'a [usize],
+    /// Whether two lines may not begin on one row: each starts a row of its
+    /// own, unless the one before was too long and has gone on below, where
+    /// there is room beside the rest of it.
+    pub line_for_line: bool,
+}
+
 /// Where the links on a finished line are: the columns each covers, and which
 /// link it is, from the link each span was part of.
 fn spots_of(spans: &[Span<'static>], ids: &[Option<usize>]) -> Vec<LinkCols> {
@@ -136,23 +159,27 @@ pub(super) fn wrap(
     first_prefix: Vec<Span<'static>>,
     cont_prefix: Vec<Span<'static>>,
 ) -> Vec<Line<'static>> {
-    let ids = vec![None; spans.len()];
-    wrap_linked(spans, &ids, width, first_prefix, cont_prefix)
+    let run = Run {
+        spans,
+        links: &vec![None; spans.len()],
+        lines: &vec![0; spans.len()],
+        line_for_line: false,
+    };
+    wrap_run(&run, width, first_prefix, cont_prefix)
         .into_iter()
-        .map(|(line, _)| line)
+        .map(|row| row.line)
         .collect()
 }
 
-/// [`wrap`], with `ids` saying which link each span is part of, if any, and
-/// each line handed back with where its links landed: the columns each one
-/// covers, and which link it is. A link wrapped onto two lines is on both.
-pub(super) fn wrap_linked(
-    spans: &[Span<'static>],
-    ids: &[Option<usize>],
+/// [`wrap`], for a run whose links and lines are known, with each row handed
+/// back with where its links landed and which line of the source begins on it.
+/// A link wrapped onto two rows is on both.
+pub(super) fn wrap_run(
+    run: &Run<'_>,
     width: usize,
     first_prefix: Vec<Span<'static>>,
     cont_prefix: Vec<Span<'static>>,
-) -> Vec<(Line<'static>, Vec<LinkCols>)> {
+) -> Vec<Wrapped> {
     let first_w = spans_width(&first_prefix);
     let cont_w = spans_width(&cont_prefix);
     let mut lines = Vec::new();
@@ -163,34 +190,46 @@ pub(super) fn wrap_linked(
     let mut indent_w = first_w;
     let fresh = |cont: &Vec<Span<'static>>| (cont.clone(), vec![None; cont.len()]);
 
-    // Flatten into whitespace/word tokens, carrying each token's style and
-    // link.
-    let mut tokens: Vec<((Style, Option<usize>), String)> = Vec::new();
-    for (s, id) in spans.iter().zip(ids.iter().chain(std::iter::repeat(&None))) {
+    // Flatten into whitespace/word tokens, carrying each token's style, link
+    // and line.
+    let mut tokens: Vec<((Style, Option<usize>), usize, String)> = Vec::new();
+    for ((s, id), from) in run.spans.iter().zip(run.links).zip(run.lines) {
         let mut buf = String::new();
         let mut buf_space = false;
         for c in s.content.chars() {
             let is_space = c == ' ' || c == '\t';
             if !buf.is_empty() && is_space != buf_space {
-                tokens.push(((s.style, *id), std::mem::take(&mut buf)));
+                tokens.push(((s.style, *id), *from, std::mem::take(&mut buf)));
             }
             buf_space = is_space;
             buf.push(c);
         }
         if !buf.is_empty() {
-            tokens.push(((s.style, *id), buf));
+            tokens.push(((s.style, *id), *from, buf));
         }
     }
 
-    let finish = |lines: &mut Vec<_>, spans: Vec<Span<'static>>, ids: Vec<Option<usize>>| {
+    // The line that begins on the row being filled, and the one the last word
+    // was from.
+    let mut begins: Option<usize> = None;
+    let mut line: Option<usize> = None;
+
+    let finish = |lines: &mut Vec<Wrapped>,
+                  spans: Vec<Span<'static>>,
+                  ids: Vec<Option<usize>>,
+                  begins: Option<usize>| {
         let mut done = Vec::new();
         push_trimmed(&mut done, spans);
         let line = done.pop().unwrap_or_default();
-        let spots = spots_of(&line.spans, &ids[..line.spans.len().min(ids.len())]);
-        lines.push((line, spots));
+        let links = spots_of(&line.spans, &ids[..line.spans.len().min(ids.len())]);
+        lines.push(Wrapped {
+            line,
+            links,
+            begins,
+        });
     };
 
-    for (look, tok) in tokens {
+    for (look, from, tok) in tokens {
         let tw = tok.width();
         let is_space = tok.starts_with(' ') || tok.starts_with('\t');
         if is_space {
@@ -202,16 +241,22 @@ pub(super) fn wrap_linked(
             }
             continue;
         }
-        if cur_w + tw > width && cur_w > indent_w {
+        let new_line = line.replace(from) != Some(from);
+        let taken = new_line && run.line_for_line && begins.is_some();
+        if (cur_w + tw > width && cur_w > indent_w) || taken {
             let (next, next_ids) = fresh(&cont_prefix);
             finish(
                 &mut lines,
                 std::mem::replace(&mut cur, next),
                 std::mem::replace(&mut cur_ids, next_ids),
+                begins.take(),
             );
             keep = cur.len();
             cur_w = cont_w;
             indent_w = cont_w;
+        }
+        if new_line && begins.is_none() {
+            begins = Some(from);
         }
         if cur_w + tw > width && tw > width.saturating_sub(indent_w) {
             // A single token wider than the pane (a long URL): hard-break it.
@@ -231,6 +276,7 @@ pub(super) fn wrap_linked(
                         &mut lines,
                         std::mem::replace(&mut cur, next),
                         std::mem::replace(&mut cur_ids, next_ids),
+                        begins.take(),
                     );
                     keep = cur.len();
                     cur_w = cont_w;
@@ -242,6 +288,10 @@ pub(super) fn wrap_linked(
             cur_w += tw;
         }
     }
-    finish(&mut lines, cur, cur_ids);
+    // With no word in it at all, it is still from somewhere.
+    if line.is_none() {
+        begins = run.lines.first().copied();
+    }
+    finish(&mut lines, cur, cur_ids, begins);
     lines
 }

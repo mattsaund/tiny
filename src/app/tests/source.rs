@@ -210,21 +210,35 @@ fn the_lines_changed_since_the_last_commit_are_marked_beside_their_numbers() {
 }
 
 #[test]
-fn a_formatted_markdown_block_is_marked_on_every_row_it_takes() {
+fn a_formatted_note_is_marked_line_by_line_like_any_other_file() {
     let (td, mut app) = repo();
     // The fixture changed the paragraph of README.md and left its heading.
     let path = td.path().join("README.md");
     select(&mut app, "README.md");
-    app.on_key(k(KeyCode::Enter));
     let marks = app.wait_for_line_marks(&path).expect("the commit has it");
     assert_eq!(letters(&marks), "..~");
-    // The cursor is in the heading, so the paragraph is drawn formatted:
-    // a block, not a line, and marked as one.
-    let g = app.palette.glyphs;
-    assert_eq!(
-        lane_before(&mut app, "goodbye gadget"),
-        (g.line_changed.to_string(), Some(Color::Blue))
-    );
+    let changed = app.palette.glyphs.line_changed.to_string();
+    let blue = (changed, Some(Color::Blue));
+    // Being read, and gone into, where the cursor is in the heading and the
+    // paragraph is drawn formatted still.
+    assert_eq!(lane_before(&mut app, "goodbye gadget"), blue);
+    app.on_key(k(KeyCode::Enter));
+    assert_eq!(lane_before(&mut app, "goodbye gadget"), blue);
+
+    // Of a paragraph's lines, the one that changed and not the others.
+    let note = td.path().join("note.md");
+    fs::write(&note, "# Note\n\nfirst line\nsecond line\nthird line\n").unwrap();
+    git_in(td.path(), &["add", "note.md"]);
+    git_in(td.path(), &["commit", "--quiet", "-m", "a note"]);
+    fs::write(&note, "# Note\n\nfirst line\nsecond, changed\nthird line\n").unwrap();
+    command(&mut app, "reload");
+    select(&mut app, "note.md");
+    let marks = app.wait_for_line_marks(&note).expect("the commit has it");
+    assert_eq!(letters(&marks), "...~.");
+    assert_eq!(lane_before(&mut app, "second, changed"), blue);
+    let none = (" ".to_string(), None);
+    assert_eq!(lane_before(&mut app, "first line"), none);
+    assert_eq!(lane_before(&mut app, "third line"), none);
 }
 
 #[test]

@@ -10,7 +10,8 @@
 //! while the tree has the keyboard and become the editor the moment the pane
 //! is focused; code is the editor either way. The tag says which keyboard you
 //! have, not whether there is formatting on screen: markdown keeps its
-//! formatting while you type into it.
+//! formatting while you type into it. The line numbers are the same in all of
+//! them, see `ui::editor`.
 
 use ratatui::Frame;
 use ratatui::layout::{Alignment, Rect};
@@ -18,14 +19,14 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Paragraph, Wrap};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
-use super::editor::draw_editor;
+use super::editor::{Numbers, draw_editor};
 use super::parts::{FORMAT_LIMIT, Outline, label, mark_query, pane, scrollbar};
 
 use crate::app::{
     App, Focus, LinkHit, Mode, PaneHit, Preview, Scroll, Scrolls, TextHits, TextKind, link_area,
 };
 use crate::config::keys::Action;
-use crate::text::markdown;
+use crate::text::markdown::{self, Rendered, Shown};
 use crate::text::search::Matcher;
 use crate::text::tabs;
 
@@ -194,11 +195,11 @@ pub(super) fn draw_pane(
             // Rendered while the tree still has the keyboard: the preview is
             // a picture of the file then, with no cursor in it. The moment it
             // is focused it becomes the editor, markdown formatting and all.
-            if kind.reads_first() && !focused {
-                draw_reading(f, app, spot, &path, kind, query.as_ref());
+            return if kind.reads_first() && !focused {
+                draw_reading(f, app, spot, &path, kind, query.as_ref())
             } else {
-                return draw_editor(f, app, spot, &path, kind, query.as_ref());
-            }
+                draw_editor(f, app, spot, &path, kind, query.as_ref())
+            };
         }
         Preview::Media {
             path,
@@ -357,6 +358,8 @@ fn opener_name(kind: crate::files::media::Kind) -> &'static str {
 ///
 /// `preview_len` is written back so the key handler knows how far it can
 /// scroll.
+///
+/// Returns where each line was drawn, for the mouse.
 fn draw_reading(
     f: &mut Frame,
     app: &mut App,
@@ -364,14 +367,19 @@ fn draw_reading(
     path: &std::path::Path,
     kind: TextKind,
     query: Option<&Matcher>,
-) {
+) -> Option<TextHits> {
     let Spot { area, inner, .. } = spot;
     let pal = app.palette;
     let tab_width = app.config.tab_width;
-    let Some(ed) = app.buffers.get(path) else {
-        return;
+    let numbers = Numbers::of(app, path);
+    let ed = app.buffers.get(path)?;
+    // The text, right of the numbers.
+    let text = Rect {
+        x: inner.x + numbers.width as u16,
+        width: inner.width.saturating_sub(numbers.width as u16),
+        ..inner
     };
-    let width = inner.width as usize;
+    let width = text.width as usize;
     let height = inner.height as usize;
     app.last_edit_height = height;
 
@@ -379,7 +387,7 @@ fn draw_reading(
     // them, or for a file shown as it is written, wherever its text has one.
     let mut links: Vec<LinkHit> = Vec::new();
     let mut link = |row: usize, cols: std::ops::Range<u16>, target: markdown::Target| {
-        if let Some(area) = link_area(inner.x, inner.y + row as u16, cols, inner.width) {
+        if let Some(area) = link_area(text.x, text.y + row as u16, cols, text.width) {
             links.push(LinkHit {
                 area,
                 target,
@@ -393,7 +401,7 @@ fn draw_reading(
     // make a keystroke slow, so the file is shown as itself and only the rows
     // on screen are built. One source line is one row, which is what makes the
     // length knowable without producing any of them.
-    let (lines, scroll) = if ed.line_count() > FORMAT_LIMIT {
+    let (rows, shown, scroll) = if ed.line_count() > FORMAT_LIMIT {
         app.preview_len = ed.line_count();
         let scroll = app
             .preview_scroll
@@ -415,47 +423,61 @@ fn draw_reading(
                 let l = tabs::expand(l, tab_width, 0);
                 Line::from(Span::styled(clip_to(&l, width), pal.text))
             })
-            .collect();
-        (rows, scroll)
+            .collect::<Vec<_>>();
+        let shown = (scroll..ed.line_count().min(scroll + height + 1))
+            .map(|line| Shown { line, begins: true })
+            .collect::<Vec<_>>();
+        (rows, shown, scroll)
     } else {
         // Render from the buffer, not from disk, so unsaved edits show up the
         // moment you step back out of the editor.
-        let source = ed.to_text();
-        let (rows, spots) = match kind {
-            TextKind::Markdown => markdown::render_linked(&source, width, &pal, &app.highlighter),
+        let layout = numbers.layout();
+        let Rendered { rows, lines, spots } = match kind {
+            TextKind::Markdown => {
+                markdown::render_linked(ed.lines(), width, &pal, &app.highlighter, layout)
+            }
             // Prose keeps the author's line structure and wraps what is long.
-            _ => (
-                markdown::render_plain(&source, width, &pal, tab_width),
-                Vec::new(),
-            ),
+            _ => markdown::render_plain(ed.lines(), width, &pal, tab_width, layout),
         };
         app.preview_len = rows.len();
         let scroll = app.preview_scroll.min(rows.len().saturating_sub(height));
         for spot in spots {
-            if (scroll..scroll + height).contains(&spot.line) {
-                link(spot.line - scroll, spot.cols, spot.target);
+            if (scroll..scroll + height).contains(&spot.row) {
+                link(spot.row - scroll, spot.cols, spot.target);
             }
         }
-        (
-            rows.into_iter()
-                .skip(scroll)
-                .take(height)
-                .collect::<Vec<_>>(),
-            scroll,
-        )
+        // One more than is drawn, to see whether the last one's line ends.
+        let shown = lines.into_iter().skip(scroll).take(height + 1).collect();
+        let rows = rows.into_iter().skip(scroll).take(height).collect();
+        (rows, shown, scroll)
     };
     app.preview_scroll = scroll;
     let max_scroll = app.preview_len.saturating_sub(height);
 
     // Marked after slicing, so the cost is per visible row rather than per
-    // line of the document.
-    let view: Vec<Line> = lines
+    // line of the document, and apart from the numbers, which are not text to
+    // be found.
+    let view: Vec<Line> = rows
         .into_iter()
-        .map(|line| match query {
-            Some(q) => Line::from(mark_query(line.spans, q)),
-            None => line,
+        .enumerate()
+        .map(|(i, row)| {
+            let mut spans = numbers.beside(shown[i], shown.get(i + 1).copied(), false, pal);
+            spans.extend(match query {
+                Some(q) => mark_query(row.spans, q),
+                None => row.spans,
+            });
+            Line::from(spans)
         })
         .collect();
+    let hits = TextHits {
+        area: text,
+        scroll_x: 0,
+        rows: shown[..view.len()]
+            .iter()
+            .map(|s| (s.line, false))
+            .collect(),
+        page: true,
+    };
     f.render_widget(Paragraph::new(view).style(pal.text), inner);
     app.last_links.extend(links);
     let scroll = Scroll {
@@ -494,6 +516,7 @@ fn draw_reading(
             );
         }
     }
+    Some(hits)
 }
 
 /// One source line, cut to the pane's width.

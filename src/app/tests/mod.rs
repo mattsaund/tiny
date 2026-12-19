@@ -34,6 +34,7 @@ mod layout;
 mod links;
 mod mouse;
 mod navigation;
+mod numbers;
 mod plugins;
 mod preview;
 mod scrollbars;

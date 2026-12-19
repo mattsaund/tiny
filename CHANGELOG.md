@@ -3,12 +3,19 @@
 Each version is a `v` tag, with ready-made binaries on its
 [release page](https://github.com/mattsaund/tiny/releases).
 
-## 0.9.2 - 2026-12-18
+## 0.9.2 - 2026-12-19
 
 tiny works on any system and in any terminal, and every push is now tested on
 each one it names: Linux with either C library, 64 bits or 32, macOS, Windows,
 FreeBSD, OpenBSD, NetBSD, DragonFly BSD and illumos.
 
+- **Line numbers in every file.** Markdown, licenses, text files and logs had
+  none until you went into them, and markdown then had gaps where its lines ran
+  together. Now every line has its number, everywhere and looking the same, and
+  going into a note moves none of it. Lines changed since the last commit are
+  marked one by one in markdown as well, and a click in a file being read goes
+  to the line it lands on. With `*set line_numbers false`, markdown fills the
+  width of the pane as it did.
 - **The BSDs.** The install line works with what each comes with (`fetch` or
   `ftp`, no curl and no git needed), and there are ready-made builds for
   FreeBSD 14 and newer, OpenBSD 8.0, and NetBSD 10 and newer. Elsewhere the

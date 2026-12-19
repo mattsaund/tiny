@@ -18,10 +18,10 @@
 //! # Prose and code are different files
 //!
 //! [`TextKind`] is what separates "this reads better wrapped and rendered"
-//! from "this is source". It decides line numbers, wrapping, and whether an
-//! unfocused preview shows a rendered page or the text itself. It never
-//! decides whether something can be edited: every text file opens into the
-//! editor the same way.
+//! from "this is source". It decides wrapping, and whether an unfocused
+//! preview is formatted or the text itself. It never decides whether something
+//! can be edited, or has line numbers: every text file opens into the editor
+//! the same way, and every one is numbered.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -40,7 +40,7 @@ pub enum TextKind {
     Markdown,
     /// Wrapped prose: notes, licenses, logs.
     Prose,
-    /// Source. Straight into the editor, with line numbers.
+    /// Source, shown as it is written.
     Code,
 }
 
@@ -58,9 +58,9 @@ impl TextKind {
 
 /// Extensionless files that are prose by convention rather than by suffix.
 ///
-/// Without this, `LICENSE` and `README` would be classified as code and open
-/// straight into the editor with line numbers, which is not what anyone wants
-/// from a license file.
+/// Without this, `LICENSE` and `README` would be classified as code, whose long
+/// lines go on past the edge of the pane rather than being wrapped, which is
+/// not what anyone wants from a license file.
 pub(super) const PROSE_NAMES: &[&str] = &[
     // Not a spelling of ours: files really are named this, and matching one
     // is recognizing a name rather than writing a word.

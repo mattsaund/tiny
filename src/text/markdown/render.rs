@@ -20,14 +20,23 @@
 //! ([`Nest`]) is what lines a code block in a list item up under the item's
 //! text, keeps the gutter on a heading inside a quote, and puts the bullet on
 //! the line it belongs to.
+//!
+//! # Line for line
+//!
+//! Every event says where in the source it is, so every row knows which line
+//! of it begins there, if one does ([`Renderer::begins`]). Drawn with line
+//! numbers ([`Layout::Lines`]), each line gets a row of its own: a paragraph's
+//! are not run together, and a code block keeps a row for each of its fences.
+//! Lines that draw nothing (a blank one, a link's definition) are put in by
+//! [`super::every_line`] afterwards, so no blank line is added here.
 
 use pulldown_cmark::{Alignment, CodeBlockKind, Event, HeadingLevel, Tag, TagEnd};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use unicode_width::UnicodeWidthStr;
 
-use super::wrap::{clip, spans_width, wrap_linked};
-use super::{Spot, Target, scan_wikilinks};
+use super::wrap::{Run, clip, spans_width, wrap_run};
+use super::{Layout, Spot, Target, scan_wikilinks};
 use crate::config::Palette;
 use crate::text::highlight::Highlighter;
 use crate::text::tabs;
@@ -37,8 +46,8 @@ use crate::text::tabs;
 /// is buffered until `TagEnd::Table` and laid out at once by
 /// [`Renderer::emit_table`].
 struct TableState {
-    /// `rows[row][col]` is one cell's styled content.
-    rows: Vec<Vec<Vec<Span<'static>>>>,
+    /// The line each row is on, and its cells, each one's styled content.
+    rows: Vec<(usize, Vec<Vec<Span<'static>>>)>,
     /// How each column's cells sit in it: what the delimiter row's colons
     /// said, `:--`, `:-:` or `--:`.
     align: Vec<Alignment>,
@@ -59,6 +68,16 @@ enum Nest {
     },
 }
 
+/// A code block being read.
+struct Code {
+    /// What its opening fence says after the backquotes, which names the
+    /// language.
+    info: String,
+    /// Between fences, rather than set apart by its indentation.
+    fenced: bool,
+    body: String,
+}
+
 /// The event-stream state machine. Lives only for the duration of one
 /// `markdown::render` call.
 pub(super) struct Renderer<'a> {
@@ -66,22 +85,32 @@ pub(super) struct Renderer<'a> {
     hl: &'a Highlighter,
     /// Target width in cells. Everything wraps or clips to this.
     width: usize,
+    layout: Layout,
     /// Finished lines, in order.
     pub(super) out: Vec<Line<'static>>,
+    /// For each of them, the line of the source that begins on it, if one
+    /// does. Always a later one than the last: a line begins once.
+    pub(super) begins: Vec<Option<usize>>,
+    /// The first line that none of them begins with yet.
+    next: usize,
+    /// The lines the event in hand is on, the first and the last.
+    at: (usize, usize),
+    /// Lines that are on the row of the one before them whatever the layout:
+    /// code in backquotes goes on over the end of a line.
+    pub(super) joined: Vec<usize>,
     /// The inline run being built up, not yet wrapped into `out`. Flushed at
     /// every block boundary.
     spans: Vec<Span<'static>>,
+    /// Which line each span in `spans` is from, one for each.
+    from: Vec<usize>,
     /// Nested inline styles. The base style sits at the bottom and is never
     /// popped, so [`Renderer::style`] always has something to return.
     style_stack: Vec<Style>,
     /// The containers the next line is inside, outermost first.
     nest: Vec<Nest>,
-    /// `Some(info)` while inside a fenced block; the info string names the
-    /// language. Its presence is also how `Event::Text` knows to buffer rather
-    /// than emit.
-    code_fence: Option<String>,
-    /// Raw code accumulated inside the current fence, highlighted on close.
-    code_buf: String,
+    /// The code block being read, highlighted on close. Its presence is also
+    /// how `Event::Text` knows to buffer rather than emit.
+    code: Option<Code>,
     table: Option<TableState>,
     /// Inside a block of raw HTML, whose lines are drawn as they are written.
     in_html: bool,
@@ -130,17 +159,22 @@ fn heading_style(pal: &Palette, level: HeadingLevel) -> Style {
 
 impl<'a> Renderer<'a> {
     /// A renderer with nothing rendered yet, sized to the pane.
-    pub(super) fn new(width: usize, pal: &'a Palette, hl: &'a Highlighter) -> Self {
+    pub(super) fn new(width: usize, pal: &'a Palette, hl: &'a Highlighter, layout: Layout) -> Self {
         Self {
             pal,
             hl,
             width,
+            layout,
             out: Vec::new(),
+            begins: Vec::new(),
+            next: 0,
+            at: (0, 0),
+            joined: Vec::new(),
             spans: Vec::new(),
+            from: Vec::new(),
             style_stack: vec![pal.text],
             nest: Vec::new(),
-            code_fence: None,
-            code_buf: String::new(),
+            code: None,
             table: None,
             in_html: false,
             blank_due: None,
@@ -151,31 +185,25 @@ impl<'a> Renderer<'a> {
         }
     }
 
-    /// Add to the inline run, as part of the link open now, if there is one.
+    /// Add to the inline run, as part of the link open now, if there is one,
+    /// and as from the line the event in hand begins on.
     fn push(&mut self, span: Span<'static>) {
         self.spans.push(span);
         self.ids.push(self.link);
-    }
-
-    /// Everything rendered so far, with the last inline run flushed out.
-    ///
-    /// Takes `self` because there is nothing sensible to do with a renderer
-    /// afterwards: the buffers it was accumulating into are now the answer.
-    pub(super) fn finish(mut self) -> super::Rendered {
-        self.flush();
-        (self.out, self.spots)
+        self.from.push(self.at.0);
     }
 
     /// YAML front matter, drawn as it was written and dim: it is the note's
     /// settings for the program that published it, not part of what it says,
     /// and parsed as markdown its fences read as a rule and a heading.
     pub(super) fn front_matter(&mut self, yaml: &str) {
-        for line in std::iter::once("---")
+        for (n, line) in std::iter::once("---")
             .chain(yaml.lines())
             .chain(std::iter::once("---"))
+            .enumerate()
         {
             let text = clip(&tabs::expand(line, tabs::MARKDOWN, 0), self.width);
-            self.push_line(Line::from(Span::styled(text, self.pal.dim)));
+            self.push_line(Line::from(Span::styled(text, self.pal.dim)), Some(n));
         }
         self.blank();
     }
@@ -247,8 +275,8 @@ impl Renderer<'_> {
     }
 
     /// Put a finished line out, after the blank line due before it, if one
-    /// is.
-    fn push_line(&mut self, line: Line<'static>) {
+    /// is. `begins` is the line of the source it begins with, if it does.
+    fn push_line(&mut self, line: Line<'static>, begins: Option<usize>) {
         if let Some(shared) = self.blank_due.take() {
             // Drawn inside the containers it shares with the line before it:
             // a quote's gutter stays, an item's spaces are trimmed away.
@@ -260,16 +288,21 @@ impl Renderer<'_> {
                 *last = Span::styled(last.content.trim_end().to_string(), last.style);
             }
             self.out.push(Line::from(spans));
+            self.begins.push(None);
         }
         self.out.push(line);
+        let begins = begins.filter(|&n| n >= self.next);
+        self.next = begins.map_or(self.next, |n| n + 1);
+        self.begins.push(begins);
     }
 
     /// Separate what comes next with a blank line, but never two in a row and
     /// never one at the very top. Called at block boundaries, so this
     /// collapsing is what keeps the spacing even without every caller having
-    /// to check. See `blank_due` for when it is drawn.
+    /// to check. See `blank_due` for when it is drawn. Line for line, the
+    /// blank lines are the ones the author left.
     fn blank(&mut self) {
-        if !self.out.is_empty() {
+        if !self.out.is_empty() && self.layout == Layout::Page {
             let open = self.nest.len();
             self.blank_due = Some(self.blank_due.map_or(open, |k| k.min(open)));
         }
@@ -291,14 +324,21 @@ impl Renderer<'_> {
         }
         let spans = std::mem::take(&mut self.spans);
         let ids = std::mem::take(&mut self.ids);
+        let from = std::mem::take(&mut self.from);
         let first = self.prefix(true);
         let cont = self.prefix(false);
-        for (line, spots) in wrap_linked(&spans, &ids, self.width, first, cont) {
-            self.push_line(line);
+        let run = Run {
+            spans: &spans,
+            links: &ids,
+            lines: &from,
+            line_for_line: self.layout == Layout::Lines,
+        };
+        for row in wrap_run(&run, self.width, first, cont) {
+            self.push_line(row.line, row.begins);
             let at = self.out.len() - 1;
-            for (from, to, link) in spots {
+            for (from, to, link) in row.links {
                 self.spots.push(Spot {
-                    line: at,
+                    row: at,
                     cols: from..to,
                     target: self.links[link].clone(),
                 });
@@ -310,10 +350,13 @@ impl Renderer<'_> {
     /// block starts and ends go to [`Renderer::start`] and [`Renderer::end`],
     /// and everything inline is handled here.
     ///
-    /// Text is routed to `code_buf` while a fence is open and to
+    /// Text is routed to the code block while one is open and to
     /// [`Renderer::push_text`] otherwise; that branch is the only thing
     /// stopping code blocks from being scanned for wikilinks.
-    pub(super) fn event(&mut self, ev: Event<'_>) {
+    ///
+    /// `at` is the lines of the source the event is on, first and last.
+    pub(super) fn event(&mut self, ev: Event<'_>, at: (usize, usize)) {
+        self.at = at;
         match ev {
             Event::Start(tag) => self.start(tag),
             Event::End(tag) => self.end(tag),
@@ -324,10 +367,9 @@ impl Renderer<'_> {
                 // `a\tb` reading as `a b` and reading as `ab`, since a tab
                 // reaches the terminal as a cell holding nothing.
                 let t = tabs::expand(&t, tabs::MARKDOWN, 0);
-                if self.code_fence.is_some() {
-                    self.code_buf.push_str(&t);
-                } else {
-                    self.push_text(&t);
+                match &mut self.code {
+                    Some(code) => code.body.push_str(&t),
+                    None => self.push_text(&t),
                 }
             }
             Event::Code(t) => {
@@ -342,6 +384,7 @@ impl Renderer<'_> {
                     format!("`{t}`")
                 };
                 self.push(Span::styled(shown, style));
+                self.joined.extend(at.0 + 1..=at.1);
             }
             Event::SoftBreak => self.push(Span::styled(" ".to_string(), self.style())),
             // The line ends here; the rest of the paragraph goes on under it,
@@ -356,7 +399,7 @@ impl Renderer<'_> {
                     self.pal.glyphs.rule.repeat(width),
                     self.pal.dim,
                 ));
-                self.push_line(Line::from(spans));
+                self.push_line(Line::from(spans), Some(at.0));
                 self.blank();
             }
             Event::TaskListMarker(done) => {
@@ -372,17 +415,24 @@ impl Renderer<'_> {
             // block of it keeps its own lines, so a `<!-- toc -->` does not
             // run into the paragraph after it.
             Event::Html(t) if self.in_html => {
-                for line in t.lines() {
+                for (n, line) in t.lines().enumerate() {
                     let text = tabs::expand(line, tabs::MARKDOWN, 0);
                     let text = clip(&text, self.width.saturating_sub(self.prefix_width()));
                     let mut spans = self.prefix(true);
                     spans.push(Span::styled(text, self.pal.dim));
-                    self.push_line(Line::from(spans));
+                    self.push_line(Line::from(spans), Some(at.0 + n));
                 }
             }
+            // A tag can go on over the end of a line, as any text does.
             Event::Html(t) | Event::InlineHtml(t) => {
                 let style = self.pal.dim;
-                self.push(Span::styled(t.trim_end().to_string(), style));
+                for (n, line) in t.trim_end().lines().enumerate() {
+                    if n > 0 {
+                        self.push(Span::styled(" ".to_string(), style));
+                        self.at.0 += 1;
+                    }
+                    self.push(Span::styled(line.trim().to_string(), style));
+                }
             }
             _ => {}
         }
@@ -435,11 +485,15 @@ impl Renderer<'_> {
             Tag::CodeBlock(kind) => {
                 self.flush();
                 self.blank();
-                self.code_fence = Some(match kind {
-                    CodeBlockKind::Fenced(info) => info.to_string(),
-                    CodeBlockKind::Indented => String::new(),
+                let (info, fenced) = match kind {
+                    CodeBlockKind::Fenced(info) => (info.to_string(), true),
+                    CodeBlockKind::Indented => (String::new(), false),
+                };
+                self.code = Some(Code {
+                    info,
+                    fenced,
+                    body: String::new(),
                 });
-                self.code_buf.clear();
             }
             Tag::HtmlBlock => {
                 self.flush();
@@ -508,7 +562,7 @@ impl Renderer<'_> {
             }
             Tag::TableHead | Tag::TableRow => {
                 if let Some(t) = &mut self.table {
-                    t.rows.push(Vec::new());
+                    t.rows.push((self.at.0, Vec::new()));
                 }
             }
             _ => {}
@@ -551,7 +605,10 @@ impl Renderer<'_> {
                     };
                     let mut spans = self.prefix(false);
                     spans.push(Span::styled(ch.repeat(w), self.pal.dim));
-                    self.push_line(Line::from(spans));
+                    // The line of `===` or `---` under it, where that is what
+                    // makes it a heading.
+                    let under = self.at.1;
+                    self.push_line(Line::from(spans), Some(under));
                 }
                 self.blank();
             }
@@ -561,9 +618,9 @@ impl Renderer<'_> {
                 self.blank();
             }
             TagEnd::CodeBlock => {
-                let info = self.code_fence.take().unwrap_or_default();
-                let body = std::mem::take(&mut self.code_buf);
-                self.emit_code_block(&info, &body);
+                if let Some(code) = self.code.take() {
+                    self.emit_code_block(&code);
+                }
                 self.blank();
             }
             TagEnd::HtmlBlock => {
@@ -589,7 +646,8 @@ impl Renderer<'_> {
                     })
                 ) {
                     let line = self.prefix(true);
-                    self.push_line(Line::from(line));
+                    let at = self.at.0;
+                    self.push_line(Line::from(line), Some(at));
                 }
                 self.close();
             }
@@ -607,9 +665,10 @@ impl Renderer<'_> {
                 // A link in a table goes where the table is drawn rather
                 // than where its cells are, so it is not one to click.
                 self.ids.clear();
+                self.from.clear();
                 let cell = std::mem::take(&mut self.spans);
                 if let Some(t) = &mut self.table
-                    && let Some(row) = t.rows.last_mut()
+                    && let Some((_, row)) = t.rows.last_mut()
                 {
                     row.push(cell);
                 }
@@ -619,12 +678,23 @@ impl Renderer<'_> {
         }
     }
 
-    /// Draw a fenced block: a `│ ` gutter, then syntax-highlighted source.
+    /// Draw a code block: a `│ ` gutter, then syntax-highlighted source.
     ///
     /// Code is never re-wrapped. Indentation is meaning in most languages, and
     /// a wrapped line of Python reads as broken. Overlong lines are clipped
     /// instead, so the pane never scrolls sideways on its own.
-    fn emit_code_block(&mut self, info: &str, body: &str) {
+    ///
+    /// Line for line, the gutter goes on over the fences too, with what the
+    /// first says of the language.
+    fn emit_code_block(&mut self, code: &Code) {
+        let Code { info, fenced, body } = code;
+        let (top, bottom) = self.at;
+        let fences = *fenced && self.layout == Layout::Lines;
+        // The code begins on the line after its fence.
+        let mut line = top + usize::from(*fenced);
+        if fences {
+            self.emit_fence(info, top);
+        }
         // Borrowed, never cloned: a cloned grammar has to deserialize itself
         // again before it can parse, which cost more than the highlighting;
         // a note with a few hundred code blocks took 28ms a frame.
@@ -652,8 +722,24 @@ impl Renderer<'_> {
                     break;
                 }
             }
-            self.push_line(Line::from(spans));
+            self.push_line(Line::from(spans), Some(line));
+            line += 1;
         }
+        // One left open goes on to the end of the note, with no other fence.
+        if fences && line <= bottom {
+            self.emit_fence("", bottom);
+        }
+    }
+
+    /// One of a code block's fences, on line `at`: the gutter, and what the
+    /// fence says.
+    fn emit_fence(&mut self, says: &str, at: usize) {
+        let mut spans = self.prefix(true);
+        let text = format!("{}{says}", self.pal.glyphs.gutter);
+        let room = self.width.saturating_sub(self.prefix_width());
+        let text = clip(text.trim_end(), room);
+        spans.push(Span::styled(text, self.pal.dim));
+        self.push_line(Line::from(spans), Some(at));
     }
 
     /// Lay out and draw the buffered table.
@@ -669,14 +755,14 @@ impl Renderer<'_> {
     /// the source actually marked it as a header.
     fn emit_table(&mut self) {
         let Some(t) = self.table.take() else { return };
-        let rows: Vec<Vec<Vec<Span<'static>>>> =
-            t.rows.into_iter().filter(|r| !r.is_empty()).collect();
+        let mut rows = t.rows;
+        rows.retain(|(_, cells)| !cells.is_empty());
         if rows.is_empty() {
             return;
         }
-        let cols = rows.iter().map(|r| r.len()).max().unwrap_or(0);
+        let cols = rows.iter().map(|(_, r)| r.len()).max().unwrap_or(0);
         let mut widths = vec![0usize; cols];
-        for row in &rows {
+        for (_, row) in &rows {
             for (i, cell) in row.iter().enumerate() {
                 widths[i] = widths[i].max(spans_width(cell));
             }
@@ -696,7 +782,7 @@ impl Renderer<'_> {
         }
 
         let dim = self.pal.dim;
-        for (ri, row) in rows.iter().enumerate() {
+        for (ri, (line, row)) in rows.iter().enumerate() {
             let mut spans = self.prefix(true);
             // Indexing by column rather than iterating `widths`: the body
             // needs the matching cell from `row` at the same index.
@@ -738,8 +824,9 @@ impl Renderer<'_> {
                     spans.push(Span::raw(" ".repeat(after)));
                 }
             }
-            self.push_line(Line::from(spans));
+            self.push_line(Line::from(spans), Some(*line));
             if ri == 0 {
+                // Which is the line of dashes under the first row.
                 let mut rule = self.prefix(false);
                 let g = self.pal.glyphs;
                 let bar: String = widths
@@ -748,7 +835,7 @@ impl Renderer<'_> {
                     .collect::<Vec<_>>()
                     .join(g.cross);
                 rule.push(Span::styled(bar, dim));
-                self.push_line(Line::from(rule));
+                self.push_line(Line::from(rule), Some(line + 1));
             }
         }
         self.blank();

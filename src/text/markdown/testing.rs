@@ -7,7 +7,7 @@
 
 use crate::config::Palette;
 use crate::text::highlight::Highlighter;
-use crate::text::markdown::{blocks, render, render_plain};
+use crate::text::markdown::{Layout, blocks, render, render_plain};
 
 pub(crate) fn plain(source: &str, width: usize) -> Vec<String> {
     let pal = Palette::default();
@@ -26,15 +26,23 @@ pub(crate) fn plain(source: &str, width: usize) -> Vec<String> {
 /// Render as plain text and flatten to strings.
 pub(crate) fn flat(source: &str, width: usize) -> Vec<String> {
     let pal = Palette::default();
-    render_plain(source, width, &pal, crate::text::tabs::MARKDOWN)
-        .iter()
-        .map(|l| {
-            l.spans
-                .iter()
-                .map(|s| s.content.as_ref())
-                .collect::<String>()
-        })
-        .collect()
+    let lines = lines_of(source);
+    render_plain(
+        &lines,
+        width,
+        &pal,
+        crate::text::tabs::MARKDOWN,
+        Layout::Page,
+    )
+    .rows
+    .iter()
+    .map(|l| {
+        l.spans
+            .iter()
+            .map(|s| s.content.as_ref())
+            .collect::<String>()
+    })
+    .collect()
 }
 
 pub(crate) fn lines_of(src: &str) -> Vec<String> {

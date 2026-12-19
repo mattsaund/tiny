@@ -1,8 +1,9 @@
 //! What the right pane decides to be, and what it draws.
 //!
 //! Every kind of thing the cursor can land on: prose that wraps, markdown that
-//! renders, code that gets line numbers, a picture that gets described, a
-//! folder that gets counted, a binary that says so.
+//! renders, code as it is written, a picture that gets described, a folder that
+//! gets counted, a binary that says so. The line numbers they all have are in
+//! [`super::numbers`].
 
 use super::*;
 
@@ -33,7 +34,6 @@ fn a_text_file_opens_wrapped_and_readable_not_in_the_editor() {
 
     let out = joined(&mut app);
     assert!(out.contains("VIEW"), "prose reads first:\n{out}");
-    assert!(!out.contains(" 1 "), "no line numbers on prose:\n{out}");
     for line in screen(&mut app, 90, 24) {
         assert!(line.chars().count() == 90);
     }
@@ -222,24 +222,25 @@ fn a_code_file_still_opens_straight_into_the_editor() {
 #[test]
 fn prose_extensions_are_configurable() {
     let (td, mut app) = fixture();
-    fs::write(td.path().join("a.csv"), "x,y\n").unwrap();
+    let long = format!("x,y{} the end\n", ", and more".repeat(20));
+    fs::write(td.path().join("a.csv"), long).unwrap();
     command(&mut app, "reload");
     select(&mut app, "a.csv");
-    // Told apart by line numbers: code has them, prose does not.
-    let row = |app: &mut App| {
-        joined(app)
-            .lines()
-            .find(|l| l.contains("x,y"))
-            .map(str::to_string)
-            .unwrap_or_default()
-    };
-    assert!(row(&mut app).contains("1 x,y"), "csv is code by default");
+    // Told apart by a long line: prose is wrapped, code goes on past the edge.
+    assert!(
+        !joined(&mut app).contains("the end"),
+        "csv is code by default"
+    );
 
     command(&mut app, "set prose_extensions md txt csv");
     command(&mut app, "reload");
     select(&mut app, "a.csv");
-    assert!(!row(&mut app).contains("1 x,y"), "now it reads as prose");
+    assert!(
+        joined(&mut app).contains("the end"),
+        "now it reads as prose"
+    );
 }
+
 #[test]
 fn hovering_a_markdown_file_shows_it_rendered_not_raw() {
     let (_td, mut app) = fixture();

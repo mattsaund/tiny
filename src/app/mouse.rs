@@ -65,6 +65,9 @@ pub struct TextHits {
     /// or formatted. A formatted row has no columns in common with its line,
     /// so a click on one lands as near as can be told.
     pub rows: Vec<(usize, bool)>,
+    /// Drawn to be read, not edited: it scrolls by its own count, not by the
+    /// file's lines.
+    pub page: bool,
 }
 
 /// One pane as it was drawn in the last frame.
@@ -381,8 +384,6 @@ impl App {
             return;
         }
         self.enter(Focus::Editor);
-        // A note drawn formatted, with the browser in charge: the keyboard is
-        // all a click can give it, there being no lines on screen to aim at.
         let Some(text) = hit.text else {
             return;
         };
@@ -391,6 +392,12 @@ impl App {
             return;
         };
         let p = pos_at(ed, &text, at, tab_width);
+        // Read as a page, which scrolls by its own count: the editor begins
+        // where that did, so what was clicked stays under the pointer.
+        if text.page {
+            ed.scroll_y = text.rows.first().map_or(0, |row| row.0);
+            ed.scroll_rows = 0;
+        }
         if mods.contains(KeyModifiers::SHIFT) {
             let from = ed.anchor.unwrap_or(ed.pos());
             ed.click_extend(p);

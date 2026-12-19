@@ -15,15 +15,19 @@
 //! replaced was for. Lines with text selected, or another cursor on them,
 //! stay raw too, for the same reason.
 //!
-//! # The marks beside the numbers
+//! # The numbers, and the marks beside them
+//!
+//! Every file has the same numbers, code or prose or markdown, being read or
+//! being edited: [`Numbers`] draws them for this and for `ui::preview`. Each
+//! line of the file has its own, on the row it begins on, and a row that only
+//! goes on from the one above has a blank. With them on, markdown is drawn
+//! line for line (`markdown::Layout::Lines`), so that none is missing.
 //!
 //! The column between a line's number and its text, a space otherwise, is
 //! where a line changed since the last commit is marked: green for a new
 //! one, blue for a changed one, and red where lines were taken out, at the
 //! foot of the line above them. What they are measured against, and when,
-//! is `app::gutter`'s; here they are only drawn. A formatted markdown block
-//! is marked as a whole, on every row it is drawn as, since its rows are
-//! not its lines.
+//! is `app::gutter`'s; here they are only drawn.
 //!
 //! # Selections and the other cursors
 //!
@@ -33,6 +37,8 @@
 //! one cell after it, for the line break, so a selected empty line shows.
 
 use std::collections::HashMap;
+use std::path::Path;
+use std::sync::Arc;
 
 use ratatui::Frame;
 use ratatui::layout::Rect;
@@ -48,7 +54,7 @@ use crate::app::{App, LinkHit, Scroll, Scrolls, TextHits, TextKind, link_area};
 use crate::config::{Colors, Palette};
 use crate::text::editor::Editor;
 use crate::text::linediff::{Change, LineMark};
-use crate::text::markdown;
+use crate::text::markdown::{self, Layout, Shown};
 use crate::text::search::Matcher;
 use crate::text::tabs;
 
@@ -83,11 +89,8 @@ pub(super) fn draw_editor(
     app.last_edit_height = height;
     let tab_width = app.config.tab_width;
 
-    let gutter = if app.config.line_numbers {
-        digits(app.buffers[path].line_count()).max(2) + 1
-    } else {
-        0
-    };
+    let numbers = Numbers::of(app, path);
+    let gutter = numbers.width;
     let text_w = (inner.width as usize).saturating_sub(gutter);
     let live = kind == TextKind::Markdown && app.buffers[path].line_count() <= FORMAT_LIMIT;
 
@@ -121,11 +124,11 @@ pub(super) fn draw_editor(
         live_rows(
             app,
             path,
-            text_w,
-            height,
+            (text_w, height),
             (scroll_y, rows_down),
             cur_line,
             &marked,
+            numbers.layout(),
         )
     } else {
         // A screenful: on a hundred-thousand-line log, a row for every line
@@ -137,20 +140,18 @@ pub(super) fn draw_editor(
     };
     if live {
         // Keep the anchor honest for the next frame: where the top row of the
-        // pane is, as a line and how far down its block.
-        let (line, down) = rows.get(top).map(Row::anchor).unwrap_or((0, 0));
+        // pane is, as a line and how far down that line's rows.
+        let line = rows.get(top).map_or(0, |row| row.shown().line);
+        let down = rows[..top.min(rows.len())]
+            .iter()
+            .rev()
+            .take_while(|row| row.shown().line == line)
+            .count();
         let ed = app.buffers.get_mut(path).expect("checked above");
         ed.scroll_y = line;
         ed.scroll_rows = down;
     }
 
-    // Asked for before the buffer is borrowed to draw: working them out
-    // may need the whole of `app`.
-    let line_marks = if gutter > 0 {
-        app.line_marks(path)
-    } else {
-        None
-    };
     let ed = &app.buffers[path];
     app.preview_len = ed.line_count();
 
@@ -234,28 +235,10 @@ pub(super) fn draw_editor(
                 }
             }
         }
-        let mut spans: Vec<Span> = Vec::new();
-        if gutter > 0 {
-            // A formatted block wears its first source line and nothing else:
-            // its rows do not correspond to source lines one for one, and a
-            // made-up number is worse than a blank.
-            let (label, style) = match row.line() {
-                Some(n) => (
-                    format!("{:>w$}", n + 1, w = gutter - 1),
-                    if n == cur_line && focused {
-                        pal.text
-                    } else {
-                        pal.dim
-                    },
-                ),
-                None => (" ".repeat(gutter - 1), pal.dim),
-            };
-            spans.push(Span::styled(label, style));
-            let lane = line_marks.as_deref().map_or(Lane::Blank, |marks| {
-                Lane::of(row, rows.get(top + i + 1), marks)
-            });
-            spans.push(lane.span(pal));
-        }
+        let shown = row.shown();
+        let next = rows.get(top + i + 1).map(Row::shown);
+        let here = focused && shown.line == cur_line;
+        let mut spans = numbers.beside(shown, next, here, pal);
         // Built apart from the gutter so a query can be marked in the text
         // without ever landing on a line number.
         let mut content: Vec<Span> = Vec::new();
@@ -303,7 +286,7 @@ pub(super) fn draw_editor(
         scroll,
         || {
             if live {
-                Scrolls::Blocks(rows.iter().map(|row| row.anchor().0).collect())
+                Scrolls::Blocks(rows.iter().map(|row| row.shown().line).collect())
             } else {
                 Scrolls::Lines(spot.pinned)
             }
@@ -320,15 +303,9 @@ pub(super) fn draw_editor(
             .iter()
             .skip(top)
             .take(height)
-            .map(|row| match row {
-                Row::Raw(n) => (*n, true),
-                // As near as a formatted row can say: the line as far down
-                // its block as the row is.
-                Row::Made {
-                    block, nth, end, ..
-                } => ((block + nth).min(end - 1), false),
-            })
+            .map(|row| (row.shown().line, row.raw_line().is_some()))
             .collect(),
+        page: false,
     };
 
     if focused {
@@ -354,6 +331,73 @@ pub(super) fn draw_editor(
     Some(hits)
 }
 
+/// The numbers beside a file's lines, and the marks of what has changed in
+/// them: the same beside every kind of file, see the module docs.
+pub(super) struct Numbers {
+    /// How wide they are, the marks' column with them. Nothing with
+    /// `line_numbers` off.
+    pub width: usize,
+    marks: Option<Arc<Vec<LineMark>>>,
+}
+
+impl Numbers {
+    /// Those of the file open at `path`, wide enough for its last.
+    pub(super) fn of(app: &mut App, path: &Path) -> Self {
+        let lines = app.buffers.get(path).map_or(0, Editor::line_count);
+        if !app.config.line_numbers {
+            return Self {
+                width: 0,
+                marks: None,
+            };
+        }
+        Self {
+            width: digits(lines).max(2) + 1,
+            marks: app.line_marks(path),
+        }
+    }
+
+    /// How the file's lines have to be laid out beside them: a row each, or,
+    /// with none to stand beside, as reads best.
+    pub(super) fn layout(&self) -> Layout {
+        if self.width > 0 {
+            Layout::Lines
+        } else {
+            Layout::Page
+        }
+    }
+
+    /// What goes in front of a row: the number of the line that begins on it,
+    /// or a blank, and the line's mark. `next` is what the row under it shows,
+    /// and `here` whether the cursor is on the line.
+    pub(super) fn beside(
+        &self,
+        shown: Shown,
+        next: Option<Shown>,
+        here: bool,
+        pal: Palette,
+    ) -> Vec<Span<'static>> {
+        if self.width == 0 {
+            return Vec::new();
+        }
+        let w = self.width - 1;
+        let number = if shown.begins {
+            format!("{:>w$}", shown.line + 1)
+        } else {
+            " ".repeat(w)
+        };
+        let ends = next.is_none_or(|next| next.line != shown.line);
+        let lane = self
+            .marks
+            .as_ref()
+            .and_then(|marks| marks.get(shown.line))
+            .map_or(Lane::Blank, |mark| Lane::of(mark, shown.begins, ends));
+        vec![
+            Span::styled(number, if here { pal.text } else { pal.dim }),
+            lane.span(pal),
+        ]
+    }
+}
+
 /// What is drawn between a line's number and its text, see the module docs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Lane {
@@ -367,38 +411,16 @@ enum Lane {
 }
 
 impl Lane {
-    /// The mark for `row`, which is followed by `next`.
-    fn of(row: &Row, next: Option<&Row>, marks: &[LineMark]) -> Self {
-        match row {
-            Row::Raw(n) => marks.get(*n).map_or(Lane::Blank, |m| match m.change {
-                Change::Added => Lane::Added,
-                Change::Modified => Lane::Modified,
-                Change::Same if m.deleted_below => Lane::DeletedBelow,
-                Change::Same if m.deleted_above => Lane::DeletedAbove,
-                Change::Same => Lane::Blank,
-            }),
-            Row::Made {
-                block, end, nth, ..
-            } => {
-                let lines = marks.get(*block..(*end).min(marks.len())).unwrap_or(&[]);
-                // Lines taken out from among a block's own change it as
-                // much as a line changed in it.
-                let inside = lines
-                    .split_last()
-                    .is_some_and(|(_, above)| above.iter().any(|m| m.deleted_below));
-                let last = !matches!(next, Some(Row::Made { block: b, .. }) if b == block);
-                if inside || lines.iter().any(|m| m.change == Change::Modified) {
-                    Lane::Modified
-                } else if lines.iter().any(|m| m.change == Change::Added) {
-                    Lane::Added
-                } else if last && lines.last().is_some_and(|m| m.deleted_below) {
-                    Lane::DeletedBelow
-                } else if *nth == 0 && lines.first().is_some_and(|m| m.deleted_above) {
-                    Lane::DeletedAbove
-                } else {
-                    Lane::Blank
-                }
-            }
+    /// The mark of a line, on one of the rows it is drawn as: the one it
+    /// `begins` on, the one it `ends` on, or both, or neither. Changed, it is
+    /// marked down the side of them all.
+    fn of(mark: &LineMark, begins: bool, ends: bool) -> Self {
+        match mark.change {
+            Change::Added => Lane::Added,
+            Change::Modified => Lane::Modified,
+            Change::Same if mark.deleted_below && ends => Lane::DeletedBelow,
+            Change::Same if mark.deleted_above && begins => Lane::DeletedAbove,
+            Change::Same => Lane::Blank,
         }
     }
 
@@ -428,15 +450,9 @@ impl Lane {
 enum Row {
     /// A source line, drawn raw: the block the cursor is in.
     Raw(usize),
-    /// A rendered line: the `nth` drawn from the block that starts at source
-    /// line `block`. `line` carries that first line on the block's first row
-    /// and `None` after, so the gutter numbers the block once.
+    /// A row of a formatted block, and which line of the note it shows.
     Made {
-        line: Option<usize>,
-        block: usize,
-        /// Where the block ends, the line after its last.
-        end: usize,
-        nth: usize,
+        shown: Shown,
         content: Line<'static>,
         /// The links drawn on it: the columns each covers, and where it goes.
         links: Vec<(std::ops::Range<u16>, markdown::Target)>,
@@ -444,11 +460,14 @@ enum Row {
 }
 
 impl Row {
-    /// The source line to number this row with, if any.
-    fn line(&self) -> Option<usize> {
+    /// Which source line this row shows, and whether it begins here.
+    fn shown(&self) -> Shown {
         match self {
-            Row::Raw(n) => Some(*n),
-            Row::Made { line, .. } => *line,
+            Row::Raw(n) => Shown {
+                line: *n,
+                begins: true,
+            },
+            Row::Made { shown, .. } => *shown,
         }
     }
 
@@ -456,15 +475,6 @@ impl Row {
         match self {
             Row::Raw(n) => Some(*n),
             Row::Made { .. } => None,
-        }
-    }
-
-    /// Where this row is, as a scroll position: a source line, and how many
-    /// rows down that line's block it is.
-    fn anchor(&self) -> (usize, usize) {
-        match self {
-            Row::Raw(n) => (*n, 0),
-            Row::Made { block, nth, .. } => (*block, *nth),
         }
     }
 }
@@ -484,23 +494,20 @@ impl Row {
 /// layout exists. [`FORMAT_LIMIT`] is what keeps that affordable.
 ///
 /// The window is anchored where the last frame left it: a source line and a
-/// number of rows down its block (`scroll_rows`), since a pane can begin part
-/// way down a block of many rows. Anchored on the line alone, a pane that
-/// began mid-block had no line to name, fell back to the top of the note, and
-/// the next frame pulled the cursor to the bottom row, so Up scrolled the
-/// text instead of moving the cursor.
+/// number of rows down it (`scroll_rows`), since a pane can begin part way down
+/// a line that goes on for several. A line is there whether its block is raw or
+/// formatted, so the text stays put as the cursor goes in and out of it.
 fn live_rows(
     app: &App,
     path: &std::path::Path,
-    width: usize,
-    height: usize,
+    (width, height): (usize, usize),
     (scroll_y, scroll_rows): (usize, usize),
     cur_line: usize,
     marked: &[(usize, usize)],
+    layout: Layout,
 ) -> (Vec<Row>, usize) {
     let ed = &app.buffers[path];
     let mut rows: Vec<Row> = Vec::new();
-    let mut top = None;
     let mut cursor_row = 0;
     let labels = markdown::link_labels(ed.lines());
 
@@ -510,9 +517,6 @@ fn live_rows(
             for n in b.start..b.end {
                 if n == cur_line {
                     cursor_row = rows.len();
-                }
-                if n >= scroll_y && top.is_none() {
-                    top = Some(rows.len());
                 }
                 rows.push(Row::Raw(n));
             }
@@ -524,33 +528,39 @@ fn live_rows(
             width,
             &labels,
             b.start == 0,
+            layout,
         );
-        if b.start >= scroll_y && top.is_none() {
-            // Part way down this block, if that is where the pane began.
-            let down = if b.start == scroll_y { scroll_rows } else { 0 };
-            top = Some(rows.len() + down.min(made.0.len().saturating_sub(1)));
-        }
-        let (made, spots) = made;
-        for (i, content) in made.into_iter().enumerate() {
-            let links = spots
+        for (i, (content, shown)) in made.rows.into_iter().zip(made.lines).enumerate() {
+            let links = made
+                .spots
                 .iter()
-                .filter(|s| s.line == i)
+                .filter(|s| s.row == i)
                 .map(|s| (s.cols.clone(), s.target.clone()))
                 .collect();
             rows.push(Row::Made {
-                line: (i == 0).then_some(b.start),
-                block: b.start,
-                end: b.end,
-                nth: i,
+                shown: Shown {
+                    line: b.start + shown.line,
+                    ..shown
+                },
                 content,
                 links,
             });
         }
     }
 
-    // The anchor is a source line, so it lands wherever that line's block
-    // begins; from there the cursor has to be pulled into view in row space.
-    let mut top = top.unwrap_or(0).min(rows.len().saturating_sub(1));
+    // Where the line the pane began at is now, and as far down it as it was;
+    // from there the cursor has to be pulled into view.
+    let line = |row: usize| rows.get(row).map(|r| r.shown().line);
+    let mut top = rows
+        .iter()
+        .position(|row| row.shown().line >= scroll_y)
+        .unwrap_or(0);
+    if line(top) == Some(scroll_y) {
+        let down = (1..=scroll_rows)
+            .take_while(|&n| line(top + n) == Some(scroll_y))
+            .count();
+        top += down;
+    }
     if cursor_row < top {
         top = cursor_row;
     } else if height > 0 && cursor_row >= top + height {
@@ -674,18 +684,28 @@ fn block_rows(
     width: usize,
     labels: &[(String, String)],
     top: bool,
-) -> (Vec<Line<'static>>, Vec<markdown::Spot>) {
+    layout: Layout,
+) -> markdown::Rendered {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     lines.hash(&mut h);
     width.hash(&mut h);
     labels.hash(&mut h);
     top.hash(&mut h);
+    layout.hash(&mut h);
     let key = h.finish();
     if let Some(made) = app.block_rows.borrow().get(&key) {
         return made.clone();
     }
-    let made = markdown::render_block(lines, width, &app.palette, &app.highlighter, labels, top);
+    let made = markdown::render_block(
+        lines,
+        width,
+        &app.palette,
+        &app.highlighter,
+        labels,
+        top,
+        layout,
+    );
     let mut cache = app.block_rows.borrow_mut();
     // Kept from growing without end as text is typed and deleted: whatever
     // is on screen is back in a frame.

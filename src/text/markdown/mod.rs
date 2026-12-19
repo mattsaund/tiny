@@ -31,7 +31,7 @@
 //! # The rendering pipeline
 //!
 //! ```text
-//! source ──▶ pulldown-cmark events ──▶ Renderer ──▶ Vec<Line>
+//! source ──▶ pulldown-cmark events ──▶ Renderer ──▶ Rendered
 //!                                        │
 //!                                        ├─ spans:       the inline run being built
 //!                                        ├─ style_stack: nested emphasis/strong/link
@@ -46,6 +46,13 @@
 //!
 //! Everything is measured in *display width* (`unicode-width`), not character
 //! count, so CJK text and emoji do not overflow the pane.
+//!
+//! # A page, or line for line
+//!
+//! A note can be drawn as a page, its paragraphs filled to the width of the
+//! pane, or line for line, with each line of the source beginning a row of its
+//! own for its number to stand beside, see [`Layout`]. Either way every row
+//! says which line it shows, see [`Shown`].
 //!
 //! # Where things are
 //!
@@ -62,7 +69,7 @@ mod testing;
 mod render;
 mod wrap;
 
-use pulldown_cmark::{BrokenLink, CowStr, Options, Parser, TextMergeStream};
+use pulldown_cmark::{BrokenLink, CowStr, Options, Parser, TextMergeWithOffset};
 
 use crate::text::tabs;
 use ratatui::text::{Line, Span};
@@ -129,6 +136,47 @@ pub(super) fn scan_wikilinks(text: &str) -> Vec<(usize, usize, Option<String>)> 
     out
 }
 
+/// How the lines of a file become rows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Layout {
+    /// As a page. The lines of a paragraph are run together and filled to the
+    /// width of the pane, what only marks something up is not drawn, and there
+    /// is one blank row between two blocks.
+    Page,
+    /// Line for line, for numbers to stand beside. Every line begins a row of
+    /// its own, in order and none left out, and one too long for the pane goes
+    /// on below. Formatted all the same: what a row says is what the page
+    /// would.
+    Lines,
+}
+
+/// The line of the source a row shows, counted from the first that was
+/// rendered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Shown {
+    pub line: usize,
+    /// Whether the line begins on this row, rather than going on from the one
+    /// above, or being the rule under a heading.
+    pub begins: bool,
+}
+
+/// A note, or a block of one, as drawn.
+#[derive(Debug, Clone, Default)]
+pub struct Rendered {
+    pub rows: Vec<Line<'static>>,
+    /// The line each row shows, one for each.
+    pub lines: Vec<Shown>,
+    /// Where its links are.
+    pub spots: Vec<Spot>,
+}
+
+impl Rendered {
+    fn push(&mut self, row: Line<'static>, line: usize, begins: bool) {
+        self.rows.push(row);
+        self.lines.push(Shown { line, begins });
+    }
+}
+
 /// Render plain text: wrap long lines to the pane, keep the line structure
 /// the author chose, and pick out `[[wikilinks]]` and bare URLs.
 ///
@@ -138,22 +186,26 @@ pub(super) fn scan_wikilinks(text: &str) -> Vec<(usize, usize, Option<String>)> 
 ///
 /// Tabs go to `tab_width`'s stops, the setting the editor draws this same file
 /// with: CommonMark's fixed four is a rule about markdown, and this is not.
+///
+/// As a page it ends with its last word; line for line, the blank lines after
+/// that are lines too.
 pub fn render_plain(
-    source: &str,
+    lines: &[String],
     width: usize,
     pal: &Palette,
     tab_width: usize,
-) -> Vec<Line<'static>> {
+    layout: Layout,
+) -> Rendered {
     let width = width.max(8);
-    let mut out = Vec::new();
-    for line in source.lines() {
+    let mut out = Rendered::default();
+    for (n, line) in lines.iter().enumerate() {
         // Before anything measures this line: a tab is zero columns wide to
         // `unicode-width` and nothing at all on screen, so the indent a text
         // file was written with would simply vanish.
         let line = tabs::expand(line, tab_width, 0);
         let line: &str = &line;
         if line.trim().is_empty() {
-            out.push(Line::from(""));
+            out.push(Line::from(""), n, true);
             continue;
         }
         // Spaces only: the tabs became spaces just above.
@@ -172,12 +224,22 @@ pub fn render_plain(
         }
         let first = vec![Span::styled(indent.clone(), pal.text)];
         let cont = vec![Span::raw(" ".repeat(indent_w))];
-        out.extend(wrap(&spans, width, first, cont));
+        for (i, row) in wrap(&spans, width, first, cont).into_iter().enumerate() {
+            out.push(row, n, i == 0);
+        }
     }
-    while out.last().is_some_and(is_blank) {
-        out.pop();
+    if layout == Layout::Page {
+        trim_end(&mut out);
     }
     out
+}
+
+/// Take the blank rows off the end, so the pane does not close with dead space.
+fn trim_end(out: &mut Rendered) {
+    while out.rows.last().is_some_and(is_blank) {
+        out.rows.pop();
+        out.lines.pop();
+    }
 }
 
 /// Split a run of plain text so bare `http(s)://` URLs get the link style.
@@ -395,9 +457,9 @@ fn is_atx_heading(line: &str) -> bool {
 
 /// Render one block of source, as [`blocks`] carved it out.
 ///
-/// A blank-line block renders to nothing ([`render_linked`] trims trailing blanks)
-/// so it comes back as one empty line instead, because the gap between two
-/// paragraphs is a row on the screen and has to stay one.
+/// As a page, a blank-line block renders to nothing ([`render_linked`] trims
+/// trailing blanks) so it comes back as one empty line instead, because the gap
+/// between two paragraphs is a row on the screen and has to stay one.
 ///
 /// `labels` are the note's link reference definitions, from [`link_labels`]:
 /// a block alone does not know about a `[1]: https://...` further down the
@@ -412,12 +474,13 @@ pub fn render_block(
     hl: &Highlighter,
     labels: &[(String, String)],
     top: bool,
+    layout: Layout,
 ) -> Rendered {
-    let (made, spots) = render_with(&lines.join("\n"), width, pal, hl, labels, top);
-    if made.is_empty() {
-        return (vec![Line::default()], spots);
+    let mut made = render_with(&lines.join("\n"), width, pal, hl, labels, top, layout);
+    if made.rows.is_empty() {
+        made.push(Line::default(), 0, true);
     }
-    (made, spots)
+    made
 }
 
 /// Where a link in a note goes.
@@ -450,14 +513,11 @@ impl Target {
     }
 }
 
-/// A note, or a block of one, as drawn: its rows, and where its links are.
-pub type Rendered = (Vec<Line<'static>>, Vec<Spot>);
-
-/// Where one link was drawn: the line, the columns on it, and where it goes.
-/// A link wrapped onto two lines is two of these.
+/// Where one link was drawn: the row, the columns on it, and where it goes.
+/// A link wrapped onto two rows is two of these.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Spot {
-    pub line: usize,
+    pub row: usize,
     pub cols: std::ops::Range<u16>,
     pub target: Target,
 }
@@ -563,7 +623,7 @@ fn same_label(label: &str) -> String {
 /// [`render_linked`], without the links: what the tests look at.
 #[cfg(test)]
 pub fn render(source: &str, width: usize, pal: &Palette, hl: &Highlighter) -> Vec<Line<'static>> {
-    render_with(source, width, pal, hl, &[], true).0
+    render_with(source, width, pal, hl, &[], true, Layout::Page).rows
 }
 
 /// Render markdown to styled lines fitted to `width`, and say where each
@@ -573,10 +633,16 @@ pub fn render(source: &str, width: usize, pal: &Palette, hl: &Highlighter) -> Ve
 /// GitHub-flavored markdown minus the parts with no sensible terminal
 /// representation. `hl` is threaded through only for fenced code blocks.
 ///
-/// Trailing blank lines are trimmed so a note does not open with dead space at
-/// the bottom of the pane.
-pub fn render_linked(source: &str, width: usize, pal: &Palette, hl: &Highlighter) -> Rendered {
-    render_with(source, width, pal, hl, &[], true)
+/// As a page, trailing blank lines are trimmed so a note does not open with
+/// dead space at the bottom of the pane.
+pub fn render_linked(
+    lines: &[String],
+    width: usize,
+    pal: &Palette,
+    hl: &Highlighter,
+    layout: Layout,
+) -> Rendered {
+    render_with(&lines.join("\n"), width, pal, hl, &[], true, layout)
 }
 
 /// [`render_linked`], with link labels defined somewhere else in the note, see
@@ -588,6 +654,7 @@ fn render_with(
     hl: &Highlighter,
     labels: &[(String, String)],
     top: bool,
+    layout: Layout,
 ) -> Rendered {
     let width = width.max(8);
     let mut opts = Options::empty();
@@ -596,7 +663,7 @@ fn render_with(
     opts.insert(Options::ENABLE_TASKLISTS);
     opts.insert(Options::ENABLE_FOOTNOTES);
 
-    let mut r = Renderer::new(width, pal, hl);
+    let mut r = Renderer::new(width, pal, hl, layout);
     let (yaml, body) = if top {
         front_matter(source)
     } else {
@@ -605,6 +672,13 @@ fn render_with(
     if let Some(yaml) = yaml {
         r.front_matter(yaml);
     }
+    // Where each line of the body starts, to say which one an event is on: the
+    // parser counts in bytes, from where the body does.
+    let before = source[..source.len() - body.len()].matches('\n').count();
+    let starts: Vec<usize> = std::iter::once(0)
+        .chain(body.match_indices('\n').map(|(i, _)| i + 1))
+        .collect();
+    let line_of = |at: usize| before + starts.partition_point(|&s| s <= at).saturating_sub(1);
     // Adjacent text merged into one event: the parser hands over each `[`
     // and `]` of a `[[wikilink]]` on its own, and the renderer has to see the
     // link whole to draw it as one.
@@ -619,15 +693,82 @@ fn render_with(
             .map(|(_, dest)| (CowStr::from(dest.clone()), CowStr::from("")))
     };
     let parser = Parser::new_with_broken_link_callback(body, opts, Some(&mut known));
-    for event in TextMergeStream::new(parser) {
-        r.event(event);
+    for (event, range) in TextMergeWithOffset::new(parser.into_offset_iter()) {
+        let last = range.end.max(range.start + 1) - 1;
+        r.event(event, (line_of(range.start), line_of(last)));
     }
-    let (mut out, spots) = r.finish();
-    // Trim trailing blank lines so the pane does not open with dead space.
-    while out.last().is_some_and(is_blank) {
-        out.pop();
+    r.flush();
+    match layout {
+        Layout::Page => {
+            let mut out = Rendered {
+                spots: r.spots,
+                ..Rendered::default()
+            };
+            for (row, begins) in r.out.into_iter().zip(r.begins) {
+                let above = out.lines.last().map_or(0, |shown| shown.line);
+                out.push(row, begins.unwrap_or(above), begins.is_some());
+            }
+            trim_end(&mut out);
+            out
+        }
+        Layout::Lines => every_line(r, source, width, pal),
     }
-    (out, spots)
+}
+
+/// What `r` drew, with a row put in for every line of `source` that it drew
+/// nothing for, so that each has one.
+///
+/// They are the blank lines, the definition of what `[1]` links to, and the odd
+/// piece of markup alone on a line. A blank one stays blank, but for the bar of
+/// a quote it is in, and the rest are shown as they are written, and dim.
+fn every_line(r: Renderer<'_>, source: &str, width: usize, pal: &Palette) -> Rendered {
+    let source: Vec<&str> = source.split('\n').collect();
+    let mut out = Rendered::default();
+    // Where each row drawn is now.
+    let mut moved = Vec::with_capacity(r.out.len());
+    // The first line with no row yet.
+    let mut next = 0;
+    let put_in = |out: &mut Rendered, lines: std::ops::Range<usize>| {
+        for n in lines {
+            let row = if r.joined.contains(&n) {
+                Line::default()
+            } else {
+                undrawn(source.get(n).copied().unwrap_or(""), width, pal)
+            };
+            out.push(row, n, true);
+        }
+    };
+    for (row, begins) in r.out.into_iter().zip(r.begins) {
+        if let Some(n) = begins {
+            put_in(&mut out, next..n);
+            next = n + 1;
+        }
+        moved.push(out.rows.len());
+        out.push(row, next.saturating_sub(1), begins.is_some());
+    }
+    put_in(&mut out, next..source.len());
+    out.spots = r.spots;
+    for spot in &mut out.spots {
+        spot.row = moved[spot.row];
+    }
+    out
+}
+
+/// The row for a line that formatting leaves nothing of, see [`every_line`].
+fn undrawn(line: &str, width: usize, pal: &Palette) -> Line<'static> {
+    let line = tabs::expand(line, tabs::MARKDOWN, 0);
+    let mut spans = Vec::new();
+    if line.chars().all(|c| c == ' ' || c == '>') {
+        let indent = line.len() - line.trim_start().len();
+        let bars = pal.glyphs.gutter.repeat(line.matches('>').count());
+        if !bars.is_empty() {
+            spans.push(Span::raw(" ".repeat(indent)));
+            spans.push(Span::styled(bars.trim_end().to_string(), pal.dim));
+        }
+    } else {
+        spans.push(Span::styled(wrap::clip(&line, width), pal.dim));
+    }
+    Line::from(spans)
 }
 
 /// The YAML front matter at the top of a note, and the rest of it.
@@ -772,7 +913,7 @@ mod tests {
             [("1".to_string(), "https://example.com".to_string())]
         );
         let linked = |labels: &[(String, String)]| -> Vec<String> {
-            render_block(&note[..1], 40, &pal, &hl, labels, false).0[0]
+            render_block(&note[..1], 40, &pal, &hl, labels, false, Layout::Page).rows[0]
                 .spans
                 .iter()
                 .filter(|s| s.style == pal.text.patch(pal.link))
@@ -789,7 +930,7 @@ mod tests {
         let hl = Highlighter::new();
         let note = lines_of("![d][d]\n\n[d]: <docs/d.png> \"title\"");
         let labels = link_labels(&note);
-        let out = render_block(&note[..1], 40, &pal, &hl, &labels, true).0;
+        let out = render_block(&note[..1], 40, &pal, &hl, &labels, true, Layout::Page).rows;
         let text: String = out[0].spans.iter().map(|s| s.content.as_ref()).collect();
         assert!(text.contains("[image: docs/d.png]"), "{text}");
     }
@@ -808,12 +949,12 @@ mod tests {
         let note = lines_of("---\ntitle: x\n\n# a comment\ntags: [a]\n---\n\nBody");
         let got = blocks(&note);
         assert_eq!(got[0], Block { start: 0, end: 6 }, "{got:?}");
-        let top = render_block(&note[0..6], 40, &pal, &hl, &[], true).0;
+        let top = render_block(&note[0..6], 40, &pal, &hl, &[], true, Layout::Page).rows;
         assert_eq!(text(&top)[0], "---", "drawn as written: {:?}", text(&top));
         // Further down, the same three lines are a rule and a heading, the
         // way the whole note renders them.
         let mid = lines_of("---\nStatus: done\n---");
-        let alone = text(&render_block(&mid, 40, &pal, &hl, &[], false).0);
+        let alone = text(&render_block(&mid, 40, &pal, &hl, &[], false, Layout::Page).rows);
         let whole = text(&render("Intro\n\n---\nStatus: done\n---", 40, &pal, &hl));
         assert!(whole.ends_with(&alone), "{whole:?} vs {alone:?}");
     }
@@ -829,7 +970,7 @@ mod tests {
     fn a_blank_line_block_still_renders_as_a_row() {
         let pal = Palette::default();
         let hl = Highlighter::new();
-        let out = render_block(&[String::new()], 40, &pal, &hl, &[], false).0;
+        let out = render_block(&[String::new()], 40, &pal, &hl, &[], false, Layout::Page).rows;
         assert_eq!(out.len(), 1, "the gap between paragraphs is a row");
     }
 
@@ -848,8 +989,18 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         let whole = render("# Title\n\n- a\n- b\n", 40, &pal, &hl);
-        let heading = render_block(&lines_of("# Title"), 40, &pal, &hl, &[], true).0;
-        let list = render_block(&lines_of("- a\n- b"), 40, &pal, &hl, &[], false).0;
+        let heading =
+            render_block(&lines_of("# Title"), 40, &pal, &hl, &[], true, Layout::Page).rows;
+        let list = render_block(
+            &lines_of("- a\n- b"),
+            40,
+            &pal,
+            &hl,
+            &[],
+            false,
+            Layout::Page,
+        )
+        .rows;
         assert_eq!(
             text(&heading),
             text(&whole)[..2],
@@ -896,11 +1047,13 @@ mod tests {
     fn plain_text_picks_out_wikilinks_and_urls() {
         let pal = Palette::default();
         let lines = render_plain(
-            "see [[design]] at https://example.com/spec now",
+            &lines_of("see [[design]] at https://example.com/spec now"),
             80,
             &pal,
             4,
-        );
+            Layout::Page,
+        )
+        .rows;
         let linked: Vec<&str> = lines[0]
             .spans
             .iter()
@@ -913,7 +1066,14 @@ mod tests {
     #[test]
     fn a_url_does_not_swallow_the_punctuation_after_it() {
         let pal = Palette::default();
-        let lines = render_plain("go to https://example.com/x. then stop", 80, &pal, 4);
+        let lines = render_plain(
+            &lines_of("go to https://example.com/x. then stop"),
+            80,
+            &pal,
+            4,
+            Layout::Page,
+        )
+        .rows;
         let linked: Vec<&str> = lines[0]
             .spans
             .iter()
@@ -931,7 +1091,14 @@ mod tests {
     #[test]
     fn the_word_http_alone_is_not_a_link() {
         let pal = Palette::default();
-        let lines = render_plain("we discussed http and https at length", 80, &pal, 4);
+        let lines = render_plain(
+            &lines_of("we discussed http and https at length"),
+            80,
+            &pal,
+            4,
+            Layout::Page,
+        )
+        .rows;
         assert!(lines[0].spans.iter().all(|s| s.style != pal.link));
     }
 
@@ -1056,20 +1223,21 @@ mod tests {
     fn drawn(source: &str, width: usize) -> Vec<(usize, String, Target)> {
         let pal = Palette::default();
         let hl = Highlighter::new();
-        let (lines, spots) = render_linked(source, width, &pal, &hl);
-        let text: Vec<String> = lines
+        let made = render_linked(&lines_of(source), width, &pal, &hl, Layout::Page);
+        let text: Vec<String> = made
+            .rows
             .iter()
             .map(|l| l.spans.iter().map(|s| s.content.as_ref()).collect())
             .collect();
-        spots
+        made.spots
             .into_iter()
             .map(|s| {
-                let under: String = text[s.line]
+                let under: String = text[s.row]
                     .chars()
                     .skip(s.cols.start as usize)
                     .take((s.cols.end - s.cols.start) as usize)
                     .collect();
-                (s.line, under, s.target)
+                (s.row, under, s.target)
             })
             .collect()
     }
@@ -1125,5 +1293,236 @@ mod tests {
         let spots = drawn("- see [here](a.md)\n\n> and [there](b.md)", 40);
         let under: Vec<&str> = spots.iter().map(|(_, t, _)| t.as_str()).collect();
         assert_eq!(under, ["here", "there"], "{spots:?}");
+    }
+
+    /// Everything a note can be made of, and some of it made badly.
+    const NOTE: &str = "\
+---
+title: a note
+tags: [a, b]
+---
+# One
+Directly under it, with no line between.
+
+
+A paragraph that was written
+over three lines, the `last of
+them` with code going over the end.
+
+## Two
+
+- an item
+- another one, long enough that it has to go on below in any narrow pane there is
+  - nested
+
+  its second paragraph
+- [ ] to do
+
+1. first
+2. second
+
+> quoted, over
+> two lines
+>
+> > and deeper
+>
+> ```sh
+> in a quote
+> ```
+
+```rust
+fn main() {
+
+    println!(\"hi\");
+}
+```
+
+    indented code
+
+    with a gap in it
+
+| a | b |
+|---|--:|
+| 1 | 2 |
+| a much longer cell than the pane has any room for | 3 |
+
+Underlined
+==========
+
+Also
+over two
+--------
+
+***
+
+<details>
+<summary>html</summary>
+</details>
+
+<!-- a comment
+
+with a gap -->
+
+See [the spec][1] and [^n]. A hard\\
+break, and ![a picture](p.png).
+
+[1]: https://example.com/spec
+[2]: <https://example.com/other>
+
+[^n]: a footnote,
+    of two lines
+
+-
+
+#
+
+```
+left open
+";
+
+    /// The line each row begins with, if it begins one, and what it says.
+    fn line_for_line(source: &str, width: usize) -> Vec<(Option<usize>, String)> {
+        let made = render_linked(
+            &source.split('\n').map(str::to_string).collect::<Vec<_>>(),
+            width,
+            &Palette::default(),
+            &Highlighter::new(),
+            Layout::Lines,
+        );
+        assert_eq!(made.rows.len(), made.lines.len());
+        let text = |l: &Line<'_>| l.spans.iter().map(|s| s.content.as_ref()).collect();
+        made.rows
+            .iter()
+            .zip(&made.lines)
+            .map(|(row, shown)| (shown.begins.then_some(shown.line), text(row)))
+            .collect()
+    }
+
+    #[test]
+    fn every_line_of_a_note_has_one_row_to_number_and_they_are_in_order() {
+        let lines = NOTE.split('\n').count();
+        for width in [8, 20, 34, 60, 130] {
+            let numbered: Vec<usize> = line_for_line(NOTE, width)
+                .into_iter()
+                .filter_map(|(line, _)| line)
+                .collect();
+            assert_eq!(numbered, (0..lines).collect::<Vec<_>>(), "at {width}");
+        }
+        assert_eq!(line_for_line("", 40), [(Some(0), String::new())]);
+    }
+
+    #[test]
+    fn a_block_alone_is_line_for_line_what_it_is_in_the_note() {
+        // The editor draws a note a block at a time, and the pane being read
+        // all of it at once. Going in must not move anything.
+        let pal = Palette::default();
+        let hl = Highlighter::new();
+        // Less what only the whole note knows: that a comment, or code set apart
+        // by its indentation, goes on past a blank line.
+        let note = NOTE
+            .replace("comment\n\nwith", "comment\nwith")
+            .replace("code\n\n    with", "code\n    with");
+        let lines: Vec<String> = note.split('\n').map(str::to_string).collect();
+        let labels = link_labels(&lines);
+        for width in [30, 80] {
+            let mut blockwise = Vec::new();
+            for b in blocks(&lines) {
+                let block = &lines[b.start..b.end];
+                let made = render_block(
+                    block,
+                    width,
+                    &pal,
+                    &hl,
+                    &labels,
+                    b.start == 0,
+                    Layout::Lines,
+                );
+                for (row, shown) in made.rows.iter().zip(&made.lines) {
+                    let text: String = row.spans.iter().map(|s| s.content.as_ref()).collect();
+                    blockwise.push((shown.begins.then_some(b.start + shown.line), text));
+                }
+            }
+            for (alone, whole) in blockwise.iter().zip(line_for_line(&note, width)) {
+                assert_eq!(*alone, whole, "at {width}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_paragraph_keeps_its_lines_where_they_fit_and_flows_where_they_do_not() {
+        let note = "the first line of it\nand the second one\nthird";
+        let row = |line: Option<usize>, text: &str| (line, text.to_string());
+        assert_eq!(
+            line_for_line(note, 40),
+            [
+                row(Some(0), "the first line of it"),
+                row(Some(1), "and the second one"),
+                row(Some(2), "third"),
+            ]
+        );
+        // Too narrow for them: the rest of one and the start of the next share
+        // a row, and the number is beside the row where the line starts.
+        assert_eq!(
+            line_for_line(note, 16),
+            [
+                row(Some(0), "the first line"),
+                row(Some(1), "of it and the"),
+                row(Some(2), "second one third"),
+            ]
+        );
+    }
+
+    #[test]
+    fn what_draws_nothing_as_a_page_still_has_its_line() {
+        let drawn = |note: &str| -> Vec<String> {
+            line_for_line(note, 40)
+                .into_iter()
+                .map(|(_, t)| t)
+                .collect()
+        };
+        // A code block's fences, the first with its language.
+        assert_eq!(drawn("```sh\nls\n```"), ["│ sh", "│ ls", "│"]);
+        // Where a reference goes, and as many blank lines as there are.
+        assert_eq!(
+            drawn("[a][1]\n\n\n[1]: https://x.org"),
+            ["a", "", "", "[1]: https://x.org"]
+        );
+        // The line that makes a heading of the one above it is its rule, and a
+        // blank line in a quote keeps the quote's bar.
+        assert_eq!(
+            drawn("Title\n---\n> a\n>\n> b"),
+            ["Title", "─────", "│ a", "│", "│ b"]
+        );
+        // None of which a page has.
+        assert_eq!(plain("```sh\nls\n```", 40), ["│ ls"]);
+        assert_eq!(plain("[a][1]\n\n\n[1]: https://x.org", 40), ["a"]);
+    }
+
+    #[test]
+    fn a_link_is_still_where_its_text_is_once_rows_are_put_in_above_it() {
+        let lines = lines_of("```\ncode\n```\n\n\nsee [the plan](plan.md)");
+        let made = render_linked(
+            &lines,
+            40,
+            &Palette::default(),
+            &Highlighter::new(),
+            Layout::Lines,
+        );
+        assert_eq!(made.spots.len(), 1);
+        assert_eq!((made.spots[0].row, made.spots[0].cols.clone()), (5, 4..12));
+    }
+
+    #[test]
+    fn plain_text_is_numbered_by_the_line_and_keeps_its_last_blank_ones() {
+        let text = lines_of("one\n\na line too long for it\n\n");
+        let made = render_plain(&text, 12, &Palette::default(), 4, Layout::Lines);
+        let begins: Vec<Option<usize>> = made
+            .lines
+            .iter()
+            .map(|s| s.begins.then_some(s.line))
+            .collect();
+        assert_eq!(begins, [Some(0), Some(1), Some(2), None, Some(3)]);
+        let page = render_plain(&text, 12, &Palette::default(), 4, Layout::Page);
+        assert_eq!(page.rows.len(), 4, "a page ends with its last word");
     }
 }

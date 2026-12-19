@@ -611,6 +611,7 @@ impl App {
             .iter()
             .find(|pane| pane.pinned == Some(id))
             .and_then(|pane| pane.text.as_ref())
+            .filter(|text| !text.page)
             .map(|text| usize::from(text.area.height));
         if let Some(rows) = lines {
             return self.in_pinned(id, |ed| ed.scroll_line(down, rows));

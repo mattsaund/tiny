@@ -179,7 +179,9 @@ pub struct Config {
     /// 0.15 - 0.5. Its own, since it holds paths and buttons and the browser
     /// names, and they were one setting before 0.8.1.
     pub git_width: f32,
-    /// Number the lines of a file being edited.
+    /// Number the lines of a file, of any kind, being read or edited. With
+    /// this off, markdown is drawn as a page, its paragraphs filled to the
+    /// width of the pane, see [`crate::text::markdown::Layout`].
     pub line_numbers: bool,
     /// Beside the numbers, mark the lines changed since the last commit,
     /// see `app::gutter`.
