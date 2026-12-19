@@ -173,25 +173,41 @@ fn answering_no_to_saving_quits_without_writing() {
 }
 
 #[test]
+fn saving_and_quitting_need_no_key_a_terminal_might_keep() {
+    let (td, mut app) = fixture();
+    command(&mut app, "save");
+    assert_eq!(app.status, "nothing to save");
+    with_unsaved_work(&mut app);
+    command(&mut app, "quit");
+    assert!(!app.should_quit, "the same question Ctrl+Q asks");
+    assert!(matches!(app.mode, Mode::Confirm(_)));
+    app.on_key(k(KeyCode::Esc));
+    command(&mut app, "save");
+    assert_eq!(app.status, "saved main.py");
+    assert!(
+        fs::read_to_string(td.path().join("src/main.py"))
+            .unwrap()
+            .starts_with('x')
+    );
+    command(&mut app, "quit");
+    assert!(app.should_quit);
+}
+
+#[test]
 fn a_save_that_fails_on_the_way_out_keeps_tiny_open() {
     let (td, mut app) = fixture();
     with_unsaved_work(&mut app);
     // A file nobody can write to, which is the case where quitting anyway
-    // would throw the work away without ever having saved it.
+    // would throw the work away without ever having saved it. Not one that is
+    // only marked so, which is nothing to root: its place has been taken.
     let file = td.path().join("src/main.py");
-    let mut perms = fs::metadata(&file).unwrap().permissions();
-    perms.set_readonly(true);
-    fs::set_permissions(&file, perms).unwrap();
+    fs::remove_file(&file).unwrap();
+    fs::create_dir(&file).unwrap();
 
     app.on_key(ctrl('q'));
     app.on_key(ch('y'));
 
     let after = joined(&mut app);
-    // Restore before asserting, so a failure still leaves a removable temp dir.
-    let mut perms = fs::metadata(&file).unwrap().permissions();
-    #[allow(clippy::permissions_set_readonly_false)]
-    perms.set_readonly(false);
-    fs::set_permissions(&file, perms).unwrap();
 
     assert!(!app.should_quit, "still open, in {after}");
     assert!(

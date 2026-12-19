@@ -17,12 +17,16 @@
 //! - **macOS:** `pbcopy` and `pbpaste`, which every Mac has.
 //! - **Linux and the BSDs:** `wl-copy` and `wl-paste` under Wayland, `xclip`
 //!   or `xsel` under X. Whichever is installed.
+//! - **Inside tmux:** tmux, which keeps the text for its own pastes and hands
+//!   it on to the terminal around it, on this machine or another. It is asked
+//!   with a command, because as it comes it does not listen to a program in it
+//!   that asks the way a terminal is asked.
 //! - **Anywhere else**, including over SSH: the terminal itself, with the
 //!   escape sequence (OSC 52) that asks it to set the clipboard. Most
 //!   terminals do it (kitty, WezTerm, foot, Alacritty, iTerm2, Windows
-//!   Terminal, tmux with `set-clipboard on`) and the rest ignore it. There is
-//!   no reading the clipboard back this way, so a paste there is tiny's own
-//!   copy, or the terminal's paste key.
+//!   Terminal, GNU screen if it is handed over wrapped) and the rest ignore
+//!   it. There is no reading the clipboard back this way, so a paste there is
+//!   tiny's own copy, or the terminal's paste key.
 //!
 //! The tests never touch any of it: a clipboard made with `system` false is
 //! tiny's own alone, so running them does not overwrite what the person
@@ -147,6 +151,14 @@ mod programs {
                 &["xsel", "--clipboard", "--output"],
             ));
         }
+        if std::env::var_os("TMUX").is_some() {
+            // `-w` is the handing on, which tmux has had since 3.2. An older
+            // one refuses it, and is asked the way a terminal is.
+            out.push((
+                &["tmux", "load-buffer", "-w", "-"],
+                &["tmux", "save-buffer", "-"],
+            ));
+        }
         out
     }
 
@@ -220,10 +232,24 @@ mod programs {
 /// Written straight to the terminal between frames: it moves no cursor and
 /// draws nothing, so the screen is none the wiser.
 fn osc52(text: &str) {
-    let seq = format!("\x1b]52;c;{}\x07", base64(text.as_bytes()));
+    let mut seq = format!("\x1b]52;c;{}\x07", base64(text.as_bytes()));
+    if std::env::var_os("STY").is_some() && std::env::var_os("TMUX").is_none() {
+        seq = through_screen(&seq);
+    }
     let mut out = std::io::stdout();
     let _ = out.write_all(seq.as_bytes());
     let _ = out.flush();
+}
+
+/// `seq` for the terminal around GNU screen, which keeps what it does not know
+/// to itself unless it is wrapped up as something to pass on. It passes on only
+/// so much at a time, so a long one goes in pieces, which arrive as one.
+fn through_screen(seq: &str) -> String {
+    const PIECE: usize = 240;
+    seq.as_bytes()
+        .chunks(PIECE)
+        .map(|piece| format!("\x1bP{}\x1b\\", String::from_utf8_lossy(piece)))
+        .collect()
 }
 
 /// Standard base64, with padding: what OSC 52 carries.
@@ -326,6 +352,19 @@ mod win {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_goes_through_screen_arrives_whole_at_the_terminal_around_it() {
+        let seq = format!("\x1b]52;c;{}\x07", "QUJD".repeat(200));
+        let wrapped = through_screen(&seq);
+        let pieces: Vec<&str> = wrapped
+            .split_terminator("\x1b\\")
+            .map(|piece| piece.strip_prefix("\x1bP").expect("each is wrapped"))
+            .collect();
+        assert!(pieces.len() > 1, "in more than one piece");
+        assert!(pieces.iter().all(|piece| piece.len() <= 240));
+        assert_eq!(pieces.concat(), seq);
+    }
 
     #[test]
     fn base64_is_the_standard_kind() {

@@ -5,7 +5,7 @@
 .\"
 .\" A test in src/main.rs reads this against the keymap and the options, so a
 .\" key or an option that changes without changing here fails the build.
-.TH TINY 1 2026-12-16 "tiny 0.9.1" "User Commands"
+.TH TINY 1 2026-12-18 "tiny 0.9.2" "User Commands"
 .SH NAME
 tiny \- an IDE, text editor, knowledge manager and file browser in the \%terminal
 .SH SYNOPSIS
@@ -127,6 +127,12 @@ Save. With a folder selected in the browser, save every file in it.
 .TP
 .B Ctrl+Q
 Quit. tiny asks first if anything is unsaved.
+.IP
+A terminal that keeps these two to itself, as GNU screen does unless told
+otherwise, still passes on
+.B *save
+and
+.BR *quit .
 .TP
 .B "Ctrl+F, /"
 Search the project.
@@ -404,3 +410,27 @@ The marks follow the file as it is typed, saved or not, and go once it is
 committed.
 .B "*set line_marks false"
 turns them off.
+.SH TERMINALS
+tiny looks at the terminal it is in and uses what it has, over ssh, inside
+tmux, and on the console of a system with no desktop.
+Lines, arrows and bullets come from all of Unicode, or from what the one font
+of a console has, or, in a terminal that does not read UTF-8, from a VT100.
+In one of those a letter with an accent is shown without it, and what has no
+likeness as a question mark; the file keeps what is in it.
+A terminal on a serial line, which the system cannot say the size of, is asked.
+.PP
+Where the guess is wrong,
+.B "*set glyphs"
+takes
+.BR unicode ", " console ", " vt100 " or " ascii ,
+and
+.B "*set colors"
+takes
+.BR truecolor ", " 256 ", " 16 " or " none .
+With
+.B NO_COLOR
+set, tiny uses none.
+.PP
+Ctrl+N opens its window in the terminal named by
+.BR TERMINAL ,
+where that is set, on Linux and the BSDs.

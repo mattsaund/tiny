@@ -1,18 +1,21 @@
 #!/bin/sh
-# Install tiny on Linux or macOS.
+# Install tiny on Linux, macOS, FreeBSD, OpenBSD, NetBSD, or anything like them.
 #
 #   curl -fsSL https://raw.githubusercontent.com/mattsaund/tiny/main/install.sh | sh
 #
-# It downloads the ready-made binary from the latest GitHub release, for macOS
-# or Linux, Intel or ARM. Only when there is none for this machine, or it will
-# not run here, or this is run from inside a checkout, does it build from
-# source, fetching the source itself when piped from the web.
+# A BSD comes without curl, and with a program of its own that does the same:
+# `fetch -qo -` on FreeBSD and DragonFly, `ftp -Vo -` on OpenBSD and NetBSD.
+#
+# It downloads the ready-made binary from the latest GitHub release, where
+# there is one for the machine. Only when there is none, or it will not run
+# here, or this is run from inside a checkout, does it build from source,
+# fetching the source itself when piped from the web.
 #
 # It puts tiny in the applications menu, with its icon, among the programs a
 # file manager offers for text files. Then it offers what tiny reaches for
 # while it runs (git for the git window, ffmpeg for video and audio details,
-# xdg-utils to open files on Linux) with the system's own package manager, in
-# one question. tiny runs without them.
+# xdg-utils to open files on a desktop) with the system's own package manager,
+# in one question. tiny runs without them.
 #
 # Override anything with the environment:
 #   TINY_REPO=...         git URL to clone
@@ -28,6 +31,31 @@ REF="${TINY_REF:-main}"
 PREFIX="${TINY_PREFIX:-$HOME/.local/bin}"
 
 have() { command -v "$1" >/dev/null 2>&1; }
+
+SYSTEM="$(uname -s)"
+
+# What there is to fetch with: curl, the program the BSD came with, or wget.
+# `fetch` and `ftp` are other programs altogether anywhere else.
+case "$SYSTEM" in
+    FreeBSD|DragonFly|MidnightBSD) fetchers="curl fetch wget" ;;
+    OpenBSD|NetBSD) fetchers="curl ftp wget" ;;
+    *) fetchers="curl wget" ;;
+esac
+FETCHER=""
+for f in $fetchers; do
+    if have "$f"; then FETCHER=$f; break; fi
+done
+
+# Write what is at the address `$1` to standard output.
+download() {
+    case "$FETCHER" in
+        curl) curl -fsSL "$1" ;;
+        fetch) fetch -q -o - "$1" ;;
+        ftp) ftp -V -o - "$1" ;;
+        wget) wget -q -O - "$1" ;;
+        *) return 1 ;;
+    esac
+}
 
 # --- the readout ---------------------------------------------------------------
 #
@@ -232,7 +260,7 @@ MENU=""
 
 put_desktop() {
     [ -d "$1" ] || return 0
-    case "$(uname -s)" in
+    case "$SYSTEM" in
         Darwin) put_app "$1" ;;
         *) put_menu_entry "$1" ;;
     esac
@@ -467,9 +495,17 @@ EOF
 # --- the system's package manager ---------------------------------------------
 
 # The package manager this system has, by the name of its command: the
-# distribution's own first, Homebrew last. Nothing when there is none.
+# system's own first, Homebrew last. Nothing when there is none. Termux has
+# apt too, but its `pkg` is the one that knows there is no root on a phone.
 package_manager() {
-    for pm in apt-get dnf pacman zypper apk brew; do
+    case "$SYSTEM" in
+        FreeBSD|DragonFly) managers="pkg" ;;
+        OpenBSD) managers="pkg_add" ;;
+        NetBSD) managers="pkgin" ;;
+        *) managers="apt-get dnf pacman zypper apk xbps-install emerge eopkg pkgin brew" ;;
+    esac
+    [ -z "${TERMUX_VERSION:-}" ] || managers="pkg"
+    for pm in $managers; do
         if have "$pm"; then
             echo "$pm"
             return 0
@@ -477,15 +513,23 @@ package_manager() {
     done
 }
 
-# Run a command as root: directly when we are, through sudo when we are not.
-# sudo asks for its password on the terminal, which works piped from the web.
+# Run a command as root: directly when we are, and when we are not, through
+# sudo, or OpenBSD's doas if it has been set up, or su, which every system has.
+# Each asks for its password on the terminal, which works piped from the web.
 as_root() {
-    if [ "$(id -u)" -eq 0 ]; then
+    if [ "$(id -u)" -eq 0 ] || [ -n "${TERMUX_VERSION:-}" ]; then
         "$@"
     elif have sudo; then
         sudo "$@"
+    elif have doas && [ -f /etc/doas.conf ]; then
+        doas "$@"
+    elif have su; then
+        say "installing needs root's password"
+        # One string for root's shell, of words that are ours: commands,
+        # options and the names of packages.
+        su root -c "$*" </dev/tty
     else
-        say "installing needs root, and there is no sudo"
+        say "installing needs root, and there is no sudo, doas or su"
         return 1
     fi
 }
@@ -498,6 +542,15 @@ package_name() {
         apt-get:cc) echo build-essential ;;
         pacman:cc) echo base-devel ;;
         apk:cc) echo build-base ;;
+        pkg:cc) echo clang ;;
+        emerge:git) echo dev-vcs/git ;;
+        emerge:ffmpeg) echo media-video/ffmpeg ;;
+        emerge:xdg-utils) echo x11-misc/xdg-utils ;;
+        pkgin:git) echo git-base ;;
+        # One package for every version, and the newest wanted.
+        pkgin:ffmpeg)
+            pkgin avail 2>/dev/null | sed -n 's/^\(ffmpeg[0-9][0-9]*\)-[0-9].*/\1/p' \
+                | sort -t g -k 2n | tail -n 1 ;;
         *:cc) echo gcc ;;
         *) echo "$2" ;;
     esac
@@ -516,6 +569,12 @@ install_packages() {
         pacman) as_root pacman -S --needed --noconfirm $names ;;
         zypper) as_root zypper --non-interactive install $names ;;
         apk) as_root apk add $names ;;
+        xbps-install) as_root xbps-install -Sy $names ;;
+        emerge) as_root emerge --ask=n $names ;;
+        eopkg) as_root eopkg install -y $names ;;
+        pkg) as_root pkg install -y $names ;;
+        pkg_add) as_root pkg_add -I $names ;;
+        pkgin) as_root pkgin -y install $names ;;
         # Homebrew refuses to run as root, and does not need to.
         brew) brew install $names ;;
         *) return 1 ;;
@@ -529,7 +588,7 @@ install_packages() {
 #
 #   git        the git window
 #   ffprobe    the size and length of a video or a song (part of ffmpeg)
-#   xdg-open   handing a picture or a PDF to the desktop (Linux)
+#   xdg-open   handing a picture or a PDF to the desktop (but on a Mac)
 #
 # A no, or no way to install them, leaves tiny working without them. Not asked
 # again when tiny is updating itself: that was answered when it was installed.
@@ -539,7 +598,7 @@ offer_extras() {
 '
     missing=""
     why=""
-    if [ "$(uname -s)" = Darwin ]; then
+    if [ "$SYSTEM" = Darwin ]; then
         # The git a fresh Mac has is a stand-in that asks for Apple's command
         # line tools, so their presence is the question to ask.
         if ! xcode-select -p >/dev/null 2>&1 && ! [ -x /opt/homebrew/bin/git ] \
@@ -597,7 +656,7 @@ finish() {
     # It is offered for text files, never made the program for them: that
     # is the person's to choose, once, and here is how.
     if [ -n "$MENU" ]; then
-        if [ "$(uname -s)" = Darwin ]; then
+        if [ "$SYSTEM" = Darwin ]; then
             say "tiny is in Launchpad. To open text files with it, Get Info on one,"
             say "choose tiny under Open with, then Change All."
         else
@@ -616,7 +675,10 @@ finish() {
             case "${SHELL##*/}" in
                 fish) say "  fish_add_path $PREFIX" ;;
                 zsh)  say "  echo 'export PATH=\"$PREFIX:\$PATH\"' >> ~/.zshrc" ;;
-                *)    say "  echo 'export PATH=\"$PREFIX:\$PATH\"' >> ~/.bashrc" ;;
+                bash) say "  echo 'export PATH=\"$PREFIX:\$PATH\"' >> ~/.bashrc" ;;
+                csh|tcsh) say "  echo 'set path = ($PREFIX \$path)' >> ~/.cshrc" ;;
+                # sh and ksh, which is what the BSDs give a new user.
+                *)    say "  echo 'export PATH=\"$PREFIX:\$PATH\"' >> ~/.profile" ;;
             esac
             say ""
             say "then run:  tiny ~/notes"
@@ -637,8 +699,16 @@ machine_name() {
     case "$1" in
         x86_64-unknown-linux-gnu) echo "Linux (x86_64)" ;;
         aarch64-unknown-linux-gnu) echo "Linux (arm64)" ;;
+        x86_64-unknown-linux-musl) echo "any Linux (x86_64)" ;;
+        aarch64-unknown-linux-musl) echo "any Linux (arm64)" ;;
+        arm-unknown-linux-musleabihf) echo "any Linux (32-bit ARM)" ;;
+        i686-unknown-linux-musl) echo "any Linux (32-bit Intel)" ;;
+        riscv64gc-unknown-linux-musl) echo "any Linux (RISC-V)" ;;
         x86_64-apple-darwin) echo "macOS (Intel)" ;;
         aarch64-apple-darwin) echo "macOS (Apple silicon)" ;;
+        x86_64-unknown-freebsd) echo "FreeBSD (x86_64)" ;;
+        x86_64-unknown-openbsd) echo "OpenBSD (x86_64)" ;;
+        x86_64-unknown-netbsd) echo "NetBSD (x86_64)" ;;
         *) echo "$1" ;;
     esac
 }
@@ -646,11 +716,11 @@ machine_name() {
 # Fetch `$1` into the file `$2`, which the server said is `$3` bytes, the bar
 # going from `$4` to `$5` percent as it arrives.
 #
-# curl's own meter would be a second bar, so curl works quietly and a watcher
-# in the background measures the file as it grows. It stops when told, and on
+# The fetcher's own meter would be a second bar, so it works quietly and a
+# watcher in the background measures the file as it grows. It stops when told, and on
 # its own should the installer be gone without telling it: a shell runs a
 # background job deaf to Ctrl+C, and it would go on drawing over the prompt.
-fetch() {
+fetch_file() {
     progress "$4" "downloading tiny"
     if [ -n "$BAR" ] && [ "$3" -gt 0 ]; then
         (
@@ -664,7 +734,7 @@ fetch() {
         WATCHER=$!
     fi
     status=0
-    curl -fsSL "$1" -o "$2" 2>/dev/null || status=$?
+    download "$1" > "$2" 2>/dev/null || status=$?
     if [ -n "$WATCHER" ]; then
         kill "$WATCHER" 2>/dev/null || true
         wait "$WATCHER" 2>/dev/null || true
@@ -674,46 +744,85 @@ fetch() {
     progress "$5" "downloading tiny"
 }
 
-# The release's binary, put in place with its manual page and its place in
-# the menu.
+# Whether this Linux has GNU's C library, by the program that loads it.
+has_glibc() {
+    for loader in /lib64/ld-linux* /lib/ld-linux* /lib/*/ld-linux*; do
+        [ ! -e "$loader" ] || return 0
+    done
+    return 1
+}
+
+# The releases' names for this machine, the best first. Linux has two: one for
+# the C library nearly every distribution has, and one that needs no library at
+# all, for the rest, like Alpine, and for one too old for the first.
+targets() {
+    case "$(uname -m)" in
+        arm64|aarch64|evbarm) arch=aarch64 ;;
+        x86_64|amd64) arch=x86_64 ;;
+        armv[678]*) arch=arm ;;
+        i?86) arch=i686 ;;
+        riscv64) arch=riscv64gc ;;
+        *) return 0 ;;
+    esac
+    case "$SYSTEM:$arch" in
+        Darwin:*) echo "$arch-apple-darwin" ;;
+        Linux:x86_64|Linux:aarch64)
+            ! has_glibc || echo "$arch-unknown-linux-gnu"
+            echo "$arch-unknown-linux-musl" ;;
+        Linux:arm) echo arm-unknown-linux-musleabihf ;;
+        Linux:*) echo "$arch-unknown-linux-musl" ;;
+        FreeBSD:*) echo "$arch-unknown-freebsd" ;;
+        OpenBSD:*) echo "$arch-unknown-openbsd" ;;
+        NetBSD:*) echo "$arch-unknown-netbsd" ;;
+    esac
+}
+
+# The first of this machine's builds that there is and that runs here.
+prebuilt() {
+    for target in $(targets); do
+        ! install_build "$target" || return 0
+    done
+    return 1
+}
+
+# The release's binary for `$1`, put in place with its manual page and its
+# place in the menu.
 #
 # A Linux binary is linked against the C library of the system that built it,
 # and will not start on an older one, or on a different one, like Alpine's musl.
-# So it is asked its version before it replaces anything, and a binary that
-# cannot answer is a reason to build instead.
+# OpenBSD changes its own with every release, so a binary is for the one it was
+# built on. So it is asked its version before it replaces anything, and a
+# binary that cannot answer is a reason to try another, or to build instead.
 #
 # Not when asked to build, and not for a branch: a branch today is not what any
 # release was. A version tag names its release exactly, and `main` means the
 # newest one.
-prebuilt() {
+install_build() {
+    target=$1
     [ -z "${TINY_FROM_SOURCE:-}" ] || return 1
     case "$REF" in
         main) release=latest/download ;;
         v[0-9]*) release="download/$REF" ;;
         *) return 1 ;;
     esac
-    have curl || return 1
-    case "$(uname -s)" in
-        Darwin) os=apple-darwin; menu="tiny.app" ;;
-        Linux) os=unknown-linux-gnu; menu="the applications menu" ;;
-        *) return 1 ;;
+    [ -n "$FETCHER" ] || return 1
+    case "$SYSTEM" in
+        Darwin) menu="tiny.app" ;;
+        *) menu="the applications menu" ;;
     esac
-    case "$(uname -m)" in
-        arm64|aarch64) arch=aarch64 ;;
-        x86_64|amd64) arch=x86_64 ;;
-        *) return 1 ;;
-    esac
-    slug=${REPO#https://github.com/}
-    slug=${slug%.git}
-    case "$slug" in *://*|*/*/*) return 1 ;; */*) ;; *) return 1 ;; esac
-    target="$arch-$os"
+    slug=$(github_slug)
+    [ -n "$slug" ] || return 1
     file="tiny-$target.tar.gz"
     url="https://github.com/$slug/releases/$release/$file"
     dir="$(temp_dir)" || return 1
     progress 0 "finding the release"
     # Asked for first, without the file: how big it is, for the bar, and which
-    # version `latest` is, which GitHub says on the way to it.
-    head=$(curl -fsSLI "$url" 2>/dev/null | tr -d '\r') || head=""
+    # version `latest` is, which GitHub says on the way to it. Only curl asks
+    # that much. Without it the bar waits, and the version is said at the end.
+    head=""
+    if [ "$FETCHER" = curl ]; then
+        head=$(curl -fsSLI "$url" 2>/dev/null | tr -d '\r') || head=""
+    fi
     size=$(printf '%s\n' "$head" \
         | awk 'tolower($1) == "content-length:" { n = $2 } END { print n + 0 }')
     tag=$(printf '%s\n' "$head" | awk 'tolower($1) == "location:" \
@@ -727,8 +836,8 @@ prebuilt() {
         say "downloading tiny for $(machine_name "$target")"
         say "  from https://github.com/$slug/releases/$release"
     fi
-    if ! fetch "$url" "$dir/tiny.tar.gz" "$size" 0 80; then
-        say "none published for it, so building from source instead"
+    if ! fetch_file "$url" "$dir/tiny.tar.gz" "$size" 0 80; then
+        say "none published for it"
         drop_bar
         rm -rf "$dir"
         return 1
@@ -736,7 +845,7 @@ prebuilt() {
     say "  $file, $(bytes "$(size_of "$dir/tiny.tar.gz")")"
     progress 82 "unpacking"
     if ! tar -xzf "$dir/tiny.tar.gz" -C "$dir" tiny 2>/dev/null; then
-        say "could not unpack it, so building instead"
+        say "could not unpack it"
         drop_bar
         rm -rf "$dir"
         return 1
@@ -744,7 +853,7 @@ prebuilt() {
     say "unpacked $file"
     progress 85 "checking that it runs"
     if ! runs=$("$dir/tiny" --version 2>/dev/null); then
-        say "it does not run on this system, so building from source instead"
+        say "it does not run on this system"
         drop_bar
         rm -rf "$dir"
         return 1
@@ -771,6 +880,17 @@ prebuilt() {
     end_bar
 }
 
+# `owner/name` on GitHub of what is being installed, or nothing if it is kept
+# somewhere else.
+github_slug() {
+    slug=${REPO#https://github.com/}
+    slug=${slug%.git}
+    case "$slug" in
+        *://*|*/*/*) ;;
+        */*) echo "$slug" ;;
+    esac
+}
+
 # Running from inside a checkout means "build this", so a checkout never
 # downloads.
 if ! { [ -f "./Cargo.toml" ] && grep -q 'name = "tiny"' ./Cargo.toml 2>/dev/null; } \
@@ -778,6 +898,7 @@ if ! { [ -f "./Cargo.toml" ] && grep -q 'name = "tiny"' ./Cargo.toml 2>/dev/null
     finish
     exit 0
 fi
+say "building tiny from source"
 
 # --- a compiler -------------------------------------------------------------
 #
@@ -786,7 +907,7 @@ fi
 # the tools it is a stub, and the build fails at the very end, after every
 # crate has compiled, with "invalid active developer path". So ask before
 # building, and install them the way macOS itself offers to.
-if [ "$(uname -s)" = Darwin ] \
+if [ "$SYSTEM" = Darwin ] \
     && ! { dev=$(xcode-select -p 2>/dev/null) && [ -d "$dev" ]; }; then
     say "Building tiny needs Apple's command line tools: the compiler and linker"
     say "macOS installs on request. They are a free download from Apple and"
@@ -799,8 +920,13 @@ fi
 # Linux links with its C compiler too, and tiny compiles a little C of its
 # own: Lua, for plugins. A minimal system often has none, and the build would
 # fail at the first crate that needs it.
-if [ "$(uname -s)" != Darwin ] && ! { have cc || have gcc || have clang; }; then
+if [ "$SYSTEM" != Darwin ] && ! { have cc || have gcc || have clang; }; then
     say "Building tiny needs a C compiler, and this system has none."
+    # OpenBSD and NetBSD bring theirs, in a part of the system that can be
+    # left out when it is installed. It is no package.
+    case "$SYSTEM" in
+        OpenBSD|NetBSD) die "add the system's comp set, then run this again" ;;
+    esac
     pm=$(package_manager)
     [ -n "$pm" ] || die "install gcc (or clang) with your package manager, then run this again"
     say "Install one with $pm now?"
@@ -813,6 +939,15 @@ fi
 if ! have cargo; then
     if [ -x "$HOME/.cargo/bin/cargo" ]; then
         PATH="$HOME/.cargo/bin:$PATH"
+    elif [ "$SYSTEM" != Linux ] && [ "$SYSTEM" != Darwin ] || [ -n "${TERMUX_VERSION:-}" ]; then
+        # rustup does not know every one of these systems, and their own
+        # packages have a Rust patched to work there.
+        say "tiny is written in Rust, and cargo is not installed."
+        pm=$(package_manager)
+        [ -n "$pm" ] || die "install the rust package, then run this again"
+        say "Install the rust package with $pm now?"
+        ask || die "cargo is required: install the rust package, then run this again"
+        install_packages "$pm" rust || die "could not install Rust"
     else
         say "tiny is written in Rust, and cargo is not installed."
         say "Install the Rust toolchain now? It goes in ~/.rustup and ~/.cargo,"
@@ -820,12 +955,12 @@ if ! have cargo; then
         # command substitution, so this line used to *run* the uninstaller.
         say "and 'rustup self uninstall' removes it again."
         ask || die "cargo is required: see https://rustup.rs"
-        have curl || die "curl is required to fetch rustup"
+        [ -n "$FETCHER" ] || die "curl is required to fetch rustup"
         progress 0 "installing Rust"
         say "installing Rust with rustup"
         # Into the readout, a line a step. Not writing to a terminal, rustup
         # draws no bars of its own, and the readout's is the only one.
-        { curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
+        { download https://sh.rustup.rs \
             | sh -s -- -y --profile minimal --default-toolchain stable; } 2>&1 | lines
         PATH="$HOME/.cargo/bin:$PATH"
     fi
@@ -838,15 +973,24 @@ if [ -f "./Cargo.toml" ] && grep -q 'name = "tiny"' ./Cargo.toml 2>/dev/null; th
     SRC="$(pwd)"
     say "building from $SRC"
 else
-    have git || die "git is required to fetch the source"
     SRC="$(temp_dir)" || die "could not make a temporary directory"
     SRC_IS_TEMP=1
     progress 1 "fetching the source"
     say "fetching the source: $REPO ($REF)"
-    git clone --depth 1 --branch "$REF" "$REPO" "$SRC" >/dev/null 2>&1 \
-        || die "could not clone $REPO"
-    commit=$(git -C "$SRC" log -1 --oneline --no-decorate 2>/dev/null) || commit=""
-    [ -z "$commit" ] || say "  at $commit"
+    if have git; then
+        git clone --depth 1 --branch "$REF" "$REPO" "$SRC" >/dev/null 2>&1 \
+            || die "could not clone $REPO"
+        commit=$(git -C "$SRC" log -1 --oneline --no-decorate 2>/dev/null) || commit=""
+        [ -z "$commit" ] || say "  at $commit"
+    else
+        # The same files as an archive, which GitHub makes of any branch or
+        # tag: all in one folder, whose name is left off.
+        slug=$(github_slug)
+        [ -n "$slug" ] && [ -n "$FETCHER" ] || die "git is required to fetch the source"
+        download "https://github.com/$slug/archive/$REF.tar.gz" > "$SRC/source.tar.gz" 2>/dev/null \
+            && (cd "$SRC" && tar -xzf source.tar.gz && rm source.tar.gz && mv ./*/* .) 2>/dev/null \
+            && [ -f "$SRC/Cargo.toml" ] || die "could not fetch $REPO"
+    fi
 fi
 
 # --- build ------------------------------------------------------------------
@@ -899,9 +1043,7 @@ watch_build() {
                 # build is. The end is near once every crate but the last
                 # few has started: what is left is mostly tiny itself,
                 # compiled last and linked whole, which takes a while and
-                # writes nothing. The count is only near, as `cargo
-                # install` picks the newest versions it may, and they need
-                # a crate or two more or fewer than the lockfile's.
+                # writes nothing.
                 if [ "$TOTAL" -le 0 ]; then
                     progress 4 "compiling $name"
                 elif [ "$n" -ge $(( TOTAL - 2 )) ]; then
@@ -947,8 +1089,15 @@ case "$TOTAL" in ''|*[!0-9]*|0) TOTAL=0 ;; esac
 # is given a root of its own, thrown away afterwards, and the binary is moved to
 # where it was asked for. Handing it the prefix's parent instead only put the
 # binary in the prefix when the prefix happened to be called `bin`.
+#
+# `--locked` builds the versions of every crate that tiny was tested with,
+# rather than whichever are newest today.
+#
+# A BSD gives a program less memory than it may ask for, and NetBSD's quarter of
+# a gigabyte is not enough to compile tiny in, so it is asked for, first.
 build() {
-    { cargo install --path "$SRC" --bin tiny --root "$ROOT" 2>&1 \
+    { ulimit -d "$(ulimit -H -d)"; } 2>/dev/null || true
+    { cargo install --locked --path "$SRC" --bin tiny --root "$ROOT" 2>&1 \
         || echo "tiny-install-failed"; } | watch_build
 }
 
@@ -962,7 +1111,7 @@ put_in_place "$ROOT/bin/tiny" || die "could not put tiny in $PREFIX"
 say "installed $PREFIX/tiny ($(bytes "$(size_of "$PREFIX/tiny")"))"
 progress 97 "the manual page"
 put_man "$SRC/docs/tiny.1"
-case "$(uname -s)" in
+case "$SYSTEM" in
     Darwin) progress 98 "tiny.app" ;;
     *) progress 98 "the applications menu" ;;
 esac

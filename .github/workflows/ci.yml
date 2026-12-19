@@ -1,10 +1,11 @@
-# The three platforms tiny claims to run on, on every push.
+# Every system tiny claims to run on, on every push.
 #
 # The claim is the point. tiny is developed on Linux, so "it works on Windows
-# and macOS" is otherwise a thing nobody has watched happen, and the ways it
-# breaks are exactly the ones a Linux machine cannot show you: a `\` where a `/`
-# was expected, a temp directory that is a symlink, a short name like
-# `RUNNER~1`, a shell that turns stderr into an error.
+# and macOS", or on a BSD, is otherwise a thing nobody has watched happen, and
+# the ways it breaks are exactly the ones a Linux machine cannot show you: a `\`
+# where a `/` was expected, a temp directory that is a symlink, a short name
+# like `RUNNER~1`, a shell that turns stderr into an error, a system that will
+# not say where the program it is running is.
 name: ci
 
 on:
@@ -80,6 +81,121 @@ jobs:
         env:
           RUSTDOCFLAGS: -D warnings
         run: cargo doc --locked --no-deps --document-private-items
+
+  # The systems GitHub has no machine for, each booted whole in a virtual one:
+  # the BSDs, and illumos. The same tests as everywhere, built by the Rust in
+  # the system's own packages, which is the one `install.sh` would build with
+  # there; inside tmux and GNU screen too; and then the installer.
+  #
+  # As root, which is who the machines are: it is also the one place the tests
+  # find out that root can write to what is marked read-only.
+  elsewhere:
+    name: test on ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: FreeBSD
+            os: freebsd
+            version: '15.1'
+            packages: pkg install -y rust git tmux screen
+          - name: FreeBSD, the older one
+            os: freebsd
+            version: '14.5'
+            packages: pkg install -y rust git tmux screen
+          - name: OpenBSD
+            os: openbsd
+            version: '8.0'
+            # tmux is part of it.
+            packages: pkg_add -I rust git screen--
+          - name: NetBSD
+            os: netbsd
+            version: '11.1'
+            # With no way out over IPv6, which the machine is told it has. Every
+            # download would try that first, and wait a minute to find out.
+            packages: sh -c '/sbin/route -n delete -inet6 default; pkgin -y install rust git-base tmux screen'
+          - name: DragonFly BSD
+            os: dragonflybsd
+            version: '6.4.2'
+            # Up to date first: what is installed is older than what git needs.
+            packages: sh -c 'pkg upgrade -y && pkg install -y rust git tmux screen'
+          - name: illumos (OmniOS)
+            os: omnios
+            version: r151056
+            packages: pkg install ooce/developer/rust developer/gcc14 developer/versioning/git terminal/tmux terminal/screen
+    defaults:
+      run:
+        # In the machine, where everything stays between steps.
+        shell: cpa.sh {0} --sync-files none
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Boot ${{ matrix.name }}
+        uses: cross-platform-actions/action@30cde56b87a128507bebea9531205087890ee360 # v1.8.0
+        with:
+          operating_system: ${{ matrix.os }}
+          version: ${{ matrix.version }}
+          memory: 8G
+          cpu_count: 4
+          shell: sh
+
+      - name: Install Rust, git, tmux and GNU screen
+        # The first one takes the checkout in with it.
+        shell: cpa.sh {0} --sync-files runner-to-vm
+        run: |
+          uname -a
+          if [ "$(id -u)" -ne 0 ]; then sudo=sudo; else sudo=; fi
+          $sudo ${{ matrix.packages }}
+          git config --global user.email ci@example.com
+          git config --global user.name CI
+
+      # A BSD gives a program less memory than it may ask for, and NetBSD's
+      # quarter of a gigabyte is not enough to compile tiny in.
+      - name: Test
+        run: |
+          ulimit -d "$(ulimit -H -d)" || true
+          cargo --version
+          cargo test --locked --all-targets
+
+      # From the checkout, which it builds: what the README's line comes to
+      # where no build has been published for the machine.
+      - name: Run install.sh, and take it away again
+        run: |
+          sh -n install.sh
+          TINY_PREFIX="$HOME/tinybin/bin" TINY_UPDATE=1 sh install.sh
+          "$HOME/tinybin/bin/tiny" --version
+          test -f "$HOME/tinybin/share/applications/tiny.desktop"
+          # Started by its name alone, as anybody would.
+          (PATH="$HOME/tinybin/bin:$PATH"; cd / && echo y | tiny --uninstall)
+          test ! -e "$HOME/tinybin/bin/tiny"
+          test ! -e "$HOME/tinybin/share/applications/tiny.desktop"
+
+  # A Linux with another C library than nearly every other, Alpine's musl, with
+  # the Rust Alpine packages. And the same again with 32 bits, which is what
+  # the older Raspberry Pis have, and which an Intel machine can run too.
+  musl:
+    name: test on Alpine Linux, ${{ matrix.bits }} bits
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - bits: 64
+            platform: linux/amd64
+          - bits: 32
+            platform: linux/386
+    steps:
+      - uses: actions/checkout@v7
+      - name: Test
+        run: |
+          docker run --rm --platform ${{ matrix.platform }} \
+            -v "$PWD:/tiny" -w /tiny alpine:latest sh -ec '
+              apk add --no-cache rust cargo build-base git tmux screen
+              git config --global user.email ci@example.com
+              git config --global user.name CI
+              cargo test --locked --all-targets'
 
   # `rust-version` in Cargo.toml is a promise, and `install.sh` will build with
   # whatever `cargo` it finds, including the older one a distribution ships.

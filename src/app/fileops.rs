@@ -343,6 +343,20 @@ impl App {
         };
     }
 
+    /// `*save`: every file with changes in it, wherever it is. Says what came of
+    /// it.
+    pub(super) fn save_everything(&mut self) -> String {
+        let mut dirty: Vec<PathBuf> = self.dirty_buffers().iter().map(PathBuf::from).collect();
+        dirty.sort();
+        let (saved, failed) = self.save_each(&dirty);
+        match (failed.first(), &dirty[..]) {
+            (Some(first), _) => format!("saved {saved}, {} failed: {first}", failed.len()),
+            (None, []) => "nothing to save".into(),
+            (None, [only]) => format!("saved {}", display_name(only)),
+            (None, _) => format!("saved {saved} files"),
+        }
+    }
+
     /// Write each of `paths` that is open, returning how many were written
     /// and one message per failure.
     ///

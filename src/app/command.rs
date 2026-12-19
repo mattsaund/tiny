@@ -47,8 +47,11 @@ impl App {
     /// done deliberately, often with an argument to type, and none the worse
     /// for costing a sentence instead of a key.
     ///
-    /// That is why there is no `*w`, `*q` or `*wq`: saving and quitting are
-    /// `Ctrl+S` and `Ctrl+Q`, and a second way in earned nothing.
+    /// Saving and quitting are keys, then, `Ctrl+S` and `Ctrl+Q`, and they are
+    /// commands as well, because those two keys do not arrive everywhere. To an
+    /// old terminal on a serial line they mean "stop sending" and "go on", and
+    /// GNU screen, as it comes, takes them the same way. `*save` and `*quit`
+    /// are letters, and letters always arrive.
     ///
     /// The project is listed afresh first, so Enter acts on the disk as it is
     /// rather than as it was when the bar opened.

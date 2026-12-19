@@ -277,9 +277,12 @@ pub fn open_with_desktop(path: &Path) -> Result<()> {
 /// program. Anything else is refused: a link in a note is not a way to start
 /// whatever program some other scheme would.
 pub fn open_url(url: &str) -> Result<()> {
-    let web = ["https://", "http://", "mailto:"]
-        .iter()
-        .any(|scheme| url.len() > scheme.len() && url[..scheme.len()].eq_ignore_ascii_case(scheme));
+    let web = ["https://", "http://", "mailto:"].iter().any(|scheme| {
+        url.len() > scheme.len()
+            && url
+                .get(..scheme.len())
+                .is_some_and(|start| start.eq_ignore_ascii_case(scheme))
+    });
     if !web || url.contains(char::is_control) {
         anyhow::bail!("{url} is not a web address");
     }
@@ -309,10 +312,24 @@ fn url_launcher(url: &str) -> Command {
         cmd.arg("url.dll,FileProtocolHandler");
         cmd
     } else {
-        Command::new("xdg-open")
+        Command::new(desktop_opener())
     };
     cmd.arg(url);
     cmd
+}
+
+/// What hands a file or an address to the desktop on Linux and the BSDs:
+/// `xdg-open` wherever there is a desktop of their own, and where the desktop
+/// is another system's, what hands it over to that: WSL's, with Windows
+/// around it, and Termux's, with Android. When there is none of them, the
+/// first is named, for the error to say what is missing.
+fn desktop_opener() -> &'static str {
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let here = |name: &&str| std::env::split_paths(&path).any(|dir| dir.join(name).is_file());
+    ["xdg-open", "wslview", "termux-open"]
+        .into_iter()
+        .find(here)
+        .unwrap_or("xdg-open")
 }
 
 /// Hold on to a program tiny started and does not wait for, so that it is
@@ -368,7 +385,7 @@ fn launcher(path: &Path) -> Command {
         cmd.args(["/C", "start", ""]);
         cmd
     } else {
-        Command::new("xdg-open")
+        Command::new(desktop_opener())
     };
     cmd.arg(path);
     cmd
@@ -416,6 +433,7 @@ mod tests {
             "https://",
             "https://x.org/\nrm -rf",
             "notes/a.md",
+            "\u{65e5}\u{672c}\u{8a9e}/a.md",
         ] {
             assert!(open_url(url).is_err(), "{url} must be refused");
         }

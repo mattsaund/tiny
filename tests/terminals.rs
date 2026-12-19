@@ -15,9 +15,11 @@
 //!
 //! The terminals people use need a desktop to run, and CI has none. But what
 //! tells one terminal from another, to a program, is small: the name it puts
-//! in `TERM`, the size of the window, and how it spells each key. Those are
-//! what change from test to test below. tmux and GNU screen, which are
-//! terminals themselves and need no desktop, are run in the CI workflow.
+//! in `TERM`, the size of the window, how it spells each key, and the few
+//! things an old one or a console does without, which are a [`Kind`]. Those
+//! are what change from test to test below. tmux and GNU screen, which are
+//! terminals themselves and need no desktop, are run in the CI workflow, on
+//! every system it runs but Windows.
 
 use std::io::{Read, Write};
 use std::num::NonZeroU16;
@@ -31,6 +33,90 @@ use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system}
 /// on a busy CI machine starts slowly, and a wait that ends early costs
 /// nothing.
 const PATIENCE: Duration = Duration::from_secs(30);
+
+/// What a terminal does and does not do, of the things they differ in.
+#[derive(Clone, Copy)]
+struct Kind {
+    /// It reads UTF-8. One that does not takes each byte for a character.
+    utf8: bool,
+    /// It keeps a second screen for programs, and the shell's under it.
+    second_screen: bool,
+    /// It answers what it is asked.
+    answers: bool,
+    /// The system knows how big it is, as it does of a window and does not of
+    /// whatever is at the other end of a serial line.
+    known_size: bool,
+}
+
+/// Any of the ones on a desktop.
+const MODERN: Kind = Kind {
+    utf8: true,
+    second_screen: true,
+    answers: true,
+    known_size: true,
+};
+
+/// OpenBSD's console and NetBSD's, found to be so on the real ones.
+#[cfg(unix)]
+const WSCONS: Kind = Kind {
+    utf8: false,
+    second_screen: false,
+    ..MODERN
+};
+
+/// A terminal that reads bytes, as far as [`vt100`] cannot play one: each byte
+/// past ASCII is a character of its own, and the VT100's line drawing turns
+/// letters into lines while it is on.
+#[derive(Default)]
+struct Bytes {
+    /// The sequence being read, until it is whole.
+    sequence: Vec<u8>,
+    lines: bool,
+}
+
+impl Bytes {
+    /// What such a terminal shows for `bytes`, as a terminal that reads UTF-8
+    /// would have to be told it.
+    fn shown(&mut self, bytes: &[u8]) -> Vec<u8> {
+        let mut out = String::new();
+        for &b in bytes {
+            if b == 0x1b || !self.sequence.is_empty() {
+                self.sequence.push(b);
+                let whole = match self.sequence[..] {
+                    [_] | [_, b'[' | b'('] => false,
+                    [_, b'[', .., last] => (0x40..=0x7e).contains(&last),
+                    _ => true,
+                };
+                if whole {
+                    match self.sequence[..] {
+                        [_, b'(', set] => self.lines = set == b'0',
+                        _ => out.extend(self.sequence.iter().map(|&b| char::from(b))),
+                    }
+                    self.sequence.clear();
+                }
+                continue;
+            }
+            let line = "lqkxmjtuwvna"
+                .chars()
+                .zip("\u{250c}\u{2500}\u{2510}\u{2502}\u{2514}\u{2518}\u{251c}\u{2524}\u{252c}\u{2534}\u{253c}\u{2592}".chars())
+                .find(|(letter, _)| self.lines && *letter == char::from(b));
+            out.push(line.map_or(char::from(b), |(_, line)| line));
+        }
+        out.into_bytes()
+    }
+}
+
+/// `bytes` without `cut`, wherever it is in them.
+fn without(bytes: &[u8], cut: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut rest = bytes;
+    while let Some(i) = rest.windows(cut.len()).position(|w| w == cut) {
+        out.extend_from_slice(&rest[..i]);
+        rest = &rest[i + cut.len()..];
+    }
+    out.extend_from_slice(rest);
+    out
+}
 
 /// One tiny, running in a terminal of its own, on a small project of its own.
 struct Tiny {
@@ -70,6 +156,8 @@ const TERMINAL_VARIABLES: &[&str] = &[
     "VTE_VERSION",
     "ALACRITTY_WINDOW_ID",
     "GHOSTTY_RESOURCES_DIR",
+    "TERMINOLOGY",
+    "ZED_TERM",
     "TERMINAL_EMULATOR",
     "ConEmuANSI",
 ];
@@ -87,13 +175,26 @@ impl Tiny {
 
     /// tiny in a terminal that says exactly `env` about itself.
     fn start_in(cols: u16, rows: u16, env: &[(&str, &str)]) -> Self {
-        Self::start_through(&[], cols, rows, env)
+        Self::start_through(&[], MODERN, cols, rows, env)
+    }
+
+    /// The same in a terminal of some other `kind`. Windows only has the one:
+    /// its ConPTY is always between tiny and whatever is drawn on.
+    #[cfg(unix)]
+    fn start_on(kind: Kind, cols: u16, rows: u16, env: &[(&str, &str)]) -> Self {
+        Self::start_through(&[], kind, cols, rows, env)
     }
 
     /// tiny started by `through` (a program and its arguments, to which
     /// tiny and its project are added) rather than by the terminal itself:
     /// a multiplexer, say, which is a terminal of its own in between.
-    fn start_through(through: &[String], cols: u16, rows: u16, env: &[(&str, &str)]) -> Self {
+    fn start_through(
+        through: &[String],
+        kind: Kind,
+        cols: u16,
+        rows: u16,
+        env: &[(&str, &str)],
+    ) -> Self {
         let project = tempfile::tempdir().unwrap();
         let p = project.path();
         std::fs::create_dir(p.join("src")).unwrap();
@@ -122,8 +223,8 @@ impl Tiny {
         .unwrap();
 
         let size = PtySize {
-            rows,
-            cols,
+            rows: if kind.known_size { rows } else { 0 },
+            cols: if kind.known_size { cols } else { 0 },
             pixel_width: 0,
             pixel_height: 0,
         };
@@ -152,23 +253,36 @@ impl Tiny {
         // after tiny quits, so the reader below would never see the end.
         drop(pty.slave);
 
-        let screen = Arc::new(Mutex::new(vt100::Parser::new(nz(rows), nz(cols), 0)));
+        let mut parser = vt100::Parser::new(nz(rows), nz(cols), 0);
+        if !kind.second_screen {
+            // What the shell had on the only one there is.
+            parser.process("what was here before\r\n".repeat(rows.into()).as_bytes());
+        }
+        let screen = Arc::new(Mutex::new(parser));
         let keys = Arc::new(Mutex::new(pty.master.take_writer().unwrap()));
         let mut from_tiny = pty.master.try_clone_reader().unwrap();
         let into = Arc::clone(&screen);
         let answer = Arc::clone(&keys);
         let reader = std::thread::spawn(move || {
             let mut buf = [0u8; 16 * 1024];
+            let mut bytes = Bytes::default();
             loop {
                 let n = match from_tiny.read(&mut buf) {
                     Ok(0) | Err(_) => break,
                     Ok(n) => n,
                 };
+                let mut shown = buf[..n].to_vec();
+                if !kind.utf8 {
+                    shown = bytes.shown(&shown);
+                }
+                if !kind.second_screen {
+                    shown = without(&without(&shown, b"\x1b[?1049h"), b"\x1b[?1049l");
+                }
                 let mut parser = into.lock().unwrap();
-                parser.process(&buf[..n]);
+                parser.process(&shown);
                 // Where the cursor is, when asked. Windows' ConPTY asks
                 // before it shows anything at all, and waits for the answer.
-                if buf[..n].windows(4).any(|w| w == b"\x1b[6n") {
+                if kind.answers && buf[..n].windows(4).any(|w| w == b"\x1b[6n") {
                     let (row, col) = parser.screen().cursor_position();
                     let reply = format!("\x1b[{};{}R", row + 1, col + 1);
                     let mut keys = answer.lock().unwrap();
@@ -337,20 +451,38 @@ impl Tiny {
     }
 }
 
-/// The names terminals give themselves in `TERM`, from the oldest to the
-/// newest. tiny reads none of them, so it has to start the same under all.
+/// The names terminals give themselves in `TERM`: the hardware ones and the
+/// consoles, the multiplexers, and the programs on every desktop, with a few
+/// nobody has heard of. tiny has to start under all of them.
 const TERMS: &[&str] = &[
     "xterm-256color",
     "xterm",
+    "xterm-color",
+    "xterm-direct",
     "vt100",
+    "vt220",
+    "vt420",
+    "ansi",
     "linux",
+    "cons25",
+    "wsvt25",
+    "pccon",
+    "sun-color",
+    "screen",
     "screen-256color",
     "tmux-256color",
+    "rxvt-unicode-256color",
+    "putty",
+    "st-256color",
+    "konsole-256color",
+    "eterm-color",
     "xterm-kitty",
+    "xterm-ghostty",
     "alacritty",
     "wezterm",
     "foot",
     "dumb",
+    "a-terminal-from-the-future",
 ];
 
 #[test]
@@ -493,6 +625,42 @@ fn typing_editing_and_saving_reach_the_file() {
     tiny.send("\x1b");
     tiny.wait_for("VIEW");
     tiny.quit();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_long_paste_the_terminal_does_not_mark_as_one_arrives_whole() {
+    // As from a console, or any old one: so many keys, all at once, and more
+    // than are read in one go. The rest must not wait for another key.
+    let mut tiny = Tiny::start("xterm-256color", 100, 30);
+    tiny.wait_for("README.md");
+    while tiny.on() != "notes.md" {
+        tiny.move_off("\x1b[B");
+    }
+    tiny.send("\r");
+    tiny.wait_for("EDIT");
+    let lines = "some words on a line\r".repeat(200);
+    tiny.send(&format!("{lines}and the end "));
+    tiny.wait_for("and the end # Notes");
+    tiny.send("\x13");
+    tiny.wait_for("Saved");
+    let saved = std::fs::read_to_string(tiny.project.path().join("notes.md")).unwrap();
+    assert_eq!(saved.matches("some words on a line\n").count(), 200);
+    tiny.quit();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_key_pressed_as_the_window_changes_size_is_not_lost() {
+    for round in 0..10 {
+        let mut tiny = Tiny::start("xterm-256color", 100, 30);
+        tiny.wait_for("README.md");
+        // Something to be busy with, so that the window's new size and the
+        // key after it are both there when tiny looks again.
+        tiny.send("\x1b[B");
+        tiny.resize(80 + round, 24);
+        tiny.quit();
+    }
 }
 
 #[test]
@@ -765,10 +933,13 @@ fn it_draws_with_the_characters_the_terminal_has() {
             ),
             // The Linux console draws from one font too.
             (vec![("TERM", "linux"), utf8], "console"),
-            // A vt100 has nothing past ASCII, and neither does a terminal
-            // that is not reading UTF-8.
-            (vec![("TERM", "vt100"), utf8], "ascii"),
-            (vec![("TERM", "xterm-256color"), ("LANG", "C")], "ascii"),
+            // The locale and the name both say bytes, and the terminal,
+            // asked, says otherwise: a container, or a serial line with a
+            // modern terminal at the other end of it.
+            (vec![("TERM", "xterm-256color"), ("LANG", "C")], "unicode"),
+            (vec![("TERM", "vt100")], "unicode"),
+            // No terminal at all, by its own account, is not asked anything.
+            (vec![("TERM", "dumb"), utf8], "ascii"),
         ]
     };
     for (env, set) in cases {
@@ -839,6 +1010,144 @@ fn colors_come_down_to_what_the_terminal_shows() {
     );
 }
 
+// ---- consoles, old terminals and serial lines ---------------------------------
+
+/// Put the browser's cursor on a note with every kind of character in it, and
+/// wait for it to be drawn beside.
+#[cfg(unix)]
+fn show_accents(tiny: &mut Tiny) {
+    std::fs::write(
+        tiny.project.path().join("acc.md"),
+        "# Caf\u{e9}\n\nna\u{ef}ve \u{201c}quotes\u{201d} \u{65e5}\u{672c} \u{2014} end\n",
+    )
+    .unwrap();
+    tiny.wait_for("acc.md");
+    while tiny.on() != "acc.md" {
+        tiny.move_off("\x1b[B");
+    }
+    tiny.wait_for("end");
+}
+
+/// Every row of the two panes ends in the frame, whatever is on it.
+#[cfg(unix)]
+fn assert_square(tiny: &Tiny, edge: char) {
+    for row in 1..28 {
+        let line = tiny.row(row);
+        assert_eq!(line.chars().count(), 100, "row {row}: {line:?}");
+        assert!(line.ends_with(edge), "row {row}:\n{}", tiny.text());
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_terminal_that_reads_bytes_gets_a_character_for_a_character() {
+    // By the name OpenBSD's console goes by, and by a modern one's in a locale
+    // that says bytes and, this time, means it.
+    for env in [
+        &[("TERM", "vt220")][..],
+        &[("TERM", "xterm-256color"), ("LANG", "C")],
+    ] {
+        let mut tiny = Tiny::start_on(WSCONS, 100, 30, env);
+        tiny.wait_for("README.md");
+        show_accents(&mut tiny);
+        tiny.wait_for("naive \"quotes\" ? ?  - end");
+        tiny.wait_for("Cafe");
+        // In the VT100's own lines, which need no UTF-8.
+        assert_square(&tiny, '\u{2502}');
+        // And what is typed is still what is saved.
+        tiny.send("\r");
+        tiny.wait_for("EDIT");
+        tiny.send("x\x13");
+        tiny.wait_for("Saved");
+        let saved = std::fs::read_to_string(tiny.project.path().join("acc.md")).unwrap();
+        assert!(saved.starts_with("x# Caf\u{e9}\n\nna\u{ef}ve"), "{saved:?}");
+        tiny.quit();
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_terminal_with_one_screen_is_cleared_on_the_way_in_and_out() {
+    let mut tiny = Tiny::start_on(WSCONS, 100, 30, &[("TERM", "vt220")]);
+    tiny.wait_for("README.md");
+    show_accents(&mut tiny);
+    assert!(!tiny.text().contains("before"), "{}", tiny.text());
+    let screen = tiny.quit();
+    assert_eq!(screen.contents(), "", "nothing of tiny's is left on it");
+    assert_eq!(
+        screen.cursor_position(),
+        (0, 0),
+        "for the shell to go on from"
+    );
+    assert!(!screen.hide_cursor());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_serial_line_is_drawn_on_at_the_size_of_what_is_at_its_end() {
+    let serial = Kind {
+        known_size: false,
+        ..MODERN
+    };
+    let tiny = Tiny::start_on(serial, 100, 30, &[("TERM", "vt220")]);
+    tiny.wait_for("README.md");
+    tiny.wait_until("the status line on the last row", |t| {
+        t.row(29).contains("search")
+    });
+    assert_eq!(tiny.row(0).chars().count(), 100);
+    tiny.quit();
+    // With nothing there to say, it is the size they have always been.
+    let silent = Kind {
+        answers: false,
+        ..serial
+    };
+    let tiny = Tiny::start_on(silent, 100, 30, &[("TERM", "dumb")]);
+    tiny.wait_for("BROWSER");
+    tiny.wait_until("the status line on the 24th row", |t| {
+        t.row(23).contains("search")
+    });
+    tiny.quit();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_terminal_that_answers_nothing_is_no_trouble() {
+    // FreeBSD's console, for one. Neither starting, nor the window changing
+    // size, may come to depend on an answer.
+    let silent = Kind {
+        answers: false,
+        ..MODERN
+    };
+    for env in [
+        &[("TERM", "xterm-256color")][..],
+        // In doubt, so it is asked, and not waited for for long.
+        &[("TERM", "vt220")],
+    ] {
+        let mut tiny = Tiny::start_on(silent, 100, 30, env);
+        tiny.wait_for("README.md");
+        tiny.resize(80, 24);
+        tiny.wait_until("the status line on the last row", |t| {
+            t.row(23).contains("search")
+        });
+        tiny.quit();
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_console_is_sent_no_color_it_would_read_as_something_else() {
+    // `38;5;1` is red to a modern terminal and bold to OpenBSD's console. What
+    // is sent is looked at here, rather than what comes of it: the emulator
+    // these tests read through knows both spellings.
+    let colors = colors_of_code(&[("TERM", "linux")]);
+    assert!(
+        colors
+            .iter()
+            .any(|c| matches!(c, vt100::Color::Idx(n) if *n != 7 && *n != 8)),
+        "code is still in color, and not only in grays: {colors:?}"
+    );
+}
+
 // ---- inside a multiplexer ---------------------------------------------------
 
 /// Whether `program` can be run from here.
@@ -906,6 +1215,7 @@ fn it_works_inside_tmux_and_screen() {
         let through: Vec<String> = through.iter().map(|s| s.to_string()).collect();
         let mut tiny = Tiny::start_through(
             &through,
+            MODERN,
             100,
             30,
             &[("TERM", "xterm-256color"), ("LANG", "en_US.UTF-8")],

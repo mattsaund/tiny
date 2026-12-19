@@ -32,6 +32,25 @@
 //! is on; `TERM` alone makes the trip. That is the case the rules are built
 //! around: `TERM` decides when nothing else has spoken, and says little more
 //! than "256 colors" for any modern terminal, which is right.
+//!
+//! # Consoles
+//!
+//! The screen a system draws itself, with no desktop and no terminal program,
+//! is a terminal with one font, sixteen colors at most, and few of the
+//! sequences added since the VT100. Linux's says so in `TERM`. The BSDs' do
+//! not: FreeBSD's calls itself `xterm`, OpenBSD's `vt220` and NetBSD's
+//! `vt100`, as a real one of those would. What gives them away is the device
+//! they are on, see [`Console::find`].
+//!
+//! # Asking
+//!
+//! Whether a terminal reads UTF-8 matters more than the rest: in one that
+//! does not, every character past ASCII arrives as two or three of something
+//! else, and the line it is on is pushed out of place. The locale says what
+//! programs should write, which is usually the same thing and sometimes not:
+//! a container with `LANG=C` is as a rule looked at in a terminal that reads
+//! it perfectly well. So where the guess is in doubt, [`Host::ask`] says so,
+//! and `screen` asks the terminal itself.
 
 use serde::{Deserialize, Serialize};
 
@@ -99,6 +118,14 @@ pub struct Host {
     pub colors: Colors,
     /// Whether it draws faint text fainter than the rest.
     pub faint: bool,
+    /// Whether it reads UTF-8. One that does not takes every byte for a
+    /// character, so what is past ASCII has to be said in ASCII, or in the
+    /// VT100's own lines, see [`crate::text::ascii`].
+    pub utf8: bool,
+    /// Which of the consoles it is, if it is one, see [`Console`].
+    pub console: Option<Console>,
+    /// Whether `utf8` is in doubt, and worth asking the terminal about.
+    pub ask: bool,
 }
 
 impl Default for Host {
@@ -109,29 +136,92 @@ impl Default for Host {
             characters: GlyphSet::Unicode,
             colors: Colors::Truecolor,
             faint: true,
+            utf8: true,
+            console: None,
+            ask: false,
         }
     }
 }
 
-/// `TERM` names with no color and no characters past ASCII: the hardware
-/// terminals and their descendants, and the name for no terminal at all.
-const PLAIN: &[&str] = &[
-    "dumb",
-    "vt52",
-    "vt100",
-    "vt102",
-    "vt220",
-    "vt320",
-    "xterm-mono",
+/// A screen the system draws itself, rather than a program on a desktop.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Console {
+    /// Linux's, in every color name and in UTF-8.
+    Linux,
+    /// FreeBSD's `vt`: UTF-8, and no answer to anything it is asked.
+    FreeBsd,
+    /// `wscons`, OpenBSD's and NetBSD's: a byte is a character, a bright
+    /// color is a bold one, and the lines are the VT100's.
+    Wscons,
+    /// Windows' own, around Command Prompt or PowerShell when nothing else
+    /// is.
+    Windows,
+}
+
+impl Console {
+    /// The console tiny is on, by its name and the device it is: FreeBSD's
+    /// and DragonFly's are `ttyv0` to `ttyvf`, OpenBSD's `ttyC0` and on (and
+    /// `ttyD0` for a second screen), NetBSD's `ttyE0` and on, and `constty`
+    /// for the one it boots on. Only on those systems: elsewhere the same
+    /// names are serial ports.
+    fn find(os: &str, term: &str, device: &str) -> Option<Self> {
+        let screen = |letters: &str| {
+            let mut name = device.strip_prefix("/dev/tty").unwrap_or("").chars();
+            matches!(
+                (name.next(), name.next(), name.next()),
+                (Some(kind), Some(n), None)
+                    if letters.contains(kind) && n.is_ascii_alphanumeric()
+            )
+        };
+        match os {
+            "freebsd" | "dragonfly" if screen("v") => Some(Console::FreeBsd),
+            "openbsd" if screen("CDEFGH") => Some(Console::Wscons),
+            "netbsd" if screen("EFGH") || device == "/dev/constty" => Some(Console::Wscons),
+            _ if term == "linux" => Some(Console::Linux),
+            _ => None,
+        }
+    }
+}
+
+/// `TERM` names with no color and no characters past ASCII, besides the
+/// VT100 and its descendants: the name for no terminal at all, and a few that
+/// say what they lack.
+const PLAIN: &[&str] = &["dumb", "unknown", "xterm-mono"];
+
+/// How the names of sixteen-color terminals that read one byte as one
+/// character begin: the BSD and Solaris consoles, and plain ANSI.
+const SIXTEEN_COLOR_BYTES: &[&str] = &[
+    "cons25", "wsvt25", "pcvt25", "pccon", "ansi", "pcansi", "sun",
 ];
 
-/// `TERM` names of sixteen-color terminals with no UTF-8 in them: the BSD
-/// consoles and plain ANSI, which read one byte as one character.
-const SIXTEEN_COLOR_BYTES: &[&str] = &["cons25", "cons25-m", "wsvt25", "pcvt25", "ansi", "pcansi"];
+/// How the names of terminals without the VT100's line drawing begin, of the
+/// ones that might be asked for it. Most that read bytes have it.
+const NO_LINES: &[&str] = &[
+    "dumb", "unknown", "vt52", "cons25", "ansi", "pcansi", "sun", "eterm", "emacs",
+];
+
+/// How the names of terminals with every color begin, for when the name is
+/// all that has made the trip, over `ssh`.
+const MODERN_TERMS: &[&str] = &[
+    "xterm-kitty",
+    "xterm-ghostty",
+    "ghostty",
+    "alacritty",
+    "foot",
+    "wezterm",
+    "contour",
+    "rio",
+    "iterm",
+    "mintty",
+    "konsole",
+    "gnome",
+    "vte",
+    "st-",
+];
 
 /// Variables that terminals with every color, and fonts that between them
 /// have every character, set to say so: Windows Terminal, kitty, WezTerm,
-/// Konsole, Alacritty, Ghostty and the JetBrains IDEs.
+/// Konsole, Alacritty, Ghostty, Terminology, Zed and the JetBrains IDEs.
 const MODERN_VARIABLES: &[&str] = &[
     "WT_SESSION",
     "KITTY_WINDOW_ID",
@@ -139,6 +229,8 @@ const MODERN_VARIABLES: &[&str] = &[
     "KONSOLE_VERSION",
     "ALACRITTY_WINDOW_ID",
     "GHOSTTY_RESOURCES_DIR",
+    "TERMINOLOGY",
+    "ZED_TERM",
     "TERMINAL_EMULATOR",
 ];
 
@@ -153,29 +245,125 @@ const MODERN_PROGRAMS: &[&str] = &[
     "Tabby",
     "rio",
     "WarpTerminal",
+    "waveterm",
+    "zed",
     "contour",
 ];
 
+/// What there is to tell a terminal by.
+pub struct Signs<'a> {
+    /// The variables it set, an empty one counting as none.
+    pub env: &'a dyn Fn(&str) -> Option<String>,
+    /// The system tiny is running on, as `std::env::consts::OS` has it.
+    pub os: &'a str,
+    /// The device the terminal is: `/dev/pts/3`, `/dev/ttyv0`.
+    pub device: &'a str,
+    /// Whether it reads UTF-8, once it has been asked and has answered.
+    pub utf8: Option<bool>,
+}
+
+/// The device standard input, output or error is, whichever is a terminal.
+/// Empty on Windows, whose consoles have no name.
+fn device() -> String {
+    #[cfg(unix)]
+    {
+        unsafe extern "C" {
+            fn ttyname(fd: std::ffi::c_int) -> *const std::ffi::c_char;
+        }
+        (0..3)
+            .find_map(|fd| {
+                // SAFETY: the C library's own function, which takes any
+                // number and answers null for one that is no terminal. The
+                // name it points at is its own to keep, and is copied before
+                // anything could ask for another: this is asked while tiny
+                // starts, on the only thread there is.
+                unsafe {
+                    let name = ttyname(fd);
+                    (!name.is_null()).then(|| {
+                        std::ffi::CStr::from_ptr(name)
+                            .to_string_lossy()
+                            .into_owned()
+                    })
+                }
+            })
+            .unwrap_or_default()
+    }
+    #[cfg(not(unix))]
+    String::new()
+}
+
+/// The terminal around tmux, by its name and its device, where that may be a
+/// console: tmux calls itself the same thing whatever it is drawn on. Asked of
+/// tmux, which takes a few milliseconds, so only with no desktop in sight.
+fn around_tmux() -> Option<(String, String)> {
+    let set = |var: &str| std::env::var_os(var).is_some_and(|v| !v.is_empty());
+    if !set("TMUX") || set("DISPLAY") || set("WAYLAND_DISPLAY") || cfg!(target_os = "macos") {
+        return None;
+    }
+    let out = std::process::Command::new("tmux")
+        .args(["display-message", "-p", "#{client_termname} #{client_tty}"])
+        .stdin(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    let said = String::from_utf8(out.stdout).ok()?;
+    let (term, device) = said.trim().split_once(' ')?;
+    Some((term.to_ascii_lowercase(), device.to_string()))
+}
+
 impl Host {
-    /// Look at the terminal tiny was started in.
-    pub fn detect() -> Self {
-        Self::from_env(
-            &|var| std::env::var(var).ok().filter(|v| !v.is_empty()),
-            cfg!(windows),
-        )
+    /// Look at the terminal tiny was started in. `utf8` is what it answered
+    /// when it was asked, if it has been, see [`Host::ask`].
+    pub fn detect(utf8: Option<bool>) -> Self {
+        let env = |var: &str| std::env::var(var).ok().filter(|v| !v.is_empty());
+        let os = std::env::consts::OS;
+        let mut host = Self::read(&Signs {
+            env: &env,
+            os,
+            device: &device(),
+            utf8,
+        });
+        // Inside tmux on a console, the characters and the colors are still
+        // that console's. tmux brings down what it is given, but not well: a
+        // dark gray out of 256 becomes black on black, and a character there
+        // is no way to show, a `_`.
+        if let Some((term, device)) = around_tmux()
+            && let Some(console) = Console::find(os, &term, &device)
+        {
+            host.characters = GlyphSet::Console;
+            if console == Console::Wscons {
+                host.utf8 = false;
+                host.characters = GlyphSet::Vt100;
+            }
+            if host.colors != Colors::None {
+                host.colors = Colors::Ansi16;
+            }
+        }
+        host
     }
 
-    /// The rules, with the environment passed in, so every terminal can be
-    /// checked from any machine.
-    pub fn from_env(env: &dyn Fn(&str) -> Option<String>, windows: bool) -> Self {
+    /// The rules, with everything they go by passed in, so every terminal can
+    /// be checked from any machine.
+    pub fn read(signs: &Signs) -> Self {
+        let env = signs.env;
+        let windows = signs.os == "windows";
         let term = env("TERM").unwrap_or_default().to_ascii_lowercase();
+        let named = |names: &[&str]| names.iter().any(|n| term.starts_with(n));
         let program = env("TERM_PROGRAM").unwrap_or_default();
         // GNOME Terminal, Tilix, Terminator and the rest of the VTE family
         // have had every color since this version, 0.36.
         let vte = env("VTE_VERSION")
             .and_then(|v| v.parse::<u32>().ok())
             .is_some_and(|v| v >= 3600);
+        // Apple's Terminal since the one in macOS 26. The last before it was
+        // version 455, with 256 of them.
+        let apple = program == "Apple_Terminal";
+        let newer_apple = apple
+            && env("TERM_PROGRAM_VERSION")
+                .and_then(|v| v.split('.').next()?.parse::<u32>().ok())
+                .is_some_and(|v| v > 455);
         let modern = vte
+            || newer_apple
+            || named(MODERN_TERMS)
             || MODERN_VARIABLES.iter().any(|v| env(v).is_some())
             || MODERN_PROGRAMS.contains(&program.as_str());
         let says_truecolor = env("COLORTERM")
@@ -184,46 +372,90 @@ impl Host {
         // The console Windows opens on its own, around Command Prompt or
         // PowerShell when nothing else is: anything else says what it is
         // (Windows Terminal, VS Code, mintty, ConEmu).
-        let windows_console = windows && term.is_empty() && !modern && env("ConEmuANSI").is_none();
-        let linux_console = term == "linux";
-        let plain = PLAIN.contains(&term.as_str());
-        let bytes = SIXTEEN_COLOR_BYTES.contains(&term.as_str());
+        let console = if windows && term.is_empty() && !modern && env("ConEmuANSI").is_none() {
+            Some(Console::Windows)
+        } else {
+            Console::find(signs.os, &term, signs.device)
+        };
+        // The hardware terminals, `vt52` to `vt520`, with or without a `-w`
+        // for the wide ones.
+        let hardware = term
+            .strip_prefix("vt")
+            .is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit()));
+        let plain = PLAIN.contains(&term.as_str()) || hardware;
+        let bytes = named(SIXTEEN_COLOR_BYTES);
 
-        let colors = if env("NO_COLOR").is_some() || plain {
+        let colors = if env("NO_COLOR").is_some() {
             Colors::None
         } else if says_truecolor || modern {
             Colors::Truecolor
-        } else if linux_console || bytes {
+        } else if matches!(
+            console,
+            Some(Console::Linux | Console::FreeBsd | Console::Wscons)
+        ) {
+            // Whatever it calls itself.
             Colors::Ansi16
-        } else if term.contains("256color") || program == "Apple_Terminal" {
+        } else if plain {
+            Colors::None
+        } else if bytes {
+            Colors::Ansi16
+        } else if term.contains("256color") || apple {
             Colors::Ansi256
         } else if windows && term.is_empty() {
             // Windows' console has drawn every color since the Windows 10
             // that Rust needs to run at all.
             Colors::Truecolor
-        } else if matches!(
-            term.as_str(),
-            "xterm" | "screen" | "tmux" | "rxvt" | "putty"
-        ) {
-            // What these names promise, read the way terminfo reads them.
+        } else if term.ends_with("color")
+            || matches!(
+                term.as_str(),
+                "xterm" | "screen" | "tmux" | "rxvt" | "putty" | "cygwin" | "hurd"
+            )
+        {
+            // What these names promise, read the way terminfo reads them:
+            // `eterm-color` and `xterm-16color` have sixteen, like the bare
+            // names. The ones with more than that said so above.
             Colors::Ansi16
         } else {
             Colors::Ansi256
         };
 
-        // A locale that is not UTF-8 means each byte of a box line arrives as
-        // a character of something else. One that is not set says nothing,
-        // which is the usual case on Windows and over ssh.
-        let utf8 = ["LC_ALL", "LC_CTYPE", "LANG"]
+        // A locale that is not UTF-8 means each byte of a box line may arrive
+        // as a character of something else. One that is not set says nothing,
+        // which is the usual case on Windows and over ssh, and there the name
+        // decides: the old ones read bytes, and everything since reads UTF-8.
+        let locale = ["LC_ALL", "LC_CTYPE", "LANG"]
             .iter()
             .find_map(|var| env(var))
-            .is_none_or(|locale| {
+            .map(|locale| {
                 let l = locale.to_ascii_lowercase();
                 l.contains("utf-8") || l.contains("utf8")
             });
-        let characters = if !utf8 || plain || bytes {
+        let old = plain || bytes || console == Some(Console::Wscons);
+        let guess = locale.unwrap_or(true) && !old;
+        let utf8 = signs.utf8.unwrap_or(guess);
+        // GNU screen reads UTF-8 only where it was started in a locale that
+        // does, or told to, and these others have it as a setting.
+        let depends = locale.is_none()
+            && (term.starts_with("screen") || matches!(term.as_str(), "xterm" | "rxvt" | "putty"));
+        // Not a terminal that would not answer, or would not know the
+        // question for one, nor one that has already said what it is.
+        let ask = signs.utf8.is_none()
+            && !windows
+            && !modern
+            && !matches!(term.as_str(), "dumb" | "unknown" | "vt52")
+            && console != Some(Console::FreeBsd)
+            && (old || depends || term.is_empty() || locale == Some(false));
+        let characters = if !utf8 {
+            // The VT100 could draw lines before there was a Unicode to have
+            // them in, and nearly every terminal since still can.
+            if named(NO_LINES) {
+                GlyphSet::Ascii
+            } else {
+                GlyphSet::Vt100
+            }
+        } else if matches!(term.as_str(), "dumb" | "unknown") {
             GlyphSet::Ascii
-        } else if windows_console || linux_console {
+        } else if console.is_some() {
             // One font, and no other to borrow from: what every console font
             // has, which is still box lines, arrows and bullets.
             GlyphSet::Console
@@ -234,8 +466,15 @@ impl Host {
         Self {
             characters,
             colors,
-            // Windows' console draws faint text at full strength.
-            faint: !windows_console,
+            // Windows' console draws faint text at full strength, and so do
+            // the BSDs'.
+            faint: !matches!(
+                console,
+                Some(Console::Windows | Console::FreeBsd | Console::Wscons)
+            ),
+            utf8,
+            console,
+            ask,
         }
     }
 }
@@ -244,15 +483,29 @@ impl Host {
 mod tests {
     use super::*;
 
+    /// What tiny makes of a terminal with these variables, on this device of
+    /// this system, having answered this.
+    fn read(os: &str, device: &str, vars: &[(&str, &str)], utf8: Option<bool>) -> Host {
+        let env = |var: &str| {
+            vars.iter()
+                .find(|(k, _)| *k == var)
+                .map(|(_, v)| v.to_string())
+        };
+        Host::read(&Signs {
+            env: &env,
+            os,
+            device,
+            utf8,
+        })
+    }
+
+    /// One on a desktop or at the far end of ssh, or on Windows.
     fn host(vars: &[(&str, &str)], windows: bool) -> Host {
-        let vars: Vec<(String, String)> = vars
-            .iter()
-            .map(|(k, v)| (k.to_string(), v.to_string()))
-            .collect();
-        Host::from_env(
-            &|var| vars.iter().find(|(k, _)| k == var).map(|(_, v)| v.clone()),
-            windows,
-        )
+        if windows {
+            read("windows", "", vars, None)
+        } else {
+            read("linux", "/dev/pts/3", vars, None)
+        }
     }
 
     #[test]
@@ -264,6 +517,7 @@ mod tests {
             &[("TERM", "xterm-256color"), ("VTE_VERSION", "7800")],
             &[("TERM", "xterm-256color"), ("TERM_PROGRAM", "iTerm.app")],
             &[("TERM", "xterm-256color"), ("TERM_PROGRAM", "vscode")],
+            &[("TERM", "xterm-256color"), ("TERM_PROGRAM", "zed")],
             &[("TERM", "wezterm"), ("WEZTERM_PANE", "0")],
         ] {
             assert_eq!(host(vars, false), Host::default(), "{vars:?}");
@@ -273,39 +527,140 @@ mod tests {
     }
 
     #[test]
+    fn a_modern_terminals_own_name_is_enough_over_ssh() {
+        // Nothing but `TERM` makes the trip.
+        for term in [
+            "xterm-kitty",
+            "xterm-ghostty",
+            "alacritty",
+            "foot",
+            "foot-extra",
+            "wezterm",
+            "konsole-256color",
+            "st-256color",
+            "xterm-direct",
+        ] {
+            assert_eq!(
+                host(&[("TERM", term)], false).colors,
+                Colors::Truecolor,
+                "{term}"
+            );
+        }
+    }
+
+    #[test]
     fn macos_terminal_and_tmux_and_ssh_get_256() {
         let mac = host(
             &[
                 ("TERM", "xterm-256color"),
                 ("TERM_PROGRAM", "Apple_Terminal"),
+                ("TERM_PROGRAM_VERSION", "455.1"),
             ],
             false,
         );
         assert_eq!(mac.colors, Colors::Ansi256);
         assert_eq!(mac.characters, GlyphSet::Unicode);
+        let newer = host(
+            &[
+                ("TERM", "xterm-256color"),
+                ("TERM_PROGRAM", "Apple_Terminal"),
+                ("TERM_PROGRAM_VERSION", "466"),
+            ],
+            false,
+        );
+        assert_eq!(newer.colors, Colors::Truecolor, "macOS 26's has them all");
         // Inside tmux, or at the far end of ssh, `TERM` is all there is.
         for term in ["tmux-256color", "screen-256color", "xterm-256color"] {
-            assert_eq!(
-                host(&[("TERM", term)], false).colors,
-                Colors::Ansi256,
-                "{term}"
-            );
+            let h = host(&[("TERM", term)], false);
+            assert_eq!(h.colors, Colors::Ansi256, "{term}");
+            // GNU screen only reads UTF-8 if it was started to.
+            assert!(h.utf8, "{term}");
+            assert_eq!(h.ask, term == "screen-256color", "{term}");
+            let h = host(&[("TERM", term), ("LANG", "en_US.UTF-8")], false);
+            assert!(!h.ask, "{term}: the locale settles it");
         }
         // A name nothing here knows: the middle of the road.
-        assert_eq!(host(&[("TERM", "st-meta")], false).colors, Colors::Ansi256);
+        let unheard_of = host(&[("TERM", "zterm-9000")], false);
+        assert_eq!(unheard_of.colors, Colors::Ansi256);
     }
 
     #[test]
     fn the_linux_console_gets_box_lines_and_sixteen_colors() {
+        let linux = read(
+            "linux",
+            "/dev/tty1",
+            &[("TERM", "linux"), ("LANG", "en_US.UTF-8")],
+            None,
+        );
         assert_eq!(
-            host(&[("TERM", "linux"), ("LANG", "en_US.UTF-8")], false),
+            linux,
             Host {
                 characters: GlyphSet::Console,
                 colors: Colors::Ansi16,
                 faint: true,
+                utf8: true,
+                console: Some(Console::Linux),
+                ask: false,
             }
         );
-        assert_eq!(host(&[("TERM", "xterm")], false).colors, Colors::Ansi16);
+        for term in ["xterm", "xterm-16color", "eterm-color"] {
+            let h = host(&[("TERM", term)], false);
+            assert_eq!(h.colors, Colors::Ansi16, "{term}");
+        }
+    }
+
+    #[test]
+    fn the_bsd_consoles_are_known_by_their_device_whatever_they_call_themselves() {
+        // As each of them logs somebody in, out of the box.
+        let free = read(
+            "freebsd",
+            "/dev/ttyv0",
+            &[("TERM", "xterm"), ("LANG", "C.UTF-8")],
+            None,
+        );
+        assert_eq!(
+            free,
+            Host {
+                characters: GlyphSet::Console,
+                colors: Colors::Ansi16,
+                faint: false,
+                utf8: true,
+                console: Some(Console::FreeBsd),
+                ask: false,
+            }
+        );
+        for (os, device, term) in [
+            ("openbsd", "/dev/ttyC0", "vt220"),
+            ("netbsd", "/dev/constty", "vt100"),
+            ("netbsd", "/dev/ttyE1", "wsvt25"),
+        ] {
+            let h = read(os, device, &[("TERM", term)], None);
+            assert_eq!(h.console, Some(Console::Wscons), "{os} {device}");
+            assert_eq!(
+                h.colors,
+                Colors::Ansi16,
+                "{os}: for all that it says {term}"
+            );
+            assert!(h.ask, "{os}: it can be set to read UTF-8, and answers");
+            assert_eq!(h.characters, GlyphSet::Vt100, "{os}: but seldom is");
+            assert!(!h.utf8 && !h.faint, "{os}");
+            // And once it has answered, that is that.
+            let h = read(os, device, &[("TERM", term)], Some(true));
+            assert_eq!(h.characters, GlyphSet::Console, "{os}");
+            assert!(h.utf8 && !h.ask, "{os}");
+        }
+        // The same names are serial ports elsewhere, and a real VT220 on a
+        // BSD's serial port is still one.
+        for (os, device) in [
+            ("linux", "/dev/ttyC0"),
+            ("linux", "/dev/ttyE1"),
+            ("openbsd", "/dev/tty00"),
+            ("freebsd", "/dev/ttyu0"),
+            ("openbsd", "/dev/ttyp0"),
+        ] {
+            let h = read(os, device, &[("TERM", "vt220")], None);
+            assert_eq!((h.console, h.colors), (None, Colors::None), "{os} {device}");
+        }
     }
 
     #[test]
@@ -317,6 +672,9 @@ mod tests {
                 characters: GlyphSet::Console,
                 colors: Colors::Truecolor,
                 faint: false,
+                utf8: true,
+                console: Some(Console::Windows),
+                ask: false,
             }
         );
         // Anything that says what it is draws everything.
@@ -334,10 +692,16 @@ mod tests {
 
     #[test]
     fn a_terminal_without_color_gets_none_and_no_color_is_honored() {
-        for term in ["vt100", "vt220", "dumb"] {
+        for (term, characters) in [
+            ("vt100", GlyphSet::Vt100),
+            ("vt220", GlyphSet::Vt100),
+            ("vt420", GlyphSet::Vt100),
+            ("vt52", GlyphSet::Ascii),
+            ("dumb", GlyphSet::Ascii),
+        ] {
             let h = host(&[("TERM", term)], false);
             assert_eq!(h.colors, Colors::None, "{term}");
-            assert_eq!(h.characters, GlyphSet::Ascii, "{term}");
+            assert_eq!(h.characters, characters, "{term}");
         }
         let asked = host(
             &[
@@ -356,14 +720,25 @@ mod tests {
     }
 
     #[test]
-    fn a_terminal_reading_bytes_rather_than_utf8_gets_ascii() {
+    fn a_terminal_reading_bytes_rather_than_utf8_gets_the_vt100s_lines() {
         for (var, value) in [
             ("LANG", "C"),
             ("LC_ALL", "POSIX"),
             ("LC_CTYPE", "en_US.ISO-8859-1"),
         ] {
-            let h = host(&[("TERM", "xterm-256color"), (var, value)], false);
-            assert_eq!(h.characters, GlyphSet::Ascii, "{var}={value}");
+            let vars = [("TERM", "xterm-256color"), (var, value)];
+            let h = host(&vars, false);
+            assert_eq!(h.characters, GlyphSet::Vt100, "{var}={value}");
+            assert!(
+                h.ask,
+                "{var}={value}: but that is only what the locale says"
+            );
+            // What the terminal says goes before what the locale does.
+            let h = read("linux", "/dev/pts/3", &vars, Some(true));
+            assert_eq!(h.characters, GlyphSet::Unicode, "{var}={value}");
+            let h = read("linux", "/dev/pts/3", &vars, Some(false));
+            assert_eq!(h.characters, GlyphSet::Vt100, "{var}={value}");
+            assert!(!h.ask, "and it is asked once");
         }
         // LC_ALL wins over LANG, the way the C library reads them.
         let h = host(
@@ -375,7 +750,8 @@ mod tests {
             false,
         );
         assert_eq!(h.characters, GlyphSet::Unicode);
-        // The BSD consoles and plain ANSI read one byte as one character.
+        // The older BSD console and plain ANSI read one byte as one character,
+        // and have no VT100 in them.
         for term in ["cons25", "ansi"] {
             let h = host(&[("TERM", term), ("LANG", "en_US.UTF-8")], false);
             assert_eq!(
@@ -384,6 +760,26 @@ mod tests {
                 "{term}"
             );
         }
+    }
+
+    #[test]
+    fn only_what_would_answer_is_asked() {
+        // One that has said what it is, whatever the locale: it reads UTF-8.
+        let kitty = host(&[("TERM", "xterm-kitty"), ("LANG", "C")], false);
+        assert!(!kitty.ask);
+        for term in ["dumb", "vt52"] {
+            assert!(!host(&[("TERM", term)], false).ask, "{term}");
+        }
+        assert!(
+            !host(&[("LANG", "C")], true).ask,
+            "Windows says it all already"
+        );
+        let free = [("TERM", "xterm"), ("LANG", "C")];
+        assert!(
+            !read("freebsd", "/dev/ttyv3", &free, None).ask,
+            "FreeBSD's console hears no question"
+        );
+        assert!(read("freebsd", "/dev/pts/0", &free, None).ask);
     }
 
     #[test]

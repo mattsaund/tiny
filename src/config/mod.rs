@@ -44,7 +44,7 @@ pub mod keyspec;
 pub mod theme;
 
 pub use self::glyphs::{GlyphSet, Glyphs};
-pub use self::host::{Colors, Host};
+pub use self::host::{Colors, Console, Host};
 pub use self::theme::{Palette, Theme};
 
 use std::collections::BTreeMap;
@@ -423,7 +423,7 @@ impl Config {
             ("git_width", "the git window's list, 0.15 to 0.5"),
             ("line_numbers", ""),
             ("line_marks", "mark lines changed since the commit"),
-            ("glyphs", "auto, unicode, console or ascii"),
+            ("glyphs", "auto, unicode, console, vt100 or ascii"),
             ("colors", "auto, truecolor, 256, 16 or none"),
             ("borders", ""),
             ("cursor_shape", "default, block, bar or underline"),
@@ -462,7 +462,7 @@ impl Config {
             "hidden_files" | "auto_reload" | "update_check" | "line_numbers" | "line_marks"
             | "borders" | "cursor_blink" => &["true", "false"],
             "tree_side" => &["left", "right"],
-            "glyphs" => &["auto", "unicode", "console", "ascii"],
+            "glyphs" => &["auto", "unicode", "console", "vt100", "ascii"],
             "colors" => &["auto", "truecolor", "256", "16", "none"],
             "cursor_shape" => &["default", "block", "bar", "underline"],
             _ => &[],
@@ -558,8 +558,9 @@ impl Config {
             // `markers` was this setting's name before it covered more than
             // the browser, and is still what some people will type.
             "glyphs" | "markers" => {
-                self.glyphs = GlyphSet::parse(v)
-                    .ok_or_else(|| anyhow!("glyphs must be auto, unicode, console or ascii"))?
+                self.glyphs = GlyphSet::parse(v).ok_or_else(|| {
+                    anyhow!("glyphs must be auto, unicode, console, vt100 or ascii")
+                })?
             }
             "colors" => {
                 self.colors = Colors::parse(v)

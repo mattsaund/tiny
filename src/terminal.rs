@@ -17,8 +17,9 @@
 //!
 //! On the project's own folder, whichever folder the cursor is in: the point
 //! is a second view of the same work, and the folder is what tiny was opened
-//! on. Inside tmux the "window" is a tmux one, since the terminal around tmux
-//! may be on another machine entirely.
+//! on. Inside tmux, GNU screen or zellij the "window" is one of theirs, since
+//! the terminal around them may be on another machine entirely, or be a
+//! console with no windows at all.
 
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -93,6 +94,15 @@ pub fn candidates(
             "tmux",
             &["new-window", "-c", &dir, &tiny],
         ));
+    } else if has("ZELLIJ") {
+        out.push(Candidate::new(
+            "zellij",
+            "zellij",
+            &["run", "--cwd", &dir, "--", &tiny],
+        ));
+    } else if has("STY") {
+        // In the folder it is started in, which is this one, see `spawn`.
+        out.push(Candidate::new("screen", "screen", &["-t", "tiny", &tiny]));
     }
     match os {
         Os::Windows => {
@@ -204,31 +214,85 @@ pub fn candidates(
                     &[&format!("--working-directory={dir}"), "--", &tiny],
                 ));
             }
+            if has("PTYXIS_VERSION") {
+                out.push(Candidate::new(
+                    "Ptyxis",
+                    "ptyxis",
+                    &["--new-window", "-d", &dir, "--", &tiny],
+                ));
+            }
             if has("TILIX_ID") {
                 out.push(Candidate::new("Tilix", "tilix", &["-w", &dir, "-e", &tiny]));
             }
-            if env("TERM").is_some_and(|t| t.starts_with("foot")) {
+            if has("TERMINATOR_UUID") {
+                out.push(Candidate::new(
+                    "Terminator",
+                    "terminator",
+                    &[&format!("--working-directory={dir}"), "-x", &tiny],
+                ));
+            }
+            if has("TERMINOLOGY") {
+                out.push(Candidate::new(
+                    "Terminology",
+                    "terminology",
+                    &["-d", &dir, "-e", &tiny],
+                ));
+            }
+            if program == "rio" {
+                out.push(Candidate::new("Rio", "rio", &["-w", &dir, "-e", &tiny]));
+            }
+            let term = env("TERM").unwrap_or_default();
+            if term.starts_with("foot") {
                 out.push(Candidate::new("foot", "foot", &["-D", &dir, &tiny]));
+            }
+            if term.starts_with("rxvt-unicode") {
+                out.push(Candidate::new(
+                    "urxvt",
+                    "urxvt",
+                    &["-cd", &dir, "-e", &tiny],
+                ));
+            }
+            if term.starts_with("st-") {
+                out.push(Candidate::new("st", "st", &["-e", &tiny]));
             }
             if has("XTERM_VERSION") {
                 out.push(Candidate::new("xterm", "xterm", &["-e", &tiny]));
             }
-            // The distribution's own idea of a terminal: Debian's alternative,
-            // and the freedesktop launcher that is replacing it.
-            out.push(Candidate::new(
-                "the system terminal",
-                "x-terminal-emulator",
-                &["-e", &tiny],
-            ));
-            out.push(Candidate::new(
-                "the system terminal",
-                "xdg-terminal-exec",
-                &[&tiny],
-            ));
+            // One that says nothing about itself, or will not start: whatever
+            // there is, see `ANY_TERMINAL`.
+            out.extend(ANY_TERMINAL.iter().map(|(name, program, before)| {
+                let mut args = before.to_vec();
+                args.push(&tiny);
+                Candidate::new(name, program, &args)
+            }));
         }
     }
     out
 }
+
+/// The terminals there may be on a desktop that is not a Mac's or Windows',
+/// with what each wants before the command it is to run. First the system's own
+/// idea of one, Debian's and then the freedesktop launcher that is replacing
+/// it; then the desktops' own; and last the one that comes with X itself,
+/// which on OpenBSD and NetBSD is the one there is.
+const ANY_TERMINAL: &[(&str, &str, &[&str])] = &[
+    ("the system terminal", "x-terminal-emulator", &["-e"]),
+    ("the system terminal", "xdg-terminal-exec", &[]),
+    ("Konsole", "konsole", &["-e"]),
+    ("Ptyxis", "ptyxis", &["--new-window", "--"]),
+    ("GNOME Terminal", "gnome-terminal", &["--"]),
+    ("Console", "kgx", &["-e"]),
+    ("Xfce Terminal", "xfce4-terminal", &["-x"]),
+    ("MATE Terminal", "mate-terminal", &["-x"]),
+    ("QTerminal", "qterminal", &["-e"]),
+    ("LXTerminal", "lxterminal", &["-e"]),
+    ("foot", "foot", &[]),
+    ("kitty", "kitty", &[]),
+    ("Alacritty", "alacritty", &["-e"]),
+    ("urxvt", "urxvt", &["-e"]),
+    ("st", "st", &["-e"]),
+    ("xterm", "xterm", &["-e"]),
+];
 
 /// WezTerm's own way in, from the binary it says it is running as.
 fn wezterm(env: &dyn Fn(&str) -> Option<String>, dir: &str, tiny: &str) -> Candidate {
@@ -261,15 +325,16 @@ fn quoted(s: &str) -> String {
 
 /// Open a new window running tiny on `dir`, and say what opened it.
 pub fn open_window(dir: &Path) -> Result<&'static str> {
-    let tiny = std::env::current_exe().map_err(|e| anyhow!("cannot find tiny: {e}"))?;
+    let tiny = crate::program::path()?;
     let os = Os::this();
-    // A desktop is something to open a window *on*. Over ssh without one
-    // there is nowhere for it to go, except a tmux window, which needs none.
+    // A desktop is something to open a window *on*. Over ssh without one, or
+    // on a console, there is nowhere for it to go, except a window of tmux's
+    // or the others', which needs none.
     let env = |var: &str| std::env::var(var).ok();
     if os == Os::Unix
-        && env("DISPLAY").is_none()
-        && env("WAYLAND_DISPLAY").is_none()
-        && env("TMUX").is_none()
+        && ["DISPLAY", "WAYLAND_DISPLAY", "TMUX", "STY", "ZELLIJ"]
+            .iter()
+            .all(|var| env(var).is_none_or(|v| v.is_empty()))
     {
         return Err(anyhow!(
             "no desktop to open a window on; run tiny inside tmux for that"
@@ -283,7 +348,6 @@ pub fn open_window(dir: &Path) -> Result<&'static str> {
             .map(|d| d.subsec_nanos())
             .unwrap_or(0)
     ));
-    let mut tried = Vec::new();
     for candidate in candidates(os, &env, &tiny, dir, &script) {
         // A test build starts nothing, so it has no script to leave behind.
         if candidate.args.iter().any(|a| Path::new(a) == script) && !cfg!(test) {
@@ -292,12 +356,10 @@ pub fn open_window(dir: &Path) -> Result<&'static str> {
         if spawn(&candidate, dir) {
             return Ok(candidate.name);
         }
-        tried.push(candidate.program);
     }
     let _ = std::fs::remove_file(&script);
     Err(anyhow!(
-        "could not open a terminal window (tried {})",
-        tried.join(", ")
+        "could not open a terminal window; set TERMINAL to the one you use"
     ))
 }
 
@@ -408,6 +470,18 @@ mod tests {
     }
 
     #[test]
+    fn inside_screen_and_zellij_it_is_one_of_theirs() {
+        let c = first(Os::Unix, &[("STY", "1234.pts-0.host"), ("TERM", "screen")]);
+        assert_eq!(c.program, "screen");
+        assert_eq!(c.args, ["-t", "tiny", "/bin/tiny"]);
+        let c = first(Os::Unix, &[("ZELLIJ", "0"), ("KITTY_WINDOW_ID", "1")]);
+        assert_eq!(c.program, "zellij");
+        // tmux started inside screen: the window is the nearer one's.
+        let c = first(Os::Unix, &[("STY", "1.x"), ("TMUX", "/tmp/t,1,0")]);
+        assert_eq!(c.program, "tmux");
+    }
+
+    #[test]
     fn macos_terminal_runs_a_script_rather_than_being_scripted() {
         let c = first(Os::Mac, &[("TERM_PROGRAM", "Apple_Terminal")]);
         assert_eq!((c.name, c.program.as_str()), ("Terminal", "open"));
@@ -431,7 +505,8 @@ mod tests {
         };
         assert_eq!(last(Os::Mac).name, "Terminal");
         assert_eq!(last(Os::Windows).program, "cmd");
-        assert_eq!(last(Os::Unix).program, "xdg-terminal-exec");
+        // The one that comes with X, so there is one wherever there is X.
+        assert_eq!(last(Os::Unix).program, "xterm");
     }
 
     #[test]
@@ -451,7 +526,13 @@ mod tests {
             ("GNOME_TERMINAL_SCREEN", "x", "gnome-terminal"),
             ("KONSOLE_VERSION", "230800", "konsole"),
             ("ALACRITTY_WINDOW_ID", "9", "alacritty"),
+            ("PTYXIS_VERSION", "49.2", "ptyxis"),
+            ("TERMINATOR_UUID", "urn:uuid:1", "terminator"),
+            ("TERMINOLOGY", "1", "terminology"),
             ("TERM", "foot", "foot"),
+            ("TERM", "rxvt-unicode-256color", "urxvt"),
+            ("TERM", "st-256color", "st"),
+            ("XTERM_VERSION", "XTerm(397)", "xterm"),
         ] {
             let vars: &'static [(&'static str, &'static str)] =
                 Box::leak(vec![(var, value)].into_boxed_slice());

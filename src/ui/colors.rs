@@ -19,15 +19,35 @@
 //! and a terminal that lacks one of them has the other. Windows' own console
 //! draws faint text at full strength, so there it becomes dark gray; asked
 //! for no color, dark gray has nothing to be, so it becomes faint.
+//!
+//! # Characters too
+//!
+//! A terminal that reads bytes rather than UTF-8 gets no character past ASCII
+//! from here, whoever wrote it: a note, a file's name, what a program in the
+//! terminal pane said. Each becomes one that the terminal has, see
+//! [`crate::text::ascii`], so a line is as long as tiny thinks it is. A
+//! console that does read it still draws from one font, with no character in
+//! it two columns wide. FreeBSD's draws two question marks for one, and leaves
+//! the second behind when the first is written over, so there those go too.
 
 use ratatui::buffer::Buffer;
 use ratatui::style::{Color, Modifier};
+use unicode_width::UnicodeWidthStr;
 
-use crate::config::Colors;
+use crate::config::{Colors, Console, GlyphSet, Host};
+use crate::text::ascii;
 
-/// Bring every cell in `buf` down to `colors`, on a terminal that does or
-/// does not draw `faint` text.
-pub(super) fn fit(buf: &mut Buffer, colors: Colors, faint: bool) {
+/// Bring every cell in `buf` down to `colors`, and to what `host` can draw.
+pub(super) fn fit(buf: &mut Buffer, colors: Colors, host: &Host) {
+    if !host.utf8 {
+        let lines = host.characters == GlyphSet::Vt100;
+        fit_characters(buf, |symbol| ascii::in_bytes(symbol, lines));
+    } else if matches!(host.console, Some(Console::Linux | Console::FreeBsd)) {
+        fit_characters(buf, |symbol| {
+            (symbol.width() > 1).then(|| ascii::in_bytes(symbol, false))?
+        });
+    }
+    let faint = host.faint;
     if matches!(colors, Colors::Truecolor | Colors::Auto) && faint {
         return;
     }
@@ -45,6 +65,24 @@ pub(super) fn fit(buf: &mut Buffer, colors: Colors, faint: bool) {
         cell.fg = fit_color(cell.fg, colors);
         cell.bg = fit_color(cell.bg, colors);
         cell.underline_color = fit_color(cell.underline_color, colors);
+    }
+}
+
+/// Put what `instead` gives for a cell in its place, where it gives anything.
+fn fit_characters(buf: &mut Buffer, instead: impl Fn(&str) -> Option<char>) {
+    for i in 0..buf.content.len() {
+        let symbol = buf.content[i].symbol();
+        let Some(c) = instead(symbol) else {
+            continue;
+        };
+        let wide = symbol.width() > 1;
+        buf.content[i].set_char(c);
+        // The column a wide character also took is one of its own now, and
+        // goes on in the same colors.
+        let style = buf.content[i].style();
+        if wide && let Some(next) = buf.content.get_mut(i + 1) {
+            next.set_style(style);
+        }
     }
 }
 
@@ -128,12 +166,40 @@ fn rgb_of_256(n: u8) -> [u8; 3] {
     }
 }
 
-/// The nearest of the sixteen.
+/// How far apart the strongest and the weakest channel of a color have to be
+/// for it to be a color and not a gray.
+const CHROMA: u8 = 28;
+
+/// The one of the sixteen that says the same thing as `c`.
+///
+/// Not simply the nearest: the colors code is drawn in are soft ones, and the
+/// nearest to nearly all of them is a gray, so code would lose its colors just
+/// where it has the fewest. What a color says is its hue, so that is kept: a
+/// soft green is green. A light one is the bright kind, which on a black
+/// screen is also the kind that can be read.
 fn nearest_16(c: [u8; 3]) -> Color {
-    SIXTEEN
-        .iter()
-        .min_by_key(|(_, rgb)| distance(c, *rgb))
-        .map_or(Color::Reset, |(named, _)| *named)
+    let [r, g, b] = c;
+    let (most, least) = (r.max(g).max(b), r.min(g).min(b));
+    if most - least < CHROMA {
+        let grays = [Color::Black, Color::DarkGray, Color::Gray, Color::White];
+        return SIXTEEN
+            .iter()
+            .filter(|(named, _)| grays.contains(named))
+            .min_by_key(|(_, rgb)| distance(c, *rgb))
+            .map_or(Color::Reset, |(named, _)| *named);
+    }
+    // A channel is in it when it is nearer the strongest than the weakest.
+    let middle = least + (most - least) / 2;
+    let light = u16::from(most) + u16::from(least) >= 240;
+    let (plain, bright) = match (r > middle, g > middle, b > middle) {
+        (true, false, false) => (Color::Red, Color::LightRed),
+        (false, true, false) => (Color::Green, Color::LightGreen),
+        (true, true, false) => (Color::Yellow, Color::LightYellow),
+        (false, false, true) => (Color::Blue, Color::LightBlue),
+        (true, false, true) => (Color::Magenta, Color::LightMagenta),
+        _ => (Color::Cyan, Color::LightCyan),
+    };
+    if light { bright } else { plain }
 }
 
 #[cfg(test)]
@@ -160,6 +226,8 @@ mod tests {
         // base16-ocean's text and its comments.
         assert_eq!(nearest_16([192, 197, 206]), Color::Gray);
         assert_eq!(nearest_16([101, 115, 126]), Color::DarkGray);
+        assert_eq!(nearest_16([0, 0, 0]), Color::Black);
+        assert_eq!(nearest_16([255, 255, 255]), Color::White);
         assert_eq!(
             fit_color(Color::Indexed(9), Colors::Ansi16),
             Color::LightRed
@@ -168,6 +236,27 @@ mod tests {
             fit_color(Color::Indexed(196), Colors::Ansi16),
             Color::LightRed
         );
+    }
+
+    #[test]
+    fn a_soft_color_keeps_its_hue_on_a_terminal_with_sixteen() {
+        // The rest of base16-ocean, what code is drawn in: the nearest of the
+        // sixteen to most of these is a gray.
+        for (soft, kept) in [
+            ([180, 142, 173], Color::LightMagenta),
+            ([163, 190, 140], Color::LightGreen),
+            ([191, 97, 106], Color::LightRed),
+            ([208, 135, 112], Color::LightRed),
+            ([235, 203, 139], Color::LightYellow),
+            ([150, 181, 180], Color::LightCyan),
+            ([143, 161, 179], Color::LightBlue),
+        ] {
+            assert_eq!(nearest_16(soft), kept, "{soft:?}");
+        }
+        // And each of the sixteen is itself.
+        for (named, rgb) in SIXTEEN {
+            assert_eq!(nearest_16(rgb), named, "{named:?}");
+        }
     }
 
     #[test]
@@ -196,7 +285,12 @@ mod tests {
         buf.set_string(0, 0, "a", faint);
         buf.set_string(1, 0, "b", quiet);
         // Windows' own console: every color, no faint.
-        fit(&mut buf, Colors::Truecolor, false);
+        let host = Host::default();
+        let no_faint = Host {
+            faint: false,
+            ..host
+        };
+        fit(&mut buf, Colors::Truecolor, &no_faint);
         let a = &buf.content[0];
         assert_eq!(a.fg, Color::DarkGray);
         assert!(!a.modifier.contains(Modifier::DIM));
@@ -205,7 +299,7 @@ mod tests {
         let mut buf = Buffer::empty(Rect::new(0, 0, 2, 1));
         buf.set_string(0, 0, "a", faint);
         buf.set_string(1, 0, "b", quiet);
-        fit(&mut buf, Colors::None, true);
+        fit(&mut buf, Colors::None, &host);
         let b = &buf.content[1];
         assert_eq!(b.fg, Color::Reset);
         assert!(b.modifier.contains(Modifier::DIM), "dark gray became faint");
@@ -220,9 +314,50 @@ mod tests {
             .bg(Color::Blue)
             .add_modifier(ratatui::style::Modifier::BOLD);
         buf.set_string(0, 0, "ab", style);
-        fit(&mut buf, Colors::None, true);
+        fit(&mut buf, Colors::None, &Host::default());
         let cell = &buf.content[0];
         assert_eq!((cell.fg, cell.bg), (Color::Reset, Color::Reset));
         assert!(cell.modifier.contains(ratatui::style::Modifier::BOLD));
+    }
+
+    #[test]
+    fn a_terminal_that_reads_bytes_gets_a_character_for_a_character() {
+        let picked = Style::new().add_modifier(Modifier::REVERSED);
+        let row = |host: &Host| -> (String, bool) {
+            let mut buf = Buffer::empty(Rect::new(0, 0, 12, 1));
+            buf.set_string(0, 0, "\u{2502}caf\u{e9} \u{65e5}\u{672c}\u{2026}", picked);
+            fit(&mut buf, Colors::Truecolor, host);
+            let text = buf.content.iter().map(|c| c.symbol()).collect();
+            let one_bar = buf.content[..11]
+                .iter()
+                .all(|c| c.modifier.contains(Modifier::REVERSED));
+            (text, one_bar)
+        };
+        let vt220 = Host {
+            utf8: false,
+            characters: GlyphSet::Vt100,
+            ..Host::default()
+        };
+        // A wide character leaves the second of its columns, in its colors.
+        let (text, one_bar) = row(&vt220);
+        assert_eq!(text, "\u{2502}cafe ? ? . ");
+        assert!(one_bar, "with no hole in it where a character was wide");
+        let ansi = Host {
+            characters: GlyphSet::Ascii,
+            ..vt220
+        };
+        assert_eq!(row(&ansi).0, "|cafe ? ? . ");
+        // One that reads UTF-8 gets it all, whatever tiny's own lines are.
+        let utf8 = Host {
+            characters: GlyphSet::Ascii,
+            ..Host::default()
+        };
+        assert!(row(&utf8).0.starts_with("\u{2502}caf\u{e9} \u{65e5}"));
+        // A console's one font has the accent, and nothing two columns wide.
+        let freebsd = Host {
+            console: Some(Console::FreeBsd),
+            ..Host::default()
+        };
+        assert_eq!(row(&freebsd).0, "\u{2502}caf\u{e9} ? ? \u{2026} ");
     }
 }

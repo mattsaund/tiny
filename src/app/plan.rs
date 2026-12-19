@@ -254,6 +254,8 @@ pub(super) enum Plan {
     Project(PathBuf),
     Reload,
     Update,
+    Save,
+    Quit,
     Split {
         stacked: bool,
     },
@@ -592,6 +594,8 @@ impl App {
             Sentence::Project(typed) => self.plan_project(typed).map(Plan::Project),
             Sentence::Reload => Ok(Plan::Reload),
             Sentence::Update => Ok(Plan::Update),
+            Sentence::Save => Ok(Plan::Save),
+            Sentence::Quit => Ok(Plan::Quit),
             Sentence::Split { stacked } => Ok(Plan::Split { stacked: *stacked }),
             Sentence::Close(what) => Ok(Plan::Close(*what)),
             Sentence::Terminal => Ok(Plan::Terminal),
@@ -1127,6 +1131,14 @@ impl App {
             Plan::Project(dir) => format!("opens {} as the project", super::cd::shown(dir)),
             Plan::Reload => "reads the disk and the plugins again".into(),
             Plan::Update => "asks GitHub for a newer tiny".into(),
+            Plan::Save => match self.dirty_buffers().len() {
+                0 => "there is nothing to save".into(),
+                n => format!("saves {n} file{}", plural(n)),
+            },
+            Plan::Quit => match self.dirty_buffers().len() {
+                0 => "quits".into(),
+                n => format!("asks about {n} unsaved file{}, then quits", plural(n)),
+            },
             Plan::Split { stacked: false } => "a new pane beside this one".into(),
             Plan::Split { stacked: true } => "a new pane below this one".into(),
             Plan::Close(Closing::Pane) if self.split.is_none() => "only one pane".into(),
@@ -1255,6 +1267,11 @@ impl App {
             Plan::Project(dir) => self.open_project(&dir),
             Plan::Reload => self.cmd_reload(),
             Plan::Update => self.cmd_update(),
+            Plan::Save => Ok(self.save_everything()),
+            Plan::Quit => {
+                self.request_quit();
+                Ok(String::new())
+            }
             Plan::Split { stacked } => {
                 self.split_pane(stacked);
                 Ok(String::new())

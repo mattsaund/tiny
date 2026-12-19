@@ -23,8 +23,11 @@
 //!    core. [`config`] holds the settings and
 //!    the key bindings, and is read once before any of them. Beside them,
 //!    [`plugins`] runs the Lua ones, [`update`] knows about new releases,
-//!    [`terminal`] opens another tiny in a window of its own, and
-//!    [`desktop`] knows what the installers put in the applications menu.
+//!    [`terminal`] opens another tiny in a window of its own,
+//!    [`program`] knows where this one is, and [`desktop`] what the
+//!    installers put in the applications menu. [`screen`] is the terminal
+//!    itself: taken over, written to, and handed back. [`input`] waits for
+//!    what is typed in it.
 //!
 //! # The one-way rule
 //!
@@ -59,9 +62,12 @@ mod config;
 mod desktop;
 mod files;
 mod git;
+mod input;
 mod licenses;
 mod parallel;
 mod plugins;
+mod program;
+mod screen;
 mod shell;
 mod terminal;
 mod text;
@@ -73,11 +79,7 @@ use std::time::Duration;
 
 use anyhow::{Result, anyhow};
 use crossterm::cursor::SetCursorStyle;
-use crossterm::event::{
-    self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
-    Event, KeyEventKind,
-};
-use crossterm::execute;
+use crossterm::event::{self, Event, KeyEventKind};
 
 use app::App;
 use config::keys::Keyboard;
@@ -169,6 +171,8 @@ fn main() {
 /// survives to the status bar, the more urgent first: a broken config file
 /// beats "we just wrote you a config file".
 fn real_main() -> Result<()> {
+    // Before an update could put another file in its place, see `program`.
+    let _ = program::path();
     // A name that is not UTF-8 is said to be one, where `env::args` would
     // have panicked on it.
     let args: Vec<String> = std::env::args_os()
@@ -237,7 +241,8 @@ fn real_main() -> Result<()> {
     app.set_keyboard(Keyboard::detect());
     // And what it can draw: which characters, and how many colors. The
     // settings that are left at `auto` follow it, see `config::host`.
-    app.set_host(Host::detect());
+    let host = Host::detect(None);
+    app.set_host(host);
     // The plugins, from the one real folder: the app is only ever told where
     // it is from here, so a test never loads anybody's plugins.
     app.plugins_dir = Config::plugins_dir();
@@ -254,36 +259,23 @@ fn real_main() -> Result<()> {
     }
     // A release build asks, once, whether there is a newer one. A debug build
     // is somebody working on tiny, and is left alone, and so is one the
-    // package manager looks after, see `update`.
-    if app.config.update_check && !cfg!(debug_assertions) && !update::managed_by_package() {
+    // package manager looks after, which the check finds out, see `update`.
+    if app.config.update_check && !cfg!(debug_assertions) {
         app.start_update_check();
     }
 
     // A clean message beats a panic when there is no terminal to draw on:
     // piping the binary or running it from a script hits this.
-    let mut terminal = ratatui::try_init().map_err(|e| {
+    let mut terminal = screen::take().map_err(|e| {
         anyhow!("no interactive terminal available ({e}); tiny needs a real terminal")
     })?;
-    hand_back_the_terminal_on_panic();
-    // Wheel events only reach a program that asks for them. Without this the
-    // terminal translates a notch into three arrow keys of its own, which is
-    // why scrolling used to jump. Best-effort: a terminal that will not report
-    // the mouse is still perfectly usable from the keyboard.
-    let mouse = execute!(std::io::stdout(), EnableMouseCapture).is_ok();
-    // A paste from the terminal's own paste key then arrives as one piece,
-    // rather than as keys typed so fast that auto-indent indents each line
-    // a little more than the last.
-    let paste = execute!(std::io::stdout(), EnableBracketedPaste).is_ok();
+    // Where the environment leaves it in doubt, the terminal itself is asked
+    // what it reads, now that there is one to ask, see `screen`.
+    if host.ask {
+        app.set_host(Host::detect(screen::reads_utf8()));
+    }
     let result = run(&mut terminal, &mut app);
-    // The terminal's own cursor back, whatever shape tiny was asked for.
-    let _ = execute!(std::io::stdout(), SetCursorStyle::DefaultUserShape);
-    if paste {
-        let _ = execute!(std::io::stdout(), DisableBracketedPaste);
-    }
-    if mouse {
-        let _ = execute!(std::io::stdout(), DisableMouseCapture);
-    }
-    ratatui::restore();
+    screen::hand_back();
     result?;
 
     // A yes to the update question, carried out now that the terminal is an
@@ -296,34 +288,6 @@ fn real_main() -> Result<()> {
         update::relaunch(&exe)?;
     }
     Ok(())
-}
-
-/// Turn off the mouse reporting and the paste brackets tiny asked for, if it
-/// panics.
-///
-/// `ratatui::try_init` already leaves a hook that gives back raw mode and the
-/// alternate screen. It cannot know about the requests tiny makes on its own
-/// account, so without this a panic drops you back at a shell whose terminal
-/// is still reporting wheel events, with nothing on screen to say why.
-///
-/// It is safe to send when it was never turned on: the terminal is being told
-/// to stop doing something it is not doing. That matters, because a hook runs
-/// at a moment when what did and did not get set up is not knowable.
-///
-/// Ours runs first and ratatui's second, so the escape sequence goes out while
-/// the alternate screen is still up and the panic message is the last thing
-/// written.
-fn hand_back_the_terminal_on_panic() {
-    let next = std::panic::take_hook();
-    std::panic::set_hook(Box::new(move |info| {
-        let _ = execute!(
-            std::io::stdout(),
-            DisableMouseCapture,
-            DisableBracketedPaste,
-            SetCursorStyle::DefaultUserShape
-        );
-        next(info);
-    }));
 }
 
 /// How long the loop will wait for a key before going to look at the disk.
@@ -365,17 +329,17 @@ fn cursor_style(config: &Config) -> SetCursorStyle {
 /// `highlight::Resume::behind`: they are drawn again until they are exact,
 /// and then that stops too.
 ///
-/// `ratatui::restore` in the caller runs whether or not this returns an error,
+/// `screen::hand_back` in the caller runs whether or not this returns an error,
 /// so a failure in here still gives the terminal back.
-fn run(terminal: &mut ratatui::DefaultTerminal, app: &mut App) -> Result<()> {
+fn run(terminal: &mut screen::Terminal, app: &mut App) -> Result<()> {
     let mut looked = std::time::Instant::now();
-    app.input_waiting = || event::poll(Duration::ZERO).unwrap_or(false);
+    app.input_waiting = input::waiting;
     // crossterm starts hearing that the window changed size the first time
     // it is asked for an event, so ask before the first frame. From then on
     // a change is an event, and one before it the first draw measures. Asked
     // only after drawing, a change in between was lost, and the frame stayed
     // the old size until something else happened.
-    let _ = event::poll(Duration::ZERO);
+    let _ = input::poll(Duration::ZERO);
     // Whether the next frame is drawn only for colors still to read.
     let mut reading = false;
     // What the cursor was last set to, so it is only said again when a
@@ -385,9 +349,10 @@ fn run(terminal: &mut ratatui::DefaultTerminal, app: &mut App) -> Result<()> {
         let wanted = (app.config.cursor_shape, app.config.cursor_blink);
         if wanted != cursor {
             cursor = wanted;
-            let _ = execute!(std::io::stdout(), cursor_style(&app.config));
+            screen::shape_cursor(cursor_style(&app.config), &app.host);
         }
         app.reading_colors = reading;
+        terminal.backend_mut().suit(&app.host, app.palette.colors);
         terminal.draw(|f| ui::draw(f, app))?;
         app.reading_colors = false;
         reading = false;
@@ -410,7 +375,7 @@ fn run(terminal: &mut ratatui::DefaultTerminal, app: &mut App) -> Result<()> {
             } else {
                 IDLE
             };
-            if !event::poll(wait)? {
+            if !input::poll(wait)? {
                 let shell = app.poll_terminal();
                 let marks = app.poll_line_marks();
                 reading = app.colors_behind;
@@ -442,7 +407,7 @@ fn run(terminal: &mut ratatui::DefaultTerminal, app: &mut App) -> Result<()> {
         // paste) is taken now, before the one frame it will all appear in.
         // Each key is cheap on its own; what is not, a search of the whole
         // project, waits for `settle` and happens once for the lot.
-        while !app.should_quit && event::poll(Duration::ZERO)? {
+        while !app.should_quit && input::poll(Duration::ZERO)? {
             dispatch(app, event::read()?);
             // Someone is waiting on this frame after all.
             reading = false;
@@ -699,7 +664,7 @@ impl Removal {
 
 /// Whether `bin` is the program running now, as it is for `tiny --uninstall`.
 fn is_running(bin: &std::path::Path) -> bool {
-    std::env::current_exe().is_ok_and(|exe| exe == bin)
+    program::path().is_ok_and(|exe| exe == bin)
 }
 
 /// What a copy of `bin` set aside while it ran is called, but for the eight
@@ -809,7 +774,7 @@ fn uninstall() -> Result<()> {
         println!("{}", update::PACKAGED);
         return Ok(());
     }
-    let bin = std::env::current_exe().ok();
+    let bin = program::path().ok();
     let mut removal = Removal::plan(bin.clone(), Config::user_path());
     if let Some(bin) = bin.filter(|b| b.is_file()) {
         removal.menu = desktop::Menu::plan(terminal::Os::this(), &bin, &desktop::Places::here());

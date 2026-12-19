@@ -9,17 +9,20 @@
 //!
 //! So the font question is really a character question, and it has one
 //! setting: `glyphs`, which is `auto` until it is set. [`Glyphs`] is
-//! everything a set draws, and there are three, from the most a font is
+//! everything a set draws, and there are four, from the most a font is
 //! likely to have to the least:
 //!
 //! - `unicode`, for a terminal that can borrow a character its font lacks
 //!   from another font, which every terminal on a desktop does.
-//! - `console`, for one that cannot: Windows' own console and the Linux
-//!   console draw from one font, and a character missing from it is a box.
-//!   Box lines, arrows and bullets still, but only ones every console font
-//!   has, since every console font starts from the same old character set.
-//! - `ascii`, the floor every font on every terminal has, for a terminal that
-//!   is not reading UTF-8 at all.
+//! - `console`, for one that cannot: Windows' own console, Linux's and
+//!   FreeBSD's draw from one font, and a character missing from it is a box or
+//!   a question mark. Box lines, arrows and bullets still, but only ones every
+//!   console font has, since every console font starts from the same old
+//!   character set.
+//! - `vt100`, for a terminal that is not reading UTF-8 at all, OpenBSD's and
+//!   NetBSD's consoles among them: the box lines the VT100 had, which need
+//!   none, and ASCII for the rest.
+//! - `ascii`, the floor every font on every terminal has.
 //!
 //! `auto` is whichever suits the terminal tiny is running in, see
 //! [`super::host`].
@@ -55,6 +58,10 @@ pub enum GlyphSet {
     /// Box drawing, arrows and bullets from the characters every console
     /// font has, for a console that draws from one font.
     Console,
+    /// The lines a VT100 draws, and ASCII for the rest: for a terminal that
+    /// reads bytes rather than UTF-8, which has them all the same, see
+    /// [`crate::text::ascii`].
+    Vt100,
     /// Nothing outside ASCII, for a font or a terminal that has none of it.
     Ascii,
 }
@@ -66,6 +73,7 @@ impl GlyphSet {
             GlyphSet::Auto => "auto",
             GlyphSet::Unicode => "unicode",
             GlyphSet::Console => "console",
+            GlyphSet::Vt100 => "vt100",
             GlyphSet::Ascii => "ascii",
         }
     }
@@ -77,6 +85,7 @@ impl GlyphSet {
             "auto" => Some(GlyphSet::Auto),
             "unicode" | "arrows" => Some(GlyphSet::Unicode),
             "console" => Some(GlyphSet::Console),
+            "vt100" => Some(GlyphSet::Vt100),
             "ascii" => Some(GlyphSet::Ascii),
             _ => None,
         }
@@ -97,6 +106,7 @@ impl GlyphSet {
         match self {
             GlyphSet::Auto | GlyphSet::Unicode => &UNICODE,
             GlyphSet::Console => &CONSOLE,
+            GlyphSet::Vt100 => &VT100,
             GlyphSet::Ascii => &ASCII,
         }
     }
@@ -191,6 +201,29 @@ pub static CONSOLE: Glyphs = Glyphs {
     scroll_thumb: "█",
 };
 
+/// What a VT100 drew its lines with, in 1978, and ASCII for the rest. On a
+/// terminal that does not read UTF-8 they go out in the VT100's own spelling,
+/// see `crate::screen`.
+pub static VT100: Glyphs = Glyphs {
+    border: border::PLAIN,
+    folder_open: "v ",
+    folder_closed: "> ",
+    bullets: ["* ", "- ", "+ "],
+    rule_heavy: "=",
+    rule: "─",
+    gutter: "│ ",
+    column: " │ ",
+    cross: "─┼─",
+    ellipsis: "...",
+    arrow: "->",
+    continued: "└",
+    times: "x",
+    line_changed: "│",
+    line_deleted_below: "_",
+    line_deleted_above: "^",
+    scroll_thumb: "▒",
+};
+
 pub static ASCII: Glyphs = Glyphs {
     border: border::Set {
         top_left: "+",
@@ -269,6 +302,16 @@ mod tests {
     }
 
     #[test]
+    fn the_vt100_set_is_what_a_vt100_draws() {
+        for c in everything(&VT100).chars().filter(|c| !c.is_ascii()) {
+            assert!(
+                crate::text::ascii::line(c).is_some(),
+                "{c:?} is not in the VT100's line drawing"
+            );
+        }
+    }
+
+    #[test]
     fn the_console_set_is_what_every_console_font_has() {
         for c in everything(&CONSOLE).chars().filter(|c| !c.is_ascii()) {
             assert!(
@@ -283,7 +326,7 @@ mod tests {
         // A marker that is two columns in one set and three in another
         // would shift every name in the browser when the setting changed.
         use unicode_width::UnicodeWidthStr;
-        for other in [&CONSOLE, &ASCII] {
+        for other in [&CONSOLE, &VT100, &ASCII] {
             for (u, a) in [
                 (UNICODE.folder_open, other.folder_open),
                 (UNICODE.folder_closed, other.folder_closed),
@@ -306,6 +349,7 @@ mod tests {
         assert_eq!(GlyphSet::parse("arrows"), Some(GlyphSet::Unicode));
         assert_eq!(GlyphSet::parse("ascii"), Some(GlyphSet::Ascii));
         assert_eq!(GlyphSet::parse("console"), Some(GlyphSet::Console));
+        assert_eq!(GlyphSet::parse("VT100"), Some(GlyphSet::Vt100));
         assert_eq!(GlyphSet::parse(" Unicode "), Some(GlyphSet::Unicode));
         assert_eq!(GlyphSet::parse("emoji"), None);
     }

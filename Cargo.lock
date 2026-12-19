@@ -247,6 +247,7 @@ dependencies = [
  "crossterm_winapi",
  "derive_more",
  "document-features",
+ "filedescriptor",
  "mio",
  "parking_lot",
  "rustix",
@@ -1751,10 +1752,11 @@ checksum = "9e1c906769ad99c88eaa54e728060edef082f8e358ff32030cb7c7d315e81109"
 
 [[package]]
 name = "tiny"
-version = "0.9.1"
+version = "0.9.2"
 dependencies = [
  "anyhow",
  "crossterm",
+ "filedescriptor",
  "mlua",
  "portable-pty",
  "pulldown-cmark",
@@ -1762,6 +1764,7 @@ dependencies = [
  "regex",
  "serde",
  "serde_json",
+ "signal-hook",
  "syntect",
  "tempfile",
  "toml",

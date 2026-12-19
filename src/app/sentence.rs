@@ -209,6 +209,10 @@ pub enum Sentence {
     Project(String),
     Reload,
     Update,
+    /// `save`: everything that has changes in it.
+    Save,
+    /// `quit`, as `Ctrl+Q` does.
+    Quit,
     /// `split`, or `split down`: a new pane beside this one, or below it.
     Split {
         stacked: bool,
@@ -414,6 +418,8 @@ pub fn parse(line: &str) -> Sentence {
         "publish" => Sentence::Publish(rest.iter().map(|w| w.text.clone()).collect()),
         "reload" | "refresh" | "rescan" => Sentence::Reload,
         "update" | "upgrade" => Sentence::Update,
+        "save" if rest.iter().all(|w| w.is(&["all", "everything"])) => Sentence::Save,
+        "quit" | "exit" if rest.is_empty() => Sentence::Quit,
         "split" | "vsplit" | "hsplit" => Sentence::Split {
             stacked: v == "hsplit" || rest.iter().any(|w| w.is(BELOW)),
         },
@@ -915,6 +921,8 @@ pub const VERBS: &[&str] = &[
     "cd",
     "project",
     "reload",
+    "save",
+    "quit",
     "settings",
     "update",
     "split",
@@ -1501,6 +1509,13 @@ mod tests {
             Sentence::Commit("fix the map".into())
         );
         assert_eq!(parse("reload"), Sentence::Reload);
+        assert_eq!(parse("save"), Sentence::Save);
+        assert_eq!(parse("save all"), Sentence::Save);
+        assert_eq!(parse("quit"), Sentence::Quit);
+        assert!(
+            !matches!(parse("save.rs"), Sentence::Save),
+            "a file's name is a file's name"
+        );
         assert_eq!(parse("refresh"), Sentence::Reload);
         assert_eq!(parse("update"), Sentence::Update);
     }

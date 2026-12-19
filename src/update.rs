@@ -4,11 +4,11 @@
 //!
 //! A release is a tag on GitHub, and `…/releases/latest` redirects to the
 //! newest one. [`Check::start`] asks for that redirect on a thread of its own
-//! (with `curl`, the program the installers already depend on, so tiny carries
-//! no HTTP or TLS code of its own) and the event loop collects the answer on
-//! its idle tick, the way it collects a git push. Nothing ever waits on it:
-//! offline, behind a firewall, or with no `curl`, the answer is simply that
-//! there is nothing newer.
+//! (with `curl`, or whatever the system has instead, see [`fetchers`], so tiny
+//! carries no HTTP or TLS code of its own) and the event loop collects the
+//! answer on its idle tick, the way it collects a git push. Nothing ever waits
+//! on it: offline, behind a firewall, or with nothing to ask with, the answer
+//! is simply that there is nothing newer.
 //!
 //! It asks once per run, and only from a release build with `update_check` on.
 //! A `cargo run` is somebody working on tiny, and should not be nagged about
@@ -34,10 +34,12 @@
 //! A tiny that pacman installed from the AUR (or any package manager) is
 //! that manager's to update and to remove: writing over its files would
 //! leave the package's record of them wrong, and in a system folder would
-//! need root anyway. Such a tiny is in one of the system's own program
-//! folders, which the installers never use, and [`managed_by_package`] says
-//! so: it neither asks GitHub about releases nor installs one, and says to
-//! use the package manager instead.
+//! need root anyway. Such a tiny is in one of the folders a package manager
+//! keeps programs in, which the installers never use, and
+//! [`managed_by_package`] says so: it neither asks GitHub about releases nor
+//! installs one, and says to use the package manager instead. On most of the
+//! BSDs that folder is `/usr/local/bin`, where a person may also have put it,
+//! so there the package manager is asked whose it is.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -53,23 +55,68 @@ pub fn running() -> &'static str {
 /// Whether the tiny running was installed by the system's package manager,
 /// see the module docs.
 pub fn managed_by_package() -> bool {
-    std::env::current_exe().is_ok_and(|exe| in_a_system_folder(&exe))
+    let Ok(exe) = crate::program::path() else {
+        return false;
+    };
+    // Homebrew and Nix put a link on the PATH to a program in a folder of
+    // their own, and it is the folder that gives them away.
+    let behind = exe.canonicalize().unwrap_or_else(|_| exe.clone());
+    in_a_package_folder(&exe) || in_a_package_folder(&behind) || on_a_bsds_books(&exe)
 }
 
 /// Whether `exe` is in one of the folders a package manager puts programs
 /// in, and the installers never do.
-fn in_a_system_folder(exe: &Path) -> bool {
+fn in_a_package_folder(exe: &Path) -> bool {
+    /// Folders of programs: the system's own, pkgsrc's, MacPorts' and Termux's.
+    const BINS: &[&str] = &[
+        "/usr/bin",
+        "/usr/sbin",
+        "/bin",
+        "/sbin",
+        "/usr/pkg/bin",
+        "/opt/pkg/bin",
+        "/opt/local/bin",
+        "/data/data/com.termux/files/usr/bin",
+    ];
+    /// Folders with a folder in them for every package: Nix's, Guix's,
+    /// Homebrew's three, Snap's and Flatpak's.
+    const STORES: &[&str] = &[
+        "/nix/store",
+        "/gnu/store",
+        "/opt/homebrew/Cellar",
+        "/usr/local/Cellar",
+        "/home/linuxbrew/.linuxbrew/Cellar",
+        "/snap",
+        "/app",
+    ];
     cfg!(unix)
-        && exe.parent().is_some_and(|dir| {
-            ["/usr/bin", "/usr/sbin", "/bin", "/sbin"]
-                .iter()
-                .any(|d| dir == Path::new(d))
-        })
+        && (exe
+            .parent()
+            .is_some_and(|dir| BINS.iter().any(|b| dir == Path::new(b)))
+            || STORES.iter().any(|s| exe.starts_with(s)))
+}
+
+/// Whether the package manager of FreeBSD, DragonFly or OpenBSD says `exe` is
+/// one of its own. Asked only about a tiny in the folder it would put it in.
+fn on_a_bsds_books(exe: &Path) -> bool {
+    let ask: &[&str] = match std::env::consts::OS {
+        "freebsd" | "dragonfly" => &["pkg", "which", "-q"],
+        "openbsd" => &["pkg_info", "-E"],
+        _ => return false,
+    };
+    exe.parent() == Some(Path::new("/usr/local/bin"))
+        && Command::new(ask[0])
+            .args(&ask[1..])
+            .arg(exe)
+            .stdin(std::process::Stdio::null())
+            .output()
+            .is_ok_and(|out| out.status.success() && !out.stdout.is_empty())
 }
 
 /// What to say instead of updating or removing a tiny the package manager
 /// looks after.
-pub const PACKAGED: &str = "this tiny came from your package manager, which updates and removes it (pacman, or your AUR helper)";
+pub const PACKAGED: &str =
+    "this tiny came from your package manager, which updates it and removes it";
 
 /// The GitHub repository releases come from, from `Cargo.toml`, so a fork
 /// that changes `repository` checks its own releases, not these.
@@ -96,7 +143,8 @@ pub enum Answer {
     Newer(String),
     /// The one running is the newest.
     Newest,
-    /// GitHub could not be asked: offline, no `curl`, or no release yet.
+    /// GitHub could not be asked: offline, nothing to ask with, or no release
+    /// yet.
     /// Not the same as "nothing newer", and not to be reported as it.
     Unknown,
 }
@@ -107,14 +155,21 @@ pub struct Check {
 }
 
 impl Check {
-    /// Ask GitHub for the newest release, on a thread.
+    /// Ask GitHub for the newest release, on a thread. Not for a tiny the
+    /// package manager looks after, which is as new as that has it. Whether it
+    /// is one is found out on the thread too: on a BSD it means asking the
+    /// package manager, which is no reason for the first screen to wait.
     pub fn start() -> Self {
         let (tx, answer) = channel();
         std::thread::spawn(move || {
-            let found = match latest() {
-                Some(v) if is_newer(&v, running()) => Answer::Newer(v),
-                Some(_) => Answer::Newest,
-                None => Answer::Unknown,
+            let found = if managed_by_package() {
+                Answer::Newest
+            } else {
+                match latest() {
+                    Some(v) if is_newer(&v, running()) => Answer::Newer(v),
+                    Some(_) => Answer::Newest,
+                    None => Answer::Unknown,
+                }
             };
             // The receiver is gone only if tiny has already quit, and then
             // nobody is left to tell.
@@ -143,21 +198,74 @@ impl Check {
     }
 }
 
+/// The programs that can fetch an address on `os`, most likely first, each as
+/// the command that writes what is there to its standard output, once the
+/// address is added to the end. Every BSD comes with one of its own, and none
+/// of them with `curl`.
+fn fetchers(os: &str) -> Vec<&'static [&'static str]> {
+    let mut all: Vec<&'static [&'static str]> = vec![&["curl", "-fsSL", "--max-time", "60"]];
+    match os {
+        "freebsd" | "dragonfly" => all.push(&["fetch", "-q", "-T", "20", "-o", "-"]),
+        "openbsd" => all.push(&["ftp", "-M", "-V", "-w", "20", "-o", "-"]),
+        "netbsd" => all.push(&["ftp", "-V", "-q", "20", "-o", "-"]),
+        _ => {}
+    }
+    all.push(&["wget", "-q", "-T", "20", "-O", "-"]);
+    all
+}
+
+/// The first of them that is installed.
+fn fetcher() -> Option<&'static [&'static str]> {
+    fetchers(std::env::consts::OS)
+        .into_iter()
+        .find(|command| installed(command[0]))
+}
+
+/// Whether there is a program called `name` on the PATH.
+fn installed(name: &str) -> bool {
+    std::env::var_os("PATH").is_some_and(|path| {
+        std::env::split_paths(&path).any(|folder| {
+            folder.join(name).is_file() || folder.join(format!("{name}.exe")).is_file()
+        })
+    })
+}
+
 /// The newest released version, without the `v`, or `None` if GitHub could
 /// not be asked or has no release to name.
 ///
-/// A `HEAD` request: only the redirect is wanted, not the page it points at.
+/// With `curl`, a `HEAD` request: only the redirect is wanted, not the page it
+/// points at. The others cannot say where they were sent, so they fetch what
+/// GitHub says about the release to programs, which names it.
 pub fn latest() -> Option<String> {
-    let out = Command::new("curl")
-        .args(["-fsSI", "--max-time", "8"])
-        .arg(format!("{}/releases/latest", repo()))
-        .output()
-        .ok()?;
+    let fetcher = fetcher()?;
+    let mut ask = Command::new(fetcher[0]);
+    if fetcher[0] == "curl" {
+        ask.args(["-fsSI", "--max-time", "8"])
+            .arg(format!("{}/releases/latest", repo()));
+    } else {
+        ask.args(&fetcher[1..]).arg(format!(
+            "{}/releases/latest",
+            repo().replacen("https://github.com/", "https://api.github.com/repos/", 1)
+        ));
+    }
+    let out = ask.stdin(std::process::Stdio::null()).output().ok()?;
     if !out.status.success() {
         return None;
     }
-    tag_from_headers(&String::from_utf8_lossy(&out.stdout))
+    let said = String::from_utf8_lossy(&out.stdout);
+    tag_from_headers(&said)
+        .or_else(|| tag_from_json(&said))
         .map(|tag| tag.trim_start_matches('v').to_string())
+}
+
+/// The release GitHub's answer to a program is about: `"tag_name": "v0.4.6"`,
+/// somewhere in a page of JSON. The one thing wanted from it is a version, so
+/// nothing but the characters of one is taken for one.
+fn tag_from_json(json: &str) -> Option<String> {
+    let (_, after) = json.split_once("\"tag_name\"")?;
+    let value = after.trim_start().strip_prefix(':')?.trim_start();
+    let (tag, _) = value.strip_prefix('"')?.split_once('"')?;
+    parse(tag).map(|_| tag.to_string())
 }
 
 /// The release a `…/releases/latest` redirect points at, from the response
@@ -203,12 +311,9 @@ pub fn is_newer(latest: &str, current: &str) -> bool {
 /// The installer runs in the temp directory, not here: run from inside a tiny
 /// checkout, it would build that checkout instead of fetching the release.
 ///
-/// Where tiny lives is read once, before the installer runs, and handed back
-/// for [`relaunch`] rather than asked again afterwards: on Linux the answer
-/// comes from `/proc/self/exe`, which by then names the file the update just
-/// replaced (`…/tiny (deleted)`).
+/// Where tiny lives is handed back for [`relaunch`].
 pub fn install(version: &str) -> Result<PathBuf> {
-    let exe = std::env::current_exe().context("cannot tell where tiny is installed")?;
+    let exe = crate::program::path()?;
     let folder = exe
         .parent()
         .ok_or_else(|| anyhow!("cannot tell where tiny is installed"))?;
@@ -255,9 +360,10 @@ fn installer() -> Command {
             ));
         cmd
     } else {
+        let fetch = fetcher().unwrap_or(&["curl", "-fsSL"]).join(" ");
         let mut cmd = Command::new("sh");
         cmd.arg("-c")
-            .arg(format!("curl -fsSL {}/install.sh | sh", raw()));
+            .arg(format!("{fetch} {}/install.sh | sh", raw()));
         cmd
     }
 }
@@ -311,17 +417,72 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_tiny_in_a_system_folder_is_the_package_managers() {
+    fn a_tiny_in_a_package_managers_folder_is_the_package_managers() {
         if cfg!(unix) {
-            assert!(in_a_system_folder(Path::new("/usr/bin/tiny")));
-            assert!(in_a_system_folder(Path::new("/bin/tiny")));
+            for path in [
+                "/usr/bin/tiny",
+                "/bin/tiny",
+                "/usr/pkg/bin/tiny",
+                "/nix/store/0c1l2-tiny-0.9.1/bin/tiny",
+                "/opt/homebrew/Cellar/tiny/0.9.1/bin/tiny",
+                "/data/data/com.termux/files/usr/bin/tiny",
+            ] {
+                assert!(in_a_package_folder(Path::new(path)), "{path}");
+            }
         }
-        assert!(!in_a_system_folder(Path::new("/home/me/.local/bin/tiny")));
+        for path in [
+            "/home/me/.local/bin/tiny",
+            // Where a person puts it, and on a BSD a package manager too:
+            // that one is asked.
+            "/usr/local/bin/tiny",
+            "/usr/bin/sub/tiny",
+            "/nix/storefront/tiny",
+        ] {
+            assert!(!in_a_package_folder(Path::new(path)), "{path}");
+        }
+        assert!(!on_a_bsds_books(Path::new(
+            "/usr/local/bin/never-installed"
+        )));
+    }
+
+    #[test]
+    fn every_system_has_something_to_fetch_with() {
+        // What each comes with, before anything is installed on it.
+        for (os, own) in [
+            ("macos", "curl"),
+            ("windows", "curl"),
+            ("freebsd", "fetch"),
+            ("dragonfly", "fetch"),
+            ("openbsd", "ftp"),
+            ("netbsd", "ftp"),
+        ] {
+            let all = fetchers(os);
+            assert!(all.iter().any(|command| command[0] == own), "{os}");
+            assert_eq!(all[0][0], "curl", "{os}: first, where there is one");
+        }
+        // `fetch` and `ftp` are other programs altogether elsewhere.
         assert!(
-            !in_a_system_folder(Path::new("/usr/local/bin/tiny")),
-            "where a person puts it"
+            fetchers("linux")
+                .iter()
+                .all(|c| matches!(c[0], "curl" | "wget"))
         );
-        assert!(!in_a_system_folder(Path::new("/usr/bin/sub/tiny")));
+    }
+
+    #[test]
+    fn the_newest_release_is_read_out_of_githubs_answer_to_a_program() {
+        let json = r#"{"url": "https://api.github.com/repos/a/b/releases/1",
+            "tag_name": "v0.9.1", "name": "tiny 0.9.1"}"#;
+        assert_eq!(tag_from_json(json).as_deref(), Some("v0.9.1"));
+        assert_eq!(
+            tag_from_json(r#"{"tag_name":"v1.0.0"}"#).as_deref(),
+            Some("v1.0.0")
+        );
+        // GitHub saying no, and anything that is not a version.
+        assert_eq!(
+            tag_from_json(r#"{"message": "API rate limit exceeded"}"#),
+            None
+        );
+        assert_eq!(tag_from_json(r#"{"tag_name": "v1; rm -rf ~"}"#), None);
     }
 
     #[test]

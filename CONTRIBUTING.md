@@ -16,6 +16,10 @@ cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked --all-targets
 ```
 
-CI runs them on Linux, macOS and Windows, and starts tiny in a terminal there:
-under eleven terminal names, at several sizes, and inside tmux and GNU screen.
+CI runs the tests on Linux, Alpine Linux, macOS, Windows, FreeBSD, OpenBSD,
+NetBSD, DragonFly BSD and illumos, and starts tiny in a terminal on each: under
+28 terminal names, at several sizes, inside tmux and GNU screen, and in ones
+that read no UTF-8, have no second screen, do not know their size, or answer
+nothing. A change that draws something has to work in all of them.
+
 A version is released by tagging it; see `.github/workflows/release.yml`.

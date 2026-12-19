@@ -3,6 +3,55 @@
 Each version is a `v` tag, with ready-made binaries on its
 [release page](https://github.com/mattsaund/tiny/releases).
 
+## 0.9.2 - 2026-12-18
+
+tiny works on any system and in any terminal, and every push is now tested on
+each one it names: Linux with either C library, 64 bits or 32, macOS, Windows,
+FreeBSD, OpenBSD, NetBSD, DragonFly BSD and illumos.
+
+- **The BSDs.** The install line works with what each comes with (`fetch` or
+  `ftp`, no curl and no git needed), and there are ready-made builds for
+  FreeBSD 14 and newer, OpenBSD 8.0, and NetBSD 10 and newer. Elsewhere the
+  installer builds tiny with the system's own Rust. Updating works the same
+  way. OpenBSD does not say where a program is installed, so tiny finds itself,
+  and updating, uninstalling and `Ctrl+N` work there.
+- **Any Linux.** There are builds that need no library at all, for Alpine,
+  NixOS, containers, and distributions older than the usual build's. Also for
+  32-bit ARM, from the first Raspberry Pi on, 32-bit Intel and RISC-V.
+- **Consoles with no desktop.** Those of FreeBSD, OpenBSD and NetBSD are known
+  by the device they are on, whatever they call themselves, and get sixteen
+  colors spelled the way they read them, and only characters they have.
+  OpenBSD's took tiny's red for bold, and FreeBSD's drew question marks for
+  rules and bullets. Old text no longer shows through, and quitting leaves an
+  empty screen rather than tiny's last frame.
+- **Terminals that do not read UTF-8** get a character for a character. `é` is
+  `e` on the screen, where it used to be two characters of something else that
+  pushed the rest of the line along. The frame is drawn with the lines the
+  VT100 had, which `*set glyphs vt100` asks for anywhere. Your files are not
+  touched. Where the locale says one thing and the terminal may say another, as
+  in a container with `LANG=C`, tiny asks the terminal.
+- **Sixteen colors keep their hue.** Code came out nearly all gray on a
+  terminal with sixteen, since gray is the nearest to most soft colors.
+- **Serial lines.** The system does not know how big the terminal at the other
+  end is, and tiny drew nothing. Now it asks.
+- **A terminal that answers no questions** no longer closes tiny when its
+  window changes size.
+- **Nothing typed is left behind.** A paste of more than a kilobyte stopped
+  there until the next key, in a terminal that does not mark where a paste
+  begins and ends, as a console does not. And a key pressed just as the window
+  changed size could be held back until the one after it.
+- **`*save` and `*quit`.** GNU screen as it comes, and old terminals, keep
+  `Ctrl+S` and `Ctrl+Q` to themselves, which left no way to save or to leave.
+- **Copying inside tmux and GNU screen** reaches the clipboard of the terminal
+  around them, over ssh too.
+- **`Ctrl+N`** opens a window of screen's or zellij's inside them. It knows
+  Ptyxis, Terminator, Terminology, Rio, urxvt and st as well, and falls back on
+  plain xterm.
+- **Every color over ssh** from kitty, Ghostty, Alacritty, foot, WezTerm and
+  others by their name alone, and in macOS 26's own Terminal.
+- Building from source uses the version of every library that tiny was tested
+  with, rather than the newest.
+
 ## 0.9.1 - 2026-12-16
 
 - **`*goto function` is quicker.** A file is read only as far as the last line

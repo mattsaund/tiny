@@ -243,6 +243,8 @@ const COMMANDS: &[(&str, &str)] = &[
     ("*play 20", "what was recorded"),
     ("*cd ~/notes", "another folder"),
     ("*reload", ""),
+    ("*save", ""),
+    ("*quit", ""),
     ("*commit [message]", "what is staged"),
     ("*set tab_width to 2", ""),
     ("*config", "settings, keys"),

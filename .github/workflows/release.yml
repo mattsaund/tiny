@@ -93,12 +93,26 @@ jobs:
             target: x86_64-unknown-linux-gnu
           - os: ubuntu-22.04-arm
             target: aarch64-unknown-linux-gnu
+          # And one that needs no library at all, for every other Linux: a
+          # distribution with another C library, like Alpine, or none where
+          # others keep it, like NixOS, or one older than that Ubuntu.
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-musl
+            musl: true
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-musl
+            musl: true
     steps:
       - uses: actions/checkout@v7
 
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
+
+      # The C compiler for musl, which Lua is compiled with.
+      - name: Install musl-gcc
+        if: ${{ matrix.musl }}
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
 
       - uses: Swatinem/rust-cache@v2
         with:
@@ -115,6 +129,14 @@ jobs:
           got=$("target/${{ matrix.target }}/release/tiny" --version)
           echo "$got"
           [ "$got" = "tiny ${{ needs.version.outputs.version }}" ]
+
+      # "statically linked" or "static-pie linked", and nothing to load.
+      - name: Check it needs no library
+        if: ${{ matrix.musl }}
+        run: |
+          file "target/${{ matrix.target }}/release/tiny"
+          file "target/${{ matrix.target }}/release/tiny" | grep -E 'static(ally|-pie) linked'
+          docker run --rm -v "$PWD/target/${{ matrix.target }}/release:/t:ro" alpine:latest /t/tiny --version
 
       - name: Check it is built for Intel
         if: ${{ matrix.cross }}
@@ -156,9 +178,167 @@ jobs:
           name: tiny-${{ matrix.target }}
           path: tiny-${{ matrix.target }}.*
 
+  # The Linux machines GitHub has none of, the older Raspberry Pis first among
+  # them: too small to build tiny for themselves, so it is built for them. With
+  # Debian's compilers, its gcc for the machine to compile Lua and to link, and
+  # its copy of musl's headers. Like the two above, what comes out needs no
+  # library, and an emulator runs it before it ships.
+  small:
+    name: build ${{ matrix.target }}
+    needs: version
+    runs-on: ubuntu-latest
+    container: debian:stable
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Every ARM with a floating point unit, from the first Pi on, whose
+          # processor the emulator is told to be.
+          - target: arm-unknown-linux-musleabihf
+            gnu: arm-linux-gnueabihf
+            debian: armhf
+            qemu: qemu-arm -cpu arm1176
+          - target: i686-unknown-linux-musl
+            gnu: i686-linux-gnu
+            debian: i386
+            qemu: qemu-i386
+          - target: riscv64gc-unknown-linux-musl
+            gnu: riscv64-linux-gnu
+            debian: riscv64
+            qemu: qemu-riscv64
+    steps:
+      - name: Install the compilers and the emulator
+        run: |
+          dpkg --add-architecture ${{ matrix.debian }}
+          apt-get update
+          apt-get install -y --no-install-recommends ca-certificates curl file git \
+            gcc libc6-dev gcc-${{ matrix.gnu }} musl-dev:${{ matrix.debian }} qemu-user
+
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      # What `musl-gcc` does for the machine it is on, for another: musl's
+      # headers in place of glibc's, and then gcc's own. Rust brings musl
+      # itself, to link with.
+      - name: Build
+        run: |
+          target=${{ matrix.target }}
+          gcc=${{ matrix.gnu }}-gcc
+          musl=$(dirname "$(dpkg -L musl-dev:${{ matrix.debian }} | grep '/stdio\.h$')")
+          env=$(echo "$target" | tr - _)
+          ENV=$(echo "$env" | tr '[:lower:]' '[:upper:]')
+          export "CC_$env=$gcc"
+          export "CFLAGS_$env=-nostdinc -isystem $musl -isystem $("$gcc" -print-file-name=include)"
+          export "CARGO_TARGET_${ENV}_LINKER=$gcc"
+          export "CARGO_TARGET_${ENV}_RUSTFLAGS=-C target-feature=+crt-static"
+          cargo build --release --locked --target "$target"
+          file "target/$target/release/tiny"
+          file "target/$target/release/tiny" | grep -E 'static(ally|-pie) linked'
+          got=$(${{ matrix.qemu }} "target/$target/release/tiny" --version)
+          echo "$got"
+          [ "$got" = "tiny ${{ needs.version.outputs.version }}" ]
+
+      - name: Package
+        run: |
+          tar -czf "tiny-${{ matrix.target }}.tar.gz" \
+            -C "$PWD/target/${{ matrix.target }}/release" tiny \
+            -C "$PWD" README.md LICENSE THIRD-PARTY-NOTICES.md \
+            -C "$PWD/docs" tiny.1 \
+            -C "$PWD/packaging" desktop/tiny.desktop desktop/icons
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: tiny-${{ matrix.target }}
+          path: tiny-${{ matrix.target }}.*
+
+  # The BSDs, each in a virtual machine, as GitHub has none of its own, with
+  # the Rust in its own packages.
+  #
+  # - FreeBSD on the older of the two it still supports, since a program runs on
+  #   the system it was built on and newer. The one library whose name changed
+  #   between them, libutil, is put inside instead.
+  # - OpenBSD on the newest, the only one the program will run on: it changes
+  #   its libraries with every release and keeps none of the old. install.sh
+  #   builds on any other. To be moved on every spring and fall.
+  # - NetBSD on the older one, which newer ones run as it is.
+  bsd:
+    name: build ${{ matrix.target }}
+    needs: version
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-freebsd
+            os: freebsd
+            version: '14.5'
+            packages: pkg install -y rust
+          - target: x86_64-unknown-openbsd
+            os: openbsd
+            version: '8.0'
+            packages: pkg_add -I rust
+          - target: x86_64-unknown-netbsd
+            os: netbsd
+            version: '10.1'
+            # Without the IPv6 it is told it has and does not, see ci.yml.
+            packages: sh -c '/sbin/route -n delete -inet6 default; pkgin -y install rust'
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Boot ${{ matrix.os }} ${{ matrix.version }}
+        uses: cross-platform-actions/action@30cde56b87a128507bebea9531205087890ee360 # v1.8.0
+        with:
+          operating_system: ${{ matrix.os }}
+          version: ${{ matrix.version }}
+          memory: 8G
+          cpu_count: 4
+          shell: sh
+
+      - name: Build
+        shell: cpa.sh {0}
+        run: |
+          if [ "$(id -u)" -ne 0 ]; then sudo=sudo; else sudo=; fi
+          $sudo ${{ matrix.packages }}
+          ulimit -d "$(ulimit -H -d)" || true
+          if [ "$(uname -s)" = FreeBSD ]; then
+            # Found before the shared one, which is then not asked for.
+            mkdir -p target/static
+            cp /usr/lib/libutil.a target/static/
+            export RUSTFLAGS="-L native=$PWD/target/static"
+          fi
+          cargo build --release --locked
+          got=$(target/release/tiny --version)
+          echo "$got"
+          [ "$got" = "tiny ${{ needs.version.outputs.version }}" ]
+          ldd target/release/tiny
+          [ "$(uname -s)" != FreeBSD ] || ! ldd target/release/tiny | grep libutil
+          # Only that comes back out of the machine, not all it was made from.
+          mkdir built
+          mv target/release/tiny built/
+          rm -rf target
+
+      # The same things in it as the Linux one, see above. Packed here rather
+      # than there, so that each is packed the same way.
+      - name: Package
+        run: |
+          tar -czf "tiny-${{ matrix.target }}.tar.gz" \
+            -C built tiny \
+            -C "$GITHUB_WORKSPACE" README.md LICENSE THIRD-PARTY-NOTICES.md \
+            -C "$GITHUB_WORKSPACE/docs" tiny.1 \
+            -C "$GITHUB_WORKSPACE/packaging" desktop/tiny.desktop desktop/icons
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: tiny-${{ matrix.target }}
+          path: tiny-${{ matrix.target }}.*
+
   publish:
     name: publish the release
-    needs: [version, build]
+    needs: [version, build, small, bsd]
     # A push to main or a hand-run build has no tag to hang a release on; it
     # stops here with the packages downloadable from the run page.
     if: github.ref_type == 'tag'

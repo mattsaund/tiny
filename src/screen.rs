@@ -1,0 +1,535 @@
+//! The terminal itself: taking it over, writing each frame to it, and handing
+//! it back.
+//!
+//! # Two ways of writing a frame
+//!
+//! A terminal of this century reads what `crossterm` writes, and that is what
+//! it gets. An older one, or a console the system draws itself, reads less of
+//! it than it seems: to OpenBSD's, the way `crossterm` spells red is a request
+//! for bold. So a terminal with sixteen colors or none, or one that
+//! does not read UTF-8, is written to the way a VT100 was, with each thing that
+//! came later in the oldest spelling it has, see [`Plain`]. Every terminal
+//! reads that, the modern ones too.
+//!
+//! # A screen of its own, if there is one
+//!
+//! Most terminals keep a second screen for programs like this, and bring the
+//! shell's back when it is given up. The consoles of the BSDs have only the
+//! one, and ignore being asked for another. So tiny clears what it takes, or
+//! old text would show through wherever it draws nothing, and clears it again
+//! as it leaves, for the shell to carry on from the top of an empty screen
+//! rather than from the middle of tiny's.
+//!
+//! # Asking the terminal
+//!
+//! Two things are worth asking, where they are in doubt, and one question
+//! answers both: where is the cursor? After a character of two bytes it has
+//! moved one column in a terminal that reads UTF-8, and two in one that reads
+//! bytes. Sent as far down and to the right as it will go, it is in the last
+//! corner, which is the size of a terminal on a serial line: the system has no
+//! way to know that one, and says it is nothing by nothing.
+
+use std::io::{self, IsTerminal, Stdout, Write};
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use crossterm::cursor::{MoveTo, SetCursorStyle, Show};
+use crossterm::event::{
+    DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
+};
+use crossterm::terminal::{Clear, EnterAlternateScreen, LeaveAlternateScreen};
+use crossterm::{execute, queue};
+use ratatui::backend::{Backend, ClearType, CrosstermBackend, WindowSize};
+use ratatui::buffer::Cell;
+use ratatui::layout::{Position, Size};
+use ratatui::style::{Color, Modifier};
+
+use crate::config::{Colors, Console, Host};
+use crate::text::ascii;
+
+/// The terminal, as `main` draws on it.
+pub type Terminal = ratatui::Terminal<Screen>;
+
+/// What a terminal is taken to measure when nobody can say: what they have
+/// measured since before there were windows to put one in.
+const USUAL: Size = Size {
+    width: 80,
+    height: 24,
+};
+
+/// Take the terminal over: every key as it is pressed, the mouse, a screen of
+/// its own where there is one, and nothing on it.
+///
+/// Whatever is asked for here and not understood is ignored by the terminal,
+/// so it is all asked for everywhere, but for the first: with no terminal to
+/// read keys from, or to draw on, there is nothing to be done.
+pub fn take() -> io::Result<Terminal> {
+    if !io::stdout().is_terminal() {
+        return Err(io::Error::other("the output goes somewhere else"));
+    }
+    crossterm::terminal::enable_raw_mode()?;
+    hand_back_on_panic();
+    begin().inspect_err(|_| hand_back())
+}
+
+/// The rest of [`take`], any of which may fail with the terminal half taken.
+fn begin() -> io::Result<Terminal> {
+    let mut out = io::stdout();
+    execute!(out, EnterAlternateScreen)?;
+    let mut terminal = ratatui::Terminal::new(Screen::new())?;
+    terminal.clear()?;
+    // Wheel events only reach a program that asks for them. Without this the
+    // terminal translates a notch into three arrow keys of its own, which is
+    // why scrolling used to jump. And a paste from the terminal's own paste
+    // key arrives as one piece, rather than as keys typed so fast that
+    // auto-indent indents each line a little more than the last. Best-effort,
+    // both: a terminal without them is perfectly usable from the keyboard.
+    let _ = execute!(out, EnableMouseCapture);
+    let _ = execute!(out, EnableBracketedPaste);
+    Ok(terminal)
+}
+
+/// Whether the cursor has been given a shape that has to be taken back.
+static SHAPED: AtomicBool = AtomicBool::new(false);
+
+/// Give the cursor the shape the settings ask for. A console has one shape, and
+/// prints the last letter of the request; it is not asked.
+pub fn shape_cursor(style: SetCursorStyle, host: &Host) {
+    if host.console.is_none() || host.console == Some(Console::Windows) {
+        SHAPED.store(true, Ordering::Relaxed);
+        let _ = execute!(io::stdout(), style);
+    }
+}
+
+/// Hand the terminal back as it was found, or as near as it allows.
+///
+/// Safe to call when little of it was taken: each is a request to stop
+/// something, and one to stop what never started is ignored.
+pub fn hand_back() {
+    let mut out = io::stdout();
+    // The terminal's own cursor, whatever shape tiny was asked for.
+    if SHAPED.swap(false, Ordering::Relaxed) {
+        let _ = queue!(out, SetCursorStyle::DefaultUserShape);
+    }
+    let _ = queue!(out, DisableBracketedPaste, DisableMouseCapture);
+    // Cleared before the shell's screen is asked for, not after: where there is
+    // one, this clears tiny's, and where there is not, it clears the only one.
+    let _ = queue!(
+        out,
+        Clear(crossterm::terminal::ClearType::All),
+        MoveTo(0, 0),
+        LeaveAlternateScreen,
+        Show
+    );
+    let _ = out.flush();
+    let _ = crossterm::terminal::disable_raw_mode();
+}
+
+/// Hand the terminal back if tiny panics, before the panic says why: otherwise
+/// the message goes to a screen that is about to vanish, and the shell is left
+/// with a terminal that still reports the mouse.
+fn hand_back_on_panic() {
+    let next = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        hand_back();
+        next(info);
+    }));
+}
+
+/// Ask the terminal whether it reads UTF-8, see the module docs. `None` when it
+/// will not say, which takes two seconds to be sure of, so it is only asked
+/// where the guess is in doubt, see [`Host::ask`].
+///
+/// Typing while it is asked is kept, and read as keys afterwards.
+pub fn reads_utf8() -> Option<bool> {
+    let mut out = io::stdout();
+    out.write_all("\r\u{e9}".as_bytes()).ok()?;
+    let at = crossterm::cursor::position();
+    // Gone before anybody sees it.
+    let _ = execute!(
+        out,
+        MoveTo(0, 0),
+        Clear(crossterm::terminal::ClearType::All)
+    );
+    match at.ok()?.0 {
+        1 => Some(true),
+        2 => Some(false),
+        _ => None,
+    }
+}
+
+/// Ask the terminal how big it is: send the cursor further than there is
+/// screen, and ask where it came to rest.
+fn corner() -> Option<Size> {
+    execute!(io::stdout(), MoveTo(998, 998)).ok()?;
+    let (column, row) = crossterm::cursor::position().ok()?;
+    (column > 0 && row > 0).then_some(Size {
+        width: column + 1,
+        height: row + 1,
+    })
+}
+
+/// What tiny draws its frames on.
+pub struct Screen {
+    modern: CrosstermBackend<Stdout>,
+    /// How to write to a terminal that is not up to what `modern` writes.
+    plain: Option<Plain>,
+    /// The size, where the system does not know it.
+    asked: Option<Size>,
+    /// Where the cursor was last put.
+    cursor: Position,
+}
+
+impl Screen {
+    fn new() -> Self {
+        // Nothing by nothing is what a serial line says, and what some
+        // programs that run others in a terminal forget to change.
+        let asked = match crossterm::terminal::size() {
+            Ok((width, height)) if width > 0 && height > 0 => None,
+            _ => Some(corner().unwrap_or(USUAL)),
+        };
+        Self {
+            modern: CrosstermBackend::new(io::stdout()),
+            plain: None,
+            asked,
+            cursor: Position::ORIGIN,
+        }
+    }
+
+    /// Write the next frame, and those after it, in a way `host` reads, with
+    /// no more than `colors`. Asked for before every frame, since the setting
+    /// can change between two of them.
+    pub fn suit(&mut self, host: &Host, colors: Colors) {
+        self.plain = Plain::for_host(host, colors);
+    }
+}
+
+impl Backend for Screen {
+    type Error = io::Error;
+
+    fn draw<'a, I>(&mut self, content: I) -> io::Result<()>
+    where
+        I: Iterator<Item = (u16, u16, &'a Cell)>,
+    {
+        let Some(plain) = self.plain else {
+            return self.modern.draw(content);
+        };
+        let size = self.size()?;
+        let corner = (size.width.saturating_sub(1), size.height.saturating_sub(1));
+        let frame = plain.spell(content, Some(corner));
+        io::stdout().write_all(&frame)
+    }
+
+    fn hide_cursor(&mut self) -> io::Result<()> {
+        self.modern.hide_cursor()
+    }
+
+    fn show_cursor(&mut self) -> io::Result<()> {
+        self.modern.show_cursor()
+    }
+
+    /// Where it was put, rather than where the terminal says it is: ratatui
+    /// wants to know whenever the window changes size, and asking means waiting
+    /// for the answer. FreeBSD's console gives none, and would have ended tiny.
+    fn get_cursor_position(&mut self) -> io::Result<Position> {
+        Ok(self.cursor)
+    }
+
+    fn set_cursor_position<P: Into<Position>>(&mut self, position: P) -> io::Result<()> {
+        self.cursor = position.into();
+        self.modern.set_cursor_position(self.cursor)
+    }
+
+    fn clear(&mut self) -> io::Result<()> {
+        self.modern.clear()
+    }
+
+    fn clear_region(&mut self, clear_type: ClearType) -> io::Result<()> {
+        self.modern.clear_region(clear_type)
+    }
+
+    fn size(&self) -> io::Result<Size> {
+        // The system's word first, even where it had none at the start: it
+        // may have been told since, with `stty`.
+        match self.modern.size() {
+            Ok(size) if size.width > 0 && size.height > 0 => Ok(size),
+            found => self.asked.map_or(found, Ok),
+        }
+    }
+
+    fn window_size(&mut self) -> io::Result<WindowSize> {
+        self.modern.window_size()
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Backend::flush(&mut self.modern)
+    }
+}
+
+/// A frame written the way a VT100 reads it, and every terminal since.
+///
+/// - Every change of style starts from nothing (`0`) and says all of it, since
+///   the codes that take one thing off again came later, and not everywhere.
+/// - The sixteen colors are `30` to `37`. The bright eight are `90` to `97` on
+///   a terminal emulator, and bold on a console, where that is what bright is:
+///   NetBSD's knows nothing else.
+/// - Where UTF-8 is not read, lines are drawn with the VT100's own set, see
+///   [`crate::text::ascii`]. [`crate::ui`] has left nothing else past ASCII.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Plain {
+    /// Bright is bold, and there are no bright backgrounds, italics or
+    /// anything else a console has no second font for.
+    console: bool,
+    /// Whether UTF-8 is read.
+    utf8: bool,
+}
+
+impl Plain {
+    /// How to write to `host` in `colors`, if not the way `crossterm` does.
+    fn for_host(host: &Host, colors: Colors) -> Option<Self> {
+        // Windows' own console is spoken to through the system, and reads
+        // everything that says.
+        let console = matches!(
+            host.console,
+            Some(Console::Linux | Console::FreeBsd | Console::Wscons)
+        );
+        let few = matches!(colors, Colors::Ansi16 | Colors::None);
+        ((few || console || !host.utf8) && !cfg!(windows)).then_some(Self {
+            console,
+            utf8: host.utf8,
+        })
+    }
+
+    /// The bytes that draw `content`. Nothing is written in the last `corner`:
+    /// a terminal that moves on to the next line as soon as one is full would
+    /// scroll the whole screen up to make room for it.
+    fn spell<'a>(
+        self,
+        content: impl Iterator<Item = (u16, u16, &'a Cell)>,
+        corner: Option<(u16, u16)>,
+    ) -> Vec<u8> {
+        let mut out = Vec::with_capacity(4096);
+        let mut next = None;
+        let mut style = String::new();
+        let mut lines = false;
+        for (x, y, cell) in content {
+            if Some((x, y)) == corner {
+                continue;
+            }
+            if next != Some((x, y)) {
+                let _ = write!(out, "\x1b[{};{}H", y + 1, x + 1);
+            }
+            // Right only for a character of one column, and after any other
+            // the next one is further along, so it is placed by itself.
+            next = Some((x + 1, y));
+            let wanted = self.style(cell);
+            if wanted != style {
+                let _ = write!(out, "\x1b[{wanted}m");
+                style = wanted;
+            }
+            for c in cell.symbol().chars() {
+                let letter = ascii::line(c).filter(|_| !self.utf8);
+                if letter.is_some() != lines {
+                    lines = !lines;
+                    out.extend_from_slice(if lines { b"\x1b(0" } else { b"\x1b(B" });
+                }
+                let mut utf8 = [0; 4];
+                out.extend_from_slice(letter.unwrap_or(c).encode_utf8(&mut utf8).as_bytes());
+            }
+        }
+        if lines {
+            out.extend_from_slice(b"\x1b(B");
+        }
+        out.extend_from_slice(b"\x1b[0m");
+        out
+    }
+
+    /// Everything about how `cell` looks, as what goes between `ESC [` and `m`.
+    fn style(self, cell: &Cell) -> String {
+        let mut codes = String::from("0");
+        let bold_for_bright = self.console && matches!(sixteen(cell.fg), Some((_, true)));
+        for (modifier, code, everywhere) in [
+            (Modifier::BOLD, ";1", true),
+            (Modifier::DIM, ";2", true),
+            (Modifier::ITALIC, ";3", false),
+            (Modifier::UNDERLINED, ";4", true),
+            (Modifier::REVERSED, ";7", true),
+            (Modifier::CROSSED_OUT, ";9", false),
+        ] {
+            let asked = cell.modifier.contains(modifier) && (everywhere || !self.console);
+            if asked || (modifier == Modifier::BOLD && bold_for_bright) {
+                codes.push_str(code);
+            }
+        }
+        for (color, on_text) in [(cell.fg, true), (cell.bg, false)] {
+            // Ten more for what is behind the text than for the text.
+            let base = if on_text { 30 } else { 40 };
+            let said = match (sixteen(color), color) {
+                (Some((n, true)), _) if !self.console => format!(";{}", base + 60 + n),
+                (Some((n, _)), _) => format!(";{}", base + n),
+                (None, Color::Indexed(n)) => format!(";{};5;{n}", base + 8),
+                (None, Color::Rgb(r, g, b)) => format!(";{};2;{r};{g};{b}", base + 8),
+                (None, _) => continue,
+            };
+            codes.push_str(&said);
+        }
+        codes
+    }
+}
+
+/// Which of the eight colors `color` is, if it is one of the sixteen, and
+/// whether it is the bright one.
+fn sixteen(color: Color) -> Option<(u16, bool)> {
+    let n = match color {
+        Color::Black => 0,
+        Color::Red => 1,
+        Color::Green => 2,
+        Color::Yellow => 3,
+        Color::Blue => 4,
+        Color::Magenta => 5,
+        Color::Cyan => 6,
+        Color::Gray => 7,
+        Color::DarkGray => 8,
+        Color::LightRed => 9,
+        Color::LightGreen => 10,
+        Color::LightYellow => 11,
+        Color::LightBlue => 12,
+        Color::LightMagenta => 13,
+        Color::LightCyan => 14,
+        Color::White => 15,
+        Color::Indexed(n @ 0..=15) => n.into(),
+        Color::Indexed(_) | Color::Rgb(..) | Color::Reset => return None,
+    };
+    Some((n % 8, n >= 8))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ratatui::buffer::Buffer;
+    use ratatui::layout::Rect;
+    use ratatui::style::Style;
+
+    const EMULATOR: Plain = Plain {
+        console: false,
+        utf8: true,
+    };
+    const CONSOLE: Plain = Plain {
+        console: true,
+        utf8: true,
+    };
+    const BYTES: Plain = Plain {
+        console: true,
+        utf8: false,
+    };
+
+    /// What `plain` writes for a screen of `width` by 2 with `text` on its
+    /// first line in `style`, and nothing on the second.
+    fn written(plain: Plain, width: u16, text: &str, style: Style) -> String {
+        let mut buf = Buffer::empty(Rect::new(0, 0, width, 2));
+        buf.set_string(0, 0, text, style);
+        let first_line = buf
+            .content
+            .iter()
+            .take(width.into())
+            .enumerate()
+            .map(|(x, cell)| (x as u16, 0, cell));
+        String::from_utf8(plain.spell(first_line, Some((width - 1, 1)))).expect("text")
+    }
+
+    #[test]
+    fn colors_are_spelled_the_way_a_console_reads_them() {
+        let red = Style::new().fg(Color::Red);
+        assert_eq!(
+            written(CONSOLE, 2, "ab", red),
+            "\x1b[1;1H\x1b[0;31mab\x1b[0m",
+            "and not 38;5;1, which OpenBSD's takes for bold"
+        );
+        // Bright is a color of its own in an emulator, and bold on a console.
+        for (color, emulator, console) in [
+            (Color::LightRed, "0;91", "0;1;31"),
+            (Color::DarkGray, "0;90", "0;1;30"),
+            (Color::White, "0;97", "0;1;37"),
+        ] {
+            let style = Style::new().fg(color);
+            for (plain, codes) in [(EMULATOR, emulator), (CONSOLE, console)] {
+                let said = written(plain, 1, "a", style);
+                assert_eq!(said, format!("\x1b[1;1H\x1b[{codes}ma\x1b[0m"), "{color:?}");
+            }
+        }
+        let bar = Style::new().fg(Color::Black).bg(Color::LightCyan);
+        assert!(written(EMULATOR, 1, "a", bar).contains("\x1b[0;30;106m"));
+        assert!(written(CONSOLE, 1, "a", bar).contains("\x1b[0;30;46m"));
+        // A terminal can read bytes and have every color all the same.
+        let soft = Style::new().fg(Color::Indexed(139)).bg(Color::Rgb(1, 2, 3));
+        assert!(written(EMULATOR, 1, "a", soft).contains("\x1b[0;38;5;139;48;2;1;2;3m"));
+    }
+
+    #[test]
+    fn a_style_is_said_whole_and_only_when_it_changes() {
+        let bold = Modifier::BOLD | Modifier::UNDERLINED | Modifier::ITALIC;
+        let mut buf = Buffer::empty(Rect::new(0, 0, 4, 1));
+        buf.set_string(0, 0, "ab", Style::new().add_modifier(bold));
+        buf.set_string(2, 0, "cd", Style::new());
+        let cells = |plain: Plain| {
+            let all = buf.content.iter().enumerate();
+            let bytes = plain.spell(all.map(|(x, cell)| (x as u16, 0, cell)), None);
+            String::from_utf8(bytes).unwrap()
+        };
+        assert_eq!(cells(EMULATOR), "\x1b[1;1H\x1b[0;1;3;4mab\x1b[0mcd\x1b[0m");
+        assert_eq!(
+            cells(CONSOLE),
+            "\x1b[1;1H\x1b[0;1;4mab\x1b[0mcd\x1b[0m",
+            "a console has no italics"
+        );
+    }
+
+    #[test]
+    fn lines_are_the_vt100s_where_utf8_is_not_read() {
+        let line = "\u{2502}a\u{2500}\u{2510}b";
+        assert_eq!(
+            written(BYTES, 5, line, Style::new()),
+            "\x1b[1;1H\x1b[0m\x1b(0x\x1b(Ba\x1b(0qk\x1b(Bb\x1b[0m"
+        );
+        assert_eq!(
+            written(CONSOLE, 5, line, Style::new()),
+            format!("\x1b[1;1H\x1b[0m{line}\x1b[0m")
+        );
+        // Left on, the shell's prompt would be drawn in lines.
+        assert!(written(BYTES, 1, "\u{2502}", Style::new()).ends_with("\x1b(B\x1b[0m"));
+    }
+
+    #[test]
+    fn the_last_corner_is_left_alone() {
+        let mut buf = Buffer::empty(Rect::new(0, 0, 2, 2));
+        buf.set_string(0, 0, "ab", Style::new());
+        buf.set_string(0, 1, "cd", Style::new());
+        let cells = buf.content.iter().enumerate();
+        let cells = cells.map(|(i, cell)| (i as u16 % 2, i as u16 / 2, cell));
+        let said = String::from_utf8(EMULATOR.spell(cells, Some((1, 1)))).unwrap();
+        assert_eq!(said, "\x1b[1;1H\x1b[0mab\x1b[2;1Hc\x1b[0m");
+    }
+
+    #[test]
+    fn only_a_terminal_that_needs_it_is_written_to_plainly() {
+        let modern = Host::default();
+        assert_eq!(Plain::for_host(&modern, Colors::Truecolor), None);
+        assert_eq!(Plain::for_host(&modern, Colors::Ansi256), None);
+        if cfg!(windows) {
+            return;
+        }
+        for colors in [Colors::Ansi16, Colors::None] {
+            assert_eq!(Plain::for_host(&modern, colors), Some(EMULATOR));
+        }
+        let openbsd = Host {
+            utf8: false,
+            console: Some(Console::Wscons),
+            ..modern
+        };
+        assert_eq!(Plain::for_host(&openbsd, Colors::Ansi16), Some(BYTES));
+        assert_eq!(
+            Plain::for_host(&openbsd, Colors::Truecolor),
+            Some(BYTES),
+            "whatever the setting says, it reads no more than it does"
+        );
+    }
+}

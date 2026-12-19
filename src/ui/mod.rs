@@ -145,7 +145,7 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     }
     draw_overlay(f, app, area);
     // Last, over everything: the frame in what the terminal can show.
-    colors::fit(f.buffer_mut(), app.palette.colors, app.host.faint);
+    colors::fit(f.buffer_mut(), app.palette.colors, &app.host);
 }
 
 /// What is layered over the window: help, settings, keybinds, and the update

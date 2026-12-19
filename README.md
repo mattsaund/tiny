@@ -4,6 +4,10 @@ Tiny is an IDE, text editor, personal knowledge management system, and file
 browser that lives in the terminal. Search, git, a terminal and plugins are
 built in. Plain files in plain folders; nothing proprietary.
 
+**Any system, any terminal.** Linux, macOS, Windows, FreeBSD, OpenBSD, NetBSD,
+DragonFly BSD and illumos, in a window, over ssh, or on the bare console of a
+machine with no desktop at all. [More](#any-system-any-terminal)
+
 **Full installation size:**\
 6.30 MB Linux (x86_64), 5.66 MB Linux (arm64)\
 5.64 MB macOS (Intel), 5.08 MB macOS (Apple silicon)\
@@ -17,10 +21,22 @@ Try it here: https://msaunders.dev/tiny/
 
 ## Install
 
-**Linux, macOS**
+**Linux, macOS, illumos**
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/mattsaund/tiny/main/install.sh | sh
+```
+
+**FreeBSD, DragonFly BSD**
+
+```sh
+fetch -qo - https://raw.githubusercontent.com/mattsaund/tiny/main/install.sh | sh
+```
+
+**OpenBSD, NetBSD**
+
+```sh
+ftp -Vo - https://raw.githubusercontent.com/mattsaund/tiny/main/install.sh | sh
 ```
 
 **Windows**
@@ -48,6 +64,22 @@ tiny ~/code/main.py  # that file
 ```
 
 `*cd ~/notes` opens another folder without leaving tiny.
+
+## Any system, any terminal
+
+![tiny on OpenBSD's own console, no desktop](docs/console.png)
+
+Nothing to set up. tiny looks at the terminal it is in and uses all it has:
+
+| in | it draws with |
+|---|---|
+| kitty, Ghostty, WezTerm, foot, Alacritty, iTerm2, Konsole, GNOME Terminal, Windows Terminal, VS Code | every color and character |
+| tmux, GNU screen, ssh, xterm, PuTTY | the colors it says it has |
+| the Linux, FreeBSD and Windows consoles | what their one font has |
+| the OpenBSD and NetBSD consoles, a VT100, anything without UTF-8 | the VT100's lines, and `e` for `é` |
+| a serial line | all of it, after asking how big it is |
+
+Every push is tested on all eight systems and Alpine, under 28 terminal names.
 
 ## Moving around
 
@@ -144,10 +176,12 @@ will do.
 *replace hi with hey in a.md  *set tab_width to 2
 *replace /(\w+)@a/ with $1@b  *split down
 *play 20                      *close
+*save                         *quit
 ```
 
 Names are found anywhere in the project. No `in` means everywhere. `go to`,
-`open`, `cp`, `rm`, `*42` and the rest work too.
+`open`, `cp`, `rm`, `*42` and the rest work too. `*save` and `*quit` are for
+terminals that keep `Ctrl+S` and `Ctrl+Q` to themselves.
 
 ## Plugins
 
@@ -172,7 +206,7 @@ end)
 `*config` opens the settings; `tiny --config` prints where `tiny.conf` is.
 tiny uses your terminal's font and colors, and picks its characters and
 colors to suit the terminal it is in. `glyphs` (`unicode`, `console`,
-`ascii`) and `colors` (`truecolor`, `256`, `16`, `none`) override that.
+`vt100`, `ascii`) and `colors` (`truecolor`, `256`, `16`, `none`) override that.
 `cursor_shape` (`block`, `bar`, `underline`) and `cursor_blink` set the
 cursor. `browser_width` is how wide the browser starts (`0.15` is 15% of the
 window), and `hidden_files = false` starts without dotfiles. Keys go in
