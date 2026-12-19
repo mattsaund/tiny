@@ -9,9 +9,10 @@ DragonFly BSD and illumos, in a window, over ssh, or on the bare console of a
 machine with no desktop at all. [More](#any-system-any-terminal)
 
 **Full installation size:**\
-6.30 MB Linux (x86_64), 5.66 MB Linux (arm64)\
-5.64 MB macOS (Intel), 5.08 MB macOS (Apple silicon)\
-5.91 MB Windows (x86_64), 5.25 MB Windows (arm64)
+6.34 MB Linux (x86_64), 5.69 MB Linux (arm64)\
+5.67 MB macOS (Intel), 5.10 MB macOS (Apple silicon)\
+5.94 MB Windows (x86_64), 5.28 MB Windows (arm64)\
+6.25 MB FreeBSD, 6.29 MB OpenBSD, 6.29 MB NetBSD
 
 [Benchmarks](docs/benchmarks.md) against micro and Neovim.
 
