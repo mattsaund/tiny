@@ -7,10 +7,10 @@ built in. Plain files in plain folders; nothing proprietary.
 Runs on Linux, macOS, Windows, Android and the BSDs, in any terminal.
 
 **Full installation size:**\
-6.35 MB Linux (x86_64), 5.68 MB Linux (arm64)\
-5.68 MB macOS (Intel), 5.10 MB macOS (Apple silicon)\
+6.35 MB Linux (x86_64), 5.68 MB Linux (arm64), 5.51 MB Linux (32-bit ARM), 5.67 MB Linux (32-bit), 5.20 MB Linux (RISC-V)\
+5.10 MB macOS (Apple silicon), 5.68 MB macOS (Intel)\
 5.94 MB Windows (x86_64), 5.27 MB Windows (arm64), 5.32 MB Windows (32-bit)\
-6.26 MB FreeBSD, 6.29 MB OpenBSD, 6.29 MB NetBSD, 5.69 MB Android
+[<kbd>Every other system and build</kbd>](docs/sizes.md)
 
 [Benchmarks](docs/benchmarks.md) against micro and Neovim.
 

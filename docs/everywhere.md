@@ -17,6 +17,8 @@ A system is on this page once tiny has been seen running on it.
 | FreeBSD, OpenBSD, NetBSD | 64-bit PCs, ARM |
 | DragonFly BSD, illumos | 64-bit PCs, built as it installs |
 
+[How big tiny is](sizes.md) on each of them.
+
 ## Terminals
 
 Nothing to set up. tiny looks at the terminal it is in and uses all it has:
