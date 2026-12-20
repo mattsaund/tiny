@@ -5,7 +5,7 @@
 
 pkgname=tiny-ide
 _name=tiny
-pkgver=0.9.3
+pkgver=0.9.4
 pkgrel=1
 pkgdesc="An IDE, text editor, knowledge manager and file browser in the terminal"
 arch=('x86_64' 'aarch64')
@@ -28,7 +28,7 @@ conflicts=('tiny-ide-bin' 'tiny')
 # with Rust's.
 options=('!lto')
 source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
-sha256sums=('55829452e99d9051ece0bb3ec279a7745d47a1bd9c2dd8b2b7f432d20272548f')
+sha256sums=('933b61b4cd93d514c46bef2e56fe2143df50815d5973489427aeb233910ae584')
 
 prepare() {
   cd "$_name-$pkgver"

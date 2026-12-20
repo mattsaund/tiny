@@ -1,6 +1,6 @@
 pkgbase = tiny-ide-bin
 	pkgdesc = An IDE, text editor, knowledge manager and file browser in the terminal
-	pkgver = 0.9.3
+	pkgver = 0.9.4
 	pkgrel = 1
 	url = https://github.com/mattsaund/tiny
 	arch = x86_64
@@ -17,9 +17,9 @@ pkgbase = tiny-ide-bin
 	provides = tiny-ide
 	conflicts = tiny-ide
 	conflicts = tiny
-	source_x86_64 = tiny-ide-bin-0.9.3-x86_64.tar.gz::https://github.com/mattsaund/tiny/releases/download/v0.9.3/tiny-x86_64-unknown-linux-gnu.tar.gz
-	sha256sums_x86_64 = 62d49bc894bfc9b79cc436879905c405717412a32a2d1cd0c264c8b969221aa6
-	source_aarch64 = tiny-ide-bin-0.9.3-aarch64.tar.gz::https://github.com/mattsaund/tiny/releases/download/v0.9.3/tiny-aarch64-unknown-linux-gnu.tar.gz
-	sha256sums_aarch64 = 5b169971678212802a4a52e996bab1b85e46acfdd498a4e633de374a9b5a57c0
+	source_x86_64 = tiny-ide-bin-0.9.4-x86_64.tar.gz::https://github.com/mattsaund/tiny/releases/download/v0.9.4/tiny-x86_64-unknown-linux-gnu.tar.gz
+	sha256sums_x86_64 = c14bfd3f1ac0d9ec92a3391c9946e0934bbabe60101484ac6f1c5b6cc3693d2d
+	source_aarch64 = tiny-ide-bin-0.9.4-aarch64.tar.gz::https://github.com/mattsaund/tiny/releases/download/v0.9.4/tiny-aarch64-unknown-linux-gnu.tar.gz
+	sha256sums_aarch64 = 261e4496bd1b05795f61354d4bf3df2ab35006852ad182cddaf998a8223b421e
 
 pkgname = tiny-ide-bin
