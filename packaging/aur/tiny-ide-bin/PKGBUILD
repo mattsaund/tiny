@@ -4,7 +4,7 @@
 # same binary the install script gets. From source, see the tiny-ide package.
 
 pkgname=tiny-ide-bin
-pkgver=0.9.5
+pkgver=0.9.6
 pkgrel=1
 pkgdesc="An IDE, text editor, and file browser in the terminal"
 arch=('x86_64' 'aarch64')
@@ -24,8 +24,8 @@ provides=('tiny-ide')
 conflicts=('tiny-ide' 'tiny')
 source_x86_64=("$pkgname-$pkgver-x86_64.tar.gz::$url/releases/download/v$pkgver/tiny-x86_64-unknown-linux-gnu.tar.gz")
 source_aarch64=("$pkgname-$pkgver-aarch64.tar.gz::$url/releases/download/v$pkgver/tiny-aarch64-unknown-linux-gnu.tar.gz")
-sha256sums_x86_64=('0723c2aadcb22aa1f01f2b4e40d8e92291e74336be810bb235e1c0a593c1a714')
-sha256sums_aarch64=('79c4768f8665f0047ba6a359084814cad2041709f7659886f6abbd070a7c9e4c')
+sha256sums_x86_64=('86c625eb29e2c4ae0f4d07fa8925e4c632fab0319d298510129a8a2b87786fc6')
+sha256sums_aarch64=('dd7249f0f1e39992a4b67459b91bcb7518e90936ab7a56377e27bb55ee70af4b')
 
 package() {
   install -Dm755 tiny "$pkgdir/usr/bin/tiny"
