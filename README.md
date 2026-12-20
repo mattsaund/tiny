@@ -4,7 +4,8 @@ Tiny is an IDE, text editor, personal knowledge management system, and file
 browser that lives in the terminal. Search, git, a terminal and plugins are
 built in. Plain files in plain folders; nothing proprietary.
 
-Runs on Linux, macOS, Windows, Android and the BSDs, in any terminal.
+Runs on Linux, macOS, Windows, Android, the BSDs and [more](#high-portability), in
+any terminal.
 
 **Full installation size:**\
 6.35 MB Linux (x86_64), 5.68 MB Linux (arm64), 5.51 MB Linux (32-bit ARM), 5.67 MB Linux (32-bit), 5.20 MB Linux (RISC-V)\
@@ -64,10 +65,17 @@ tiny ~/code/main.py  # that file
 
 `*cd ~/notes` opens another folder without leaving tiny.
 
-## Runs on even this
+## High Portability
 
-The first Pentium, the first Raspberry Pi, a phone, an IBM mainframe, the bare
-console of a machine with no desktop. [Everything it runs on](docs/everywhere.md)
+- **Linux** on PCs from the first Pentium on, ARM from the first Raspberry Pi on,
+  RISC-V, POWER, IBM mainframes, LoongArch, SPARC and MIPS
+- **Windows** 10 and 11, with 64 bits, 32 bits or ARM
+- **macOS** on Apple silicon and Intel
+- **Android** 7 and newer
+- **FreeBSD, OpenBSD, NetBSD, DragonFly BSD** and **illumos**
+- any terminal, over ssh, or on the bare console of a machine with no desktop
+
+[More on all of them](docs/everywhere.md)
 
 ## Moving around
 
