@@ -4,9 +4,7 @@ Tiny is an IDE, text editor, personal knowledge management system, and file
 browser that lives in the terminal. Search, git, a terminal and plugins are
 built in. Plain files in plain folders; nothing proprietary.
 
-**Any system, any terminal.** Linux, macOS, Windows, Android, FreeBSD, OpenBSD,
-NetBSD, DragonFly BSD and illumos, in a window, over ssh, or on the bare console
-of a machine with no desktop at all. [More](#any-system-any-terminal)
+Runs on Linux, macOS, Windows, Android and the BSDs, in any terminal.
 
 **Full installation size:**\
 6.35 MB Linux (x86_64), 5.68 MB Linux (arm64)\
@@ -66,33 +64,10 @@ tiny ~/code/main.py  # that file
 
 `*cd ~/notes` opens another folder without leaving tiny.
 
-## Any system, any terminal
+## Runs on even this
 
-![tiny on OpenBSD's own console, no desktop](docs/console.png)
-
-![tiny on a phone: a note, the search, and code over the terminal](docs/phone.png)
-
-| system | on |
-|---|---|
-| Linux | PCs from the first Pentium on, ARM from the first Raspberry Pi on, RISC-V, POWER, IBM Z, LoongArch, SPARC, MIPS |
-| Windows 10 and 11 | PCs with 64 bits or 32, ARM |
-| macOS | Apple silicon, Intel |
-| Android 7 and newer | phones, tablets, Chromebooks |
-| FreeBSD, OpenBSD, NetBSD | 64-bit PCs, ARM |
-| DragonFly BSD, illumos | 64-bit PCs, built as it installs |
-
-Nothing to set up. tiny looks at the terminal it is in and uses all it has:
-
-| in | it draws with |
-|---|---|
-| kitty, Ghostty, WezTerm, foot, Alacritty, iTerm2, Konsole, GNOME Terminal, Windows Terminal, VS Code, Termux | every color and character |
-| tmux, GNU screen, ssh, xterm, PuTTY | the colors it says it has |
-| the Linux, FreeBSD, illumos and Windows consoles | what their one font has |
-| the OpenBSD, NetBSD and DragonFly consoles, a VT100, anything without UTF-8 | the VT100's lines or plain ones, and `e` for `é` |
-| a serial line | all of it, after asking how big it is |
-
-Every push is tested on all nine systems and each kind of processor, under 28
-terminal names.
+The first Pentium, the first Raspberry Pi, a phone, an IBM mainframe, the bare
+console of a machine with no desktop. [Everything it runs on](docs/everywhere.md)
 
 ## Moving around
 
