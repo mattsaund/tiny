@@ -47,6 +47,11 @@
         [bool](Get-Command $Name -ErrorAction SilentlyContinue)
     }
 
+    # Whether this is Windows 7 or 8, which tiny has builds of their own for, as
+    # Rust makes everything else for Windows 10. They have 6.1 to 6.3 for a
+    # version.
+    $oldWindows = [Environment]::OSVersion.Version.Major -lt 10
+
     # --- the readout ----------------------------------------------------------
 
     # Everything the installer does goes past as a line of its own, scrolling
@@ -257,11 +262,15 @@
         elseif (-not [Environment]::Is64BitOperatingSystem) {
             $assets = @(@{ Name = 'tiny-i686-pc-windows-msvc.zip'; Machine = 'Windows (32-bit)' })
         }
+        if ($oldWindows) {
+            foreach ($asset in $assets) {
+                $asset.Name = $asset.Name -replace '-pc-', '-win7-'
+                $asset.Machine = $asset.Machine -replace '^Windows', 'Windows 7 and 8'
+            }
+        }
         $work = Join-Path ([IO.Path]::GetTempPath()) ('tiny-' + [Guid]::NewGuid().ToString('N'))
         New-Item -ItemType Directory -Force -Path $work | Out-Null
         try {
-            # Expand-Archive draws a progress bar of its own otherwise.
-            $ProgressPreference = 'SilentlyContinue'
             Set-Progress 0 'finding the release'
             $zip = $null
             foreach ($asset in $assets) {
@@ -290,7 +299,10 @@
                 return $false
             }
             Set-Progress 82 'unpacking'
-            Expand-Archive -Path $zip -DestinationPath $work -Force -ErrorAction Stop
+            # What Expand-Archive does, which the PowerShell of Windows 8 is
+            # too old to have.
+            Add-Type -AssemblyName System.IO.Compression.FileSystem -ErrorAction Stop
+            [IO.Compression.ZipFile]::ExtractToDirectory($zip, $work)
             Write-Line "unpacked $(Split-Path $zip -Leaf)"
             $exe = Get-ChildItem -Path $work -Filter 'tiny.exe' -Recurse | Select-Object -First 1
             if (-not $exe) {
@@ -449,6 +461,9 @@
     }
 
     function Install-FromSource([string]$Repo, [string]$Ref, [string]$Prefix, [bool]$Checkout) {
+        if ($oldWindows) {
+            throw 'tiny cannot be built on Windows 7 or 8: Rust no longer runs there'
+        }
         if (-not [Environment]::Is64BitOperatingSystem) {
             throw 'tiny cannot be built on a 32-bit Windows: the Build Tools it takes need a 64-bit one'
         }

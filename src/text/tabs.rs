@@ -43,6 +43,30 @@ pub fn stop(col: usize, tab_width: usize) -> usize {
     w - (col % w)
 }
 
+/// `text` a grapheme cluster at a time.
+///
+/// Nearly all text is ASCII, where every character is a cluster unless an accent
+/// follows it. Seeing that takes a fraction of the work of the rules for the
+/// rest, and a line can be a whole file: every key in one of those took as long
+/// as a blink.
+pub fn clusters(text: &str) -> impl Iterator<Item = &str> {
+    let mut rest = text;
+    std::iter::from_fn(move || {
+        let bytes = rest.as_bytes();
+        let first = *bytes.first()?;
+        let alone =
+            first.is_ascii() && first != b'\r' && bytes.get(1).is_none_or(|next| next.is_ascii());
+        let length = if alone {
+            1
+        } else {
+            rest.graphemes(true).next().map_or(rest.len(), str::len)
+        };
+        let (cluster, after) = rest.split_at(length);
+        rest = after;
+        Some(cluster)
+    })
+}
+
 /// How many cells one grapheme cluster takes, measured the way ratatui
 /// draws it, so text and the cursor in it can never disagree.
 ///
@@ -51,7 +75,9 @@ pub fn stop(col: usize, tab_width: usize) -> usize {
 /// rest are ratatui's own count, which also gives the halfwidth sound marks
 /// `ﾞ` and `ﾟ` the cell terminals draw them in.
 pub fn cluster_width(g: &str) -> usize {
-    if g.contains(char::is_control) {
+    if let [byte] = g.as_bytes() {
+        usize::from(!byte.is_ascii_control())
+    } else if g.contains(char::is_control) {
         0
     } else {
         usize::from(g.cell_width())
@@ -73,7 +99,7 @@ pub fn expand(text: &str, tab_width: usize, start: usize) -> Cow<'_, str> {
     }
     let mut out = String::with_capacity(text.len());
     let mut col = start;
-    for g in text.graphemes(true) {
+    for g in clusters(text) {
         match g {
             "\t" => {
                 let n = stop(col, tab_width);
@@ -106,7 +132,7 @@ pub fn expand(text: &str, tab_width: usize, start: usize) -> Cow<'_, str> {
 pub fn column(line: &str, chars: usize, tab_width: usize) -> usize {
     let mut col = 0;
     let mut seen = 0;
-    for g in line.graphemes(true) {
+    for g in clusters(line) {
         seen += g.chars().count();
         if seen > chars {
             break;
@@ -120,6 +146,18 @@ pub fn column(line: &str, chars: usize, tab_width: usize) -> usize {
     col
 }
 
+/// The column `text` ends at when it begins at column `from`: the same for a
+/// part of a line, to count on from where the last one ended.
+pub fn reach(text: &str, from: usize, tab_width: usize) -> usize {
+    clusters(text).fold(from, |col, g| {
+        col + if g == "\t" {
+            stop(col, tab_width)
+        } else {
+            cluster_width(g)
+        }
+    })
+}
+
 /// The character index of what is drawn at column `col` of `line`: the
 /// reverse of [`column()`], for a click. A column anywhere inside a tab or a
 /// wide character is that character, and one past the end of the line is
@@ -127,7 +165,7 @@ pub fn column(line: &str, chars: usize, tab_width: usize) -> usize {
 pub fn index_at(line: &str, col: usize, tab_width: usize) -> usize {
     let mut at = 0;
     let mut chars = 0;
-    for g in line.graphemes(true) {
+    for g in clusters(line) {
         let w = if g == "\t" {
             stop(at, tab_width)
         } else {
@@ -147,6 +185,34 @@ mod tests {
     use super::*;
 
     #[test]
+    fn plain_text_is_taken_apart_as_the_rules_would() {
+        for text in [
+            "",
+            "plain text, and\ttabs\n",
+            "a\r\nb\r\r\n\n\rc",
+            "e\u{301}x xe\u{301}",
+            "cafe\u{301} \u{e9}t\u{e9} na\u{ef}ve",
+            "文字 and more 文",
+            "\u{26a0}\u{fe0f}! \u{1f469}\u{200d}\u{1f4bb}. #\u{fe0f}\u{20e3}1",
+            "\u{1f1fa}\u{1f1f8}\u{1f1e9}\u{1f1ea}x\u{1f1eb}\u{1f1f7}\u{1f1ee}",
+            "\u{1112}\u{1161}\u{11ab}k \u{915}\u{94d}\u{937}\u{93f}z",
+            "\x1b[31m\u{7f}\u{200d}a\u{200d}b",
+        ] {
+            let slow: Vec<&str> = text.graphemes(true).collect();
+            assert_eq!(clusters(text).collect::<Vec<_>>(), slow, "{text:?}");
+            for g in slow {
+                let drawn = !g.contains(char::is_control);
+                let wide = if drawn {
+                    usize::from(g.cell_width())
+                } else {
+                    0
+                };
+                assert_eq!(cluster_width(g), wide, "{g:?} of {text:?}");
+            }
+        }
+    }
+
+    #[test]
     fn a_click_finds_the_character_drawn_there() {
         assert_eq!(index_at("hello", 0, 4), 0);
         assert_eq!(index_at("hello", 3, 4), 3);
@@ -162,6 +228,28 @@ mod tests {
         assert_eq!(index_at("e\u{301}x", 1, 4), 2);
         for (line, n) in [("hello", 3), ("\tx", 1), ("a文b", 2)] {
             assert_eq!(index_at(line, column(line, n, 4), 4), n, "{line:?}");
+        }
+    }
+
+    #[test]
+    fn counting_on_from_a_part_of_a_line_comes_to_the_same() {
+        for line in [
+            "plain text",
+            "\tif x {\t// 文字",
+            "a\tb\tc\t",
+            "é e\u{301}\tx",
+        ] {
+            let mut col = 0;
+            let mut from = 0;
+            for (chars, (at, _)) in line.char_indices().enumerate() {
+                // Not in the middle of a letter and its accent.
+                if line[at..].starts_with('\u{301}') {
+                    continue;
+                }
+                col = reach(&line[from..at], col, 4);
+                from = at;
+                assert_eq!(col, column(line, chars, 4), "{chars} of {line:?}");
+            }
         }
     }
 

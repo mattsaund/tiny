@@ -81,6 +81,15 @@ jobs:
           # like the others are.
           - os: windows-11-arm
             target: aarch64-pc-windows-msvc
+          # And for Windows 7 and 8. What Rust has ready-made starts on nothing
+          # before 10, so its library is built along with tiny, for them. With
+          # the older Visual Studio, as the newest has given them up as well.
+          - os: windows-2022
+            target: x86_64-win7-windows-msvc
+            std: true
+          - os: windows-2022
+            target: i686-win7-windows-msvc
+            std: true
           # Apple silicon natively, and Intel cross-built on the same runner:
           # Apple's toolchain builds both, and Intel runners are going away.
           - os: macos-latest
@@ -94,28 +103,52 @@ jobs:
           # start.
           - os: ubuntu-22.04
             target: x86_64-unknown-linux-gnu
+            link: --icf=all
           - os: ubuntu-22.04-arm
             target: aarch64-unknown-linux-gnu
+            link: --icf=all
           # And one that needs no library at all, for every other Linux: a
           # distribution with another C library, like Alpine, or none where
           # others keep it, like NixOS, or one older than that Ubuntu.
           - os: ubuntu-latest
             target: x86_64-unknown-linux-musl
             musl: true
+            link: --icf=all,--pack-dyn-relocs=relr
           - os: ubuntu-24.04-arm
             target: aarch64-unknown-linux-musl
             musl: true
+            link: --icf=all,--pack-dyn-relocs=relr
     steps:
       - uses: actions/checkout@v7
 
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.target }}
+          targets: ${{ !matrix.std && matrix.target || '' }}
+          components: ${{ matrix.std && 'rust-src' || '' }}
+
+      # Not something stable Rust does unless told that it is meant.
+      - name: Have Rust's own library built as well
+        if: ${{ matrix.std }}
+        shell: bash
+        run: |
+          echo "RUSTC_BOOTSTRAP=1" >> "$GITHUB_ENV"
+          echo "CARGO_UNSTABLE_BUILD_STD=std,panic_abort" >> "$GITHUB_ENV"
 
       # The C compiler for musl, which Lua is compiled with.
       - name: Install musl-gcc
         if: ${{ matrix.musl }}
         run: sudo apt-get update && sudo apt-get install -y musl-tools
+
+      # Two things LLVM's linker does for the size, 0.2 and 0.35 MB, that cost
+      # nothing. A function that comes out the same as another is kept once, as
+      # Windows' linker does by itself. And the list of addresses that have to be
+      # put right at every start is packed, which is for the builds that bring
+      # what reads it: the C library of a distribution may be too old to.
+      - name: Set up the linker
+        if: ${{ matrix.link }}
+        run: |
+          sudo apt-get update && sudo apt-get install -y lld
+          echo "RUSTFLAGS=-C link-arg=-fuse-ld=lld -C link-arg=-Wl,${{ matrix.link }}" >> "$GITHUB_ENV"
 
       - uses: Swatinem/rust-cache@v2
         with:
@@ -245,6 +278,40 @@ jobs:
             flags: -mlong-double-64 -mabi=elfv2 -mcpu=powerpc64
             qemu: ppc64
             cpu: '970'
+          # Every ARM older than that one, back to the first that ran Linux in
+          # any number. They all do their arithmetic without a unit for it.
+          - target: armv5te-unknown-linux-musleabi
+            gnu: arm-linux-gnueabi
+            musl: arm
+            flags: -march=armv5te -marm
+            qemu: arm
+            cpu: arm926
+          # These have neither Rust nor musl ready-made, and get both built for
+          # them. First the Macs before Intel, from the G3 on.
+          - target: powerpc-unknown-linux-musl
+            gnu: powerpc-linux-gnu
+            own: -mlong-double-64
+            # Its gcc leaves part of a function to its own library, for the size.
+            rust: -C link-arg=-lgcc
+            qemu: ppc
+            cpu: g3
+            std: -Zbuild-std=std,panic_abort,panic_unwind,test
+          # And routers, which have one of these two, the second nearly always.
+          # For the older kind of them, which the newer ones run too.
+          - target: mips-unknown-linux-musl
+            gnu: mips-linux-gnu
+            own: -march=mips32 -msoft-float
+            rust: -C target-cpu=mips32 -C target-feature=-mips32r2
+            qemu: mips
+            cpu: 4Kc
+            std: -Zbuild-std=std,panic_abort,panic_unwind,test
+          - target: mipsel-unknown-linux-musl
+            gnu: mipsel-linux-gnu
+            own: -march=mips32 -msoft-float
+            rust: -C target-cpu=mips32 -C target-feature=-mips32r2
+            qemu: mipsel
+            cpu: 4Kc
+            std: -Zbuild-std=std,panic_abort,panic_unwind,test
           # Rust has no musl for this one, so Debian's own library goes inside.
           - target: s390x-unknown-linux-gnu
             gnu: s390x-linux-gnu
@@ -279,7 +346,10 @@ jobs:
           fi
           apt-get update
           apt-get install -y --no-install-recommends ca-certificates curl file git make \
-            gcc libc6-dev gcc-${{ matrix.gnu }} ${{ matrix.libc }} tmux screen
+            gcc libc6-dev gcc-${{ matrix.gnu }} ${{ matrix.libc }} lld tmux screen
+          if [ -n "${{ matrix.own }}" ]; then
+            apt-get install -y --no-install-recommends g++-${{ matrix.gnu }}
+          fi
           apt-get install -y --no-install-recommends ${newer:+-t "$newer"} \
             qemu-user qemu-user-binfmt
 
@@ -297,7 +367,19 @@ jobs:
         run: |
           gcc=${{ matrix.gnu }}-gcc
           flags="${{ matrix.flags }}"
-          if [ -n "${{ matrix.musl }}" ]; then
+          rust="-C target-feature=+crt-static ${{ matrix.rust }}"
+          # For the size, see the one in `build`. Not on PowerPC, where a function leaves
+          # part of its work to the linker and LLVM's does not know all of it, and not
+          # on these MIPS, whose arithmetic it takes for somebody else's.
+          case ${{ matrix.target }} in
+            powerpc*|mips*) ;;
+            *) rust="$rust -C link-arg=-fuse-ld=lld -C link-arg=-Wl,--icf=all,--pack-dyn-relocs=relr" ;;
+          esac
+          if [ -n "${{ matrix.own }}" ]; then
+            sh packaging/linux/musl.sh /musl ${{ matrix.gnu }} ${{ matrix.own }}
+            gcc=/musl/bin/cc
+            rust="$rust -C link-self-contained=no -L native=/musl/lib"
+          elif [ -n "${{ matrix.musl }}" ]; then
             cd /tmp
             apt-get source --download-only musl
             tar -xf musl_*.orig.tar.gz
@@ -315,7 +397,7 @@ jobs:
             if [ -n "${{ matrix.outside }}" ]; then
               echo "QEMU_LD_PREFIX=/usr/${{ matrix.gnu }}"
             else
-              echo "CARGO_TARGET_${ENV}_RUSTFLAGS=-C target-feature=+crt-static"
+              echo "CARGO_TARGET_${ENV}_RUSTFLAGS=$rust"
             fi
             # Building Rust's own library is not something stable Rust will do
             # unless told that it is meant.
@@ -367,8 +449,8 @@ jobs:
           name: tiny-${{ matrix.target }}
           path: tiny-${{ matrix.target }}.*
 
-  # The BSDs, each in a virtual machine, as GitHub has none of its own, with
-  # the Rust in its own packages.
+  # The BSDs and illumos, each in a virtual machine, as GitHub has none of its
+  # own, with the Rust in its own packages.
   #
   # - FreeBSD on the older of the two it still supports, since a program runs on
   #   the system it was built on and newer. The one library whose name changed
@@ -376,7 +458,9 @@ jobs:
   # - OpenBSD on the newest, the only one the program will run on: it changes
   #   its libraries with every release and keeps none of the old. install.sh
   #   builds on any other. To be moved on every spring and fall.
-  # - NetBSD on the older one, which newer ones run as it is.
+  # - NetBSD on the older one, which newer ones run as it is, and the one before
+  #   it as well.
+  # - DragonFly on the one there is, and illumos as OmniOS has it.
   bsd:
     name: build ${{ matrix.target }}
     needs: version
@@ -390,6 +474,7 @@ jobs:
             os: freebsd
             version: '14.5'
             packages: pkg install -y rust
+            older: true
           - target: x86_64-unknown-openbsd
             os: openbsd
             version: '8.0'
@@ -399,6 +484,15 @@ jobs:
             version: '10.1'
             # Without the IPv6 it is told it has and does not, see ci.yml.
             packages: sh -c '/sbin/route -n delete -inet6 default; pkgin -y install rust'
+            older: true
+          - target: x86_64-unknown-dragonfly
+            os: dragonflybsd
+            version: '6.4.2'
+            packages: sh -c 'pkg upgrade -y && pkg install -y rust'
+          - target: x86_64-unknown-illumos
+            os: omnios
+            version: r151056
+            packages: pkg install ooce/developer/rust developer/gcc14
     steps:
       - uses: actions/checkout@v7
 
@@ -423,16 +517,36 @@ jobs:
             cp /usr/lib/libutil.a target/static/
             export RUSTFLAGS="-L native=$PWD/target/static"
           fi
+          # For the size, see the one in `build`. The others have another linker.
+          case "$(uname -s)" in
+            FreeBSD|OpenBSD) RUSTFLAGS="${RUSTFLAGS:-} -C link-arg=-Wl,--icf=all"; export RUSTFLAGS ;;
+          esac
           cargo build --release --locked
           got=$(target/release/tiny --version)
           echo "$got"
           [ "$got" = "tiny ${{ needs.version.outputs.version }}" ]
           ldd target/release/tiny
-          [ "$(uname -s)" != FreeBSD ] || ! ldd target/release/tiny | grep libutil
+          if [ "$(uname -s)" = FreeBSD ] && ldd target/release/tiny | grep libutil; then
+            exit 1
+          fi
           # Only that comes back out of the machine, not all it was made from.
           mkdir built
           mv target/release/tiny built/
+          if [ -n "${{ matrix.older }}" ]; then
+            # And its tests in a terminal, see `older`.
+            cargo test --no-run --locked --test terminals 2>&1 | tee build.txt
+            sed -n 's/.*(\(target[^)]*\)).*/\1/p' build.txt > tests.txt
+            tar -czf "tests-${{ matrix.target }}.tar.gz" tests.txt built/tiny \
+              target/debug/tiny $(cat tests.txt)
+          fi
           rm -rf target
+
+      - uses: actions/upload-artifact@v7
+        if: ${{ matrix.older }}
+        with:
+          name: tests-${{ matrix.target }}
+          path: tests-${{ matrix.target }}.*
+          retention-days: 1
 
       # The same things in it as the Linux one, see above. Packed here rather
       # than there, so that each is packed the same way.
@@ -448,6 +562,54 @@ jobs:
         with:
           name: tiny-${{ matrix.target }}
           path: tiny-${{ matrix.target }}.*
+
+  # Systems that run what is built for another: the ones before those above, and
+  # MidnightBSD, which was a FreeBSD once. With no packages for them any more, or
+  # none of git, so the one test that needs it is left out.
+  older:
+    name: test on ${{ matrix.name }}
+    needs: [version, bsd]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: FreeBSD 13
+            os: freebsd
+            version: '13.5'
+            target: x86_64-unknown-freebsd
+          - name: MidnightBSD
+            os: midnightbsd
+            version: '4.0.4'
+            target: x86_64-unknown-freebsd
+          - name: NetBSD 9
+            os: netbsd
+            version: '9.4'
+            target: x86_64-unknown-netbsd
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: tests-${{ matrix.target }}
+
+      - name: Boot ${{ matrix.os }} ${{ matrix.version }}
+        uses: cross-platform-actions/action@30cde56b87a128507bebea9531205087890ee360 # v1.8.0
+        with:
+          operating_system: ${{ matrix.os }}
+          version: ${{ matrix.version }}
+          memory: 4G
+          cpu_count: 4
+          shell: sh
+
+      - name: Run it, and the tests
+        shell: cpa.sh {0}
+        run: |
+          uname -a
+          tar -xzf "tests-${{ matrix.target }}.tar.gz"
+          got=$(built/tiny --version)
+          echo "$got"
+          [ "$got" = "tiny ${{ needs.version.outputs.version }}" ]
+          for test in $(cat tests.txt); do "./$test" --skip outside_a_repository; done
 
   # The same three on ARM. GitHub's machines can only emulate that, and building
   # tiny in there takes most of an hour. So it is built here, with clang, against
@@ -538,54 +700,22 @@ jobs:
           sed -i 's/\.div_exact(\(size_of::<\*const libc::c_char>()\))\.unwrap()/.div_ceil(\1)/' "$file"
           grep -n 'argv_size\.div' "$file"
 
-      - name: Set up the compiler
+      - name: Build
+        env:
+          STD: ${{ matrix.std }}
+          ONLY: ${{ matrix.only }}
+          C_FLAGS: ${{ matrix.c }}
+          RUST_FLAGS: ${{ matrix.rust }}
         run: |
           system="$RUNNER_TEMP/system"
-          mkdir "$RUNNER_TEMP/bin"
-          cat > "$RUNNER_TEMP/bin/to-bsd" <<END
-          #!/bin/sh
-          exec clang --target=${{ matrix.target }}${{ matrix.version }} --sysroot="$system" -fuse-ld=lld "\$@"
-          END
-          chmod +x "$RUNNER_TEMP/bin/to-bsd"
-          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
-          flags="${{ matrix.rust }}"
           if [ "${{ matrix.os }}" = freebsd ]; then
             # Inside rather than outside, for the reason above.
             mkdir "$RUNNER_TEMP/static"
             cp "$system/usr/lib/libutil.a" "$RUNNER_TEMP/static/"
-            flags="-L native=$RUNNER_TEMP/static"
+            export RUST_FLAGS="-L native=$RUNNER_TEMP/static"
           fi
-          env=$(echo "${{ matrix.target }}" | tr - _)
-          ENV=$(echo "$env" | tr '[:lower:]' '[:upper:]')
-          {
-            echo "CC_$env=to-bsd"
-            echo "AR_$env=llvm-ar"
-            echo "CFLAGS_$env=${{ matrix.c }}"
-            echo "CARGO_TARGET_${ENV}_LINKER=to-bsd"
-            echo "CARGO_TARGET_${ENV}_RUSTFLAGS=$flags"
-            # Not something stable Rust does unless told that it is meant.
-            if [ -n "${{ matrix.std }}" ]; then echo "RUSTC_BOOTSTRAP=1"; fi
-          } >> "$GITHUB_ENV"
-
-      # The tests optimized a little, which the emulator makes up for many times
-      # over, and neither with what only a debugger reads.
-      - name: Build
-        env:
-          CARGO_PROFILE_DEV_OPT_LEVEL: 1
-          CARGO_PROFILE_DEV_DEBUG: false
-        run: |
-          target=${{ matrix.target }}
-          cargo build --release --locked --target "$target" ${{ matrix.std }}
-          cargo test --no-run --locked --all-targets --target "$target" ${{ matrix.std }} 2>&1 | tee build.txt
-          # Only those go into the machine, not all they were made from.
-          tests=$(grep -oE "\(target/$target/debug/[^)]*${{ matrix.only }}[^)]*\)" build.txt | tr -d '()')
-          mkdir built
-          cp "target/$target/release/tiny" built/
-          tar -cf keep.tar "target/$target/debug/tiny" $tests
-          echo "$tests" > tests.txt
-          rm -rf target
-          tar -xf keep.tar
-          rm keep.tar build.txt
+          sh packaging/cross.sh ${{ matrix.target }} "$system" \
+            --target=${{ matrix.target }}${{ matrix.version }}
 
       - name: Boot ${{ matrix.os }} ${{ matrix.version }}
         uses: cross-platform-actions/action@30cde56b87a128507bebea9531205087890ee360 # v1.8.0
@@ -626,6 +756,320 @@ jobs:
           name: tiny-${{ matrix.target }}
           path: tiny-${{ matrix.target }}.*
 
+  # Haiku. Its own Rust loses parts of what it has only just written, and stops
+  # half way. So tiny is built here, against the libraries of the very machine it
+  # is tested on, which is the older of the two releases there are: the newer one
+  # runs what is for it.
+  haiku:
+    name: build x86_64-unknown-haiku
+    needs: version
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install the compiler
+        run: sudo apt-get update && sudo apt-get install -y clang lld llvm
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rust-src
+
+      - name: Boot Haiku
+        uses: cross-platform-actions/action@30cde56b87a128507bebea9531205087890ee360 # v1.8.0
+        with:
+          operating_system: haiku
+          version: r1beta5
+          memory: 8G
+          cpu_count: 4
+          shell: sh
+
+      - name: Bring out what there is to build against
+        shell: cpa.sh {0}
+        run: |
+          tar -chf system.tar -C / boot/system/develop/headers boot/system/develop/lib \
+            boot/system/develop/tools/lib/gcc
+
+      - name: Build
+        env:
+          STD: -Zbuild-std=std,panic_abort,panic_unwind,test
+        run: |
+          mkdir "$RUNNER_TEMP/system"
+          tar -xf system.tar -C "$RUNNER_TEMP/system"
+          rm system.tar
+          gcc=$(dirname "$(find "$RUNNER_TEMP/system" -name crtbeginS.o)")
+          sh packaging/cross.sh x86_64-unknown-haiku "$RUNNER_TEMP/system" "-B$gcc" "-L$gcc"
+
+      - name: Run it, and the tests
+        shell: cpa.sh {0}
+        run: |
+          uname -a
+          got=$(built/tiny --version)
+          echo "$got"
+          [ "$got" = "tiny ${{ needs.version.outputs.version }}" ]
+          # git comes with it. tmux the tests can do without, as they have to when
+          # the packages of a release that is not the newest have moved on.
+          git --version
+          pkgman install -y cmd:tmux || true
+          # The tests look for things where they were built.
+          ln -s /boot/home/home /home
+          git config --global user.email ci@example.com
+          git config --global user.name CI
+          # One at a time. With several threads asking for memory at once, Haiku spends
+          # all of its time on handing it out, and this takes twenty minutes longer.
+          for test in $(cat tests.txt); do "./$test" --test-threads=1; done
+          rm -rf target
+
+      # No menu entry: Haiku's menu is made another way, see install.sh.
+      - name: Package
+        run: |
+          tar -czf tiny-x86_64-unknown-haiku.tar.gz \
+            -C built tiny \
+            -C "$GITHUB_WORKSPACE" README.md LICENSE THIRD-PARTY-NOTICES.md \
+            -C "$GITHUB_WORKSPACE/docs" tiny.1
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: tiny-x86_64-unknown-haiku
+          path: tiny-x86_64-unknown-haiku.*
+
+  # Solaris, in a virtual machine with Oracle's own, and the Rust that Rust makes
+  # for it, which is fetched out here, where there is something to check it with.
+  solaris:
+    name: build x86_64-pc-solaris
+    needs: version
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Fetch Rust
+        working-directory: ${{ runner.temp }}
+        run: |
+          version=$(curl -fsSL https://static.rust-lang.org/dist/channel-rust-stable.toml \
+            | grep -A 1 '^\[pkg.rustc\]' | sed -n 's/^version = "\([0-9.]*\) .*/\1/p')
+          echo "Rust $version"
+          for part in rustc cargo rust-std; do
+            name="$part-$version-x86_64-pc-solaris"
+            curl -fsSL --retry 3 -O "https://static.rust-lang.org/dist/$name.tar.xz"
+            curl -fsSL --retry 3 -O "https://static.rust-lang.org/dist/$name.tar.xz.sha256"
+            sha256sum -c "$name.tar.xz.sha256"
+            tar -xJf "$name.tar.xz"
+            "$name/install.sh" --prefix="$GITHUB_WORKSPACE/rust" --disable-ldconfig >/dev/null
+          done
+
+      - name: Build it there, and run the tests
+        uses: vmactions/solaris-vm@1c166978f5a2c1f87f1c9d4d8dd85ae3d1eff6f7 # v1.4.2
+        with:
+          release: 11.4-gcc
+          mem: 8192
+          cpu: 4
+          run: |
+            uname -a
+            pkg install -q --accept git tmux screen || true
+            PATH="$PWD/rust/bin:$PATH"
+            export PATH
+            git config --global user.email ci@example.com
+            git config --global user.name CI
+            cargo test --locked --all-targets
+            # gcc's library is only there with gcc, so it goes inside: this one is
+            # found first, and the shared one not asked for.
+            mkdir target/static
+            cp "$(gcc -m64 -print-file-name=libgcc_eh.a)" target/static/libgcc_s.a
+            RUSTFLAGS="-L native=$PWD/target/static" cargo build --release --locked
+            got=$(target/release/tiny --version)
+            echo "$got"
+            [ "$got" = "tiny ${{ needs.version.outputs.version }}" ]
+            ldd target/release/tiny
+            if ldd target/release/tiny | grep libgcc; then exit 1; fi
+            # Only that comes back out of the machine, not all it was made from.
+            mkdir built
+            mv target/release/tiny built/
+            rm -rf target rust
+
+      - name: Package
+        run: |
+          tar -czf tiny-x86_64-pc-solaris.tar.gz \
+            -C built tiny \
+            -C "$GITHUB_WORKSPACE" README.md LICENSE THIRD-PARTY-NOTICES.md \
+            -C "$GITHUB_WORKSPACE/docs" tiny.1 \
+            -C "$GITHUB_WORKSPACE/packaging" desktop/tiny.desktop desktop/icons
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: tiny-x86_64-pc-solaris
+          path: tiny-x86_64-pc-solaris.*
+
+  # GNU/Hurd, as Debian has it, against the libraries of its last release. Those
+  # are fetched as they were on the day it came out, and held to what they were.
+  hurd:
+    name: build ${{ matrix.target }}
+    needs: version
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-hurd-gnu
+            gnu: x86_64-gnu
+            packages: |
+              36289320c7d70477d11a8dccbcc2fec3d67cb7d6935780465b9090e00ee9db81  pool-hurd-amd64/main/g/glibc/libc0.3_2.41-12_hurd-amd64.deb
+              4d85a7769e7397329b64d94aa0b4cf11cda630a1b826b16290d2bb625af9af53  pool-hurd-amd64/main/g/glibc/libc0.3-dev_2.41-12_hurd-amd64.deb
+              1ffc8ff98a68dd0a91532bcd4ad0d5d313233e8ed9348406aac01f17def486cc  pool-hurd-amd64/main/g/gnumach/gnumach-dev_1.8+git20250731-3_hurd-amd64.deb
+              845e626ccfcd368e4cb8f26e45251d4decbb3e67b8aeaef8a7ce1181dc55e6ff  pool-hurd-amd64/main/h/hurd/hurd-dev_0.9.git20250801-2_hurd-amd64.deb
+              e24e978103baefb0caa294b42f2ab1c51a632d908bc7c1fb95408a81e33b9f9a  pool-hurd-amd64/main/h/hurd/hurd-libs0.3_0.9.git20250801-2_hurd-amd64.deb
+              8899bbc6cecc6bc10812e529aecab23561e8b0ee4c2826f4f619ee2d5cb18845  pool-hurd-amd64/main/g/gcc-14/libgcc-14-dev_14.2.0-12_hurd-amd64.deb
+              32299389d6c5fdac80f94f7e8fa8da8976268408be5e655d592b6743a4c4be10  pool-hurd-amd64/main/g/gcc-14/libgcc-s1_14.2.0-12_hurd-amd64.deb
+          - target: i686-unknown-hurd-gnu
+            gnu: i386-gnu
+            arch: i386
+            packages: |
+              68bede39cbf8b7919999538cc2b412b4c8509ff7f9196c7388c413230d36c8d8  pool-hurd-i386/main/g/glibc/libc0.3_2.41-12_hurd-i386.deb
+              35315a681767b31f0bca43035fac9870ecfcc75800b93732dc7b6a9bb9eadc29  pool-hurd-i386/main/g/glibc/libc0.3-dev_2.41-12_hurd-i386.deb
+              7b268e27089f8480d248060b7d31d68e75c272cd5d274f7b633f34678d17e95a  pool-hurd-i386/main/g/gnumach/gnumach-dev_1.8+git20250731-3_hurd-i386.deb
+              6cb8b55e14ad7d75368a6d1977c790b3b7fafd10356490b5a310ad062db54235  pool-hurd-i386/main/h/hurd/hurd-dev_0.9.git20250801-2_hurd-i386.deb
+              7883c9637878f1af47e44fd24c8318c052cac6c01bf3624c95a1b72db5acd6af  pool-hurd-i386/main/h/hurd/hurd-libs0.3_0.9.git20250801-2_hurd-i386.deb
+              cc5fca0049c2601e6641bb29b1bc30577bdbfec6fb898c6e406737a88eab8f04  pool-hurd-i386/main/g/gcc-14/libgcc-14-dev_14.2.0-19_hurd-i386.deb
+              c3a4dac2f48ff3c369020348d0160a7fa3d6e56e5f4186a072682c4616d1bd18  pool-hurd-i386/main/g/gcc-14/libgcc-s1_14.2.0-19_hurd-i386.deb
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install the compiler
+        run: sudo apt-get update && sudo apt-get install -y clang lld llvm
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rust-src
+
+      - name: Fetch the Hurd to build against
+        working-directory: ${{ runner.temp }}
+        run: |
+          mkdir -p system/usr/lib
+          ln -s usr/lib system/lib
+          echo '${{ matrix.packages }}' | sed '/^$/d' | while read -r sum file; do
+            curl -fsSL --retry 5 --retry-all-errors -o package.deb \
+              "https://snapshot.debian.org/archive/debian-ports/20250807T000000Z/$file"
+            echo "$sum  package.deb" | sha256sum -c
+            dpkg-deb -x package.deb system
+          done
+          rm package.deb
+
+      - name: Build
+        env:
+          STD: -Zbuild-std=std,panic_abort,panic_unwind,test
+        run: |
+          lib="$RUNNER_TEMP/system/usr/lib"
+          gcc=$(ls -d "$lib"/gcc/*/14)
+          sh packaging/cross.sh ${{ matrix.target }} "$RUNNER_TEMP/system" \
+            -isystem "$RUNNER_TEMP/system/usr/include/${{ matrix.gnu }}" \
+            "-B$lib/${{ matrix.gnu }}" "-L$lib/${{ matrix.gnu }}" "-B$gcc" "-L$gcc"
+
+      - name: Run it, and the tests
+        uses: vmactions/hurd-vm@430b769cb10d4019d62abb78fa4c48d29ef51765 # v1.0.2
+        with:
+          release: '2025'
+          arch: ${{ matrix.arch }}
+          mem: 4096
+          run: |
+            uname -a
+            ldd built/tiny
+            got=$(built/tiny --version)
+            echo "$got"
+            [ "$got" = "tiny ${{ needs.version.outputs.version }}" ]
+            apt-get update
+            DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends git tmux screen
+            git config --global user.email ci@example.com
+            git config --global user.name CI
+            for test in $(cat tests.txt); do "./$test"; done
+            rm -rf target
+
+      - name: Package
+        run: |
+          tar -czf "tiny-${{ matrix.target }}.tar.gz" \
+            -C built tiny \
+            -C "$GITHUB_WORKSPACE" README.md LICENSE THIRD-PARTY-NOTICES.md \
+            -C "$GITHUB_WORKSPACE/docs" tiny.1 \
+            -C "$GITHUB_WORKSPACE/packaging" desktop/tiny.desktop desktop/icons
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: tiny-${{ matrix.target }}
+          path: tiny-${{ matrix.target }}.*
+
+  # Redox, with its own compilers and a machine to run it in, which come together
+  # in one container. It is held to one day's: what Redox takes from a program
+  # still changes, so a release of tiny is the time to move on to a newer one.
+  redox:
+    name: build x86_64-unknown-redox
+    needs: version
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    container:
+      image: redoxos/redoxer@sha256:cc4a8322efcb5272230b1f84f70f72690f675ad5d56cebf235aef7b98c387f68
+      options: --privileged
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Build
+        env:
+          # As Redox's own programs are, with the C library of the system. With one
+          # inside, any error that is asked where it came from ends the program.
+          RUSTFLAGS: -C target-feature=-crt-static
+          CARGO_PROFILE_DEV_OPT_LEVEL: 1
+          CARGO_PROFILE_DEV_DEBUG: false
+        run: |
+          # The compilers are in this one, and Actions has another for itself.
+          export HOME=/root
+          redoxer env cargo build --release --locked --target x86_64-unknown-redox
+          redoxer env cargo test --no-run --locked --all-targets \
+            --target x86_64-unknown-redox 2>&1 | tee build.txt
+
+      - name: Run it, and the tests
+        run: |
+          export HOME=/root
+          # What goes into the machine, to where it is here: the tests look for it
+          # there. Not all of `target`, which would take longer than they do.
+          here=$PWD
+          built=target/x86_64-unknown-redox
+          machine=$(mktemp -d)
+          tar --exclude=./target -c . | tar -xC "$machine"
+          mkdir -p "$machine/$built/debug"
+          cp "$built/debug/tiny" "$machine/$built/debug/"
+          cp "$built/release/tiny" "$machine/"
+          cp "$(sed -n 's/.*unittests src.main.rs (\(.*\))/\1/p' build.txt)" "$machine/units"
+          cp "$(sed -n 's/.*tests.terminals.rs (\(.*\))/\1/p' build.txt)" "$machine/terminals"
+          # How it went is said rather than answered: the machine does not come down
+          # by itself after something that went wrong.
+          inside() {
+            timeout 900 redoxer exec --folder "$machine/:$here" -- \
+              sh -c "cd $here && $1; echo it ended with \$?" < /dev/null 2>&1 | tee said.txt
+            tr -d '\r' < said.txt | grep -x 'it ended with 0'
+          }
+          inside './tiny --version'
+          tr -d '\r' < said.txt | grep -x "tiny ${{ needs.version.outputs.version }}"
+          # Each in a program of its own, as one that has opened a few terminals gets
+          # no more there, and without the one that opens 28. And without those that
+          # need git, which it has not got.
+          inside 'bad=0; for test in $(./terminals --list | sed -n "s/: test\$//p" | sed "/^outside_a_/d; /under_every_name/d"); do ./terminals $test --exact || { bad=1; break; }; done; (exit $bad)'
+          # By its whole name, as Redox tells a program its name the way it was said.
+          inside '$PWD/units --test-threads=1 --skip app::tests::source --skip app::tests::glyphs --skip git::run --skip through_a_symlink'
+
+      - name: Package
+        run: |
+          tar -czf tiny-x86_64-unknown-redox.tar.gz \
+            -C target/x86_64-unknown-redox/release tiny \
+            -C "$PWD" README.md LICENSE THIRD-PARTY-NOTICES.md \
+            -C "$PWD/docs" tiny.1
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: tiny-x86_64-unknown-redox
+          path: tiny-x86_64-unknown-redox.*
+
   # Android, where tiny runs in Termux: every processor Termux has a version for,
   # with Android's own compiler, and for Android 7, the oldest Termux runs on.
   android:
@@ -654,6 +1098,9 @@ jobs:
             env=$(echo "$target" | tr - _)
             ENV=$(echo "$env" | tr '[:lower:]' '[:upper:]')
             export "CC_$env=$clang" "AR_$env=$bin/llvm-ar" "CARGO_TARGET_${ENV}_LINKER=$clang"
+            # For the size, see the one in `build`. Android has a packed list of its
+            # own, and has read it since Android 6.
+            export "CARGO_TARGET_${ENV}_RUSTFLAGS=-C link-arg=-Wl,--icf=all,--pack-dyn-relocs=android"
             all="$all --target $target"
           done
           cargo build --release --locked $all
@@ -742,7 +1189,7 @@ jobs:
 
   publish:
     name: publish the release
-    needs: [version, build, small, bsd, bsd-arm, android, termux]
+    needs: [version, build, small, bsd, older, bsd-arm, haiku, solaris, hurd, redox, android, termux]
     # A push to main or a hand-run build has no tag to hang a release on; it
     # stops here with the packages downloadable from the run page.
     if: github.ref_type == 'tag'

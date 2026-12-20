@@ -3,6 +3,45 @@
 Each version is a `v` tag, with ready-made binaries on its
 [release page](https://github.com/mattsaund/tiny/releases).
 
+## 0.9.6 - 2026-12-20
+
+The rest of the systems: Windows 7 and 8, Solaris, Haiku, GNU/Hurd and Redox, and
+Linux on a router, a PowerPC Mac and the oldest ARMs. And a smaller, quicker tiny
+on all of them.
+[Everything tiny runs on](docs/everywhere.md), and
+[how big it is there](docs/sizes.md).
+
+- **Windows 7 and 8.** Their console understands nothing of what terminals are
+  told by now, so tiny draws on it through Windows. The same goes for Windows 10
+  from before 2017 and Windows Server 2016, where the title of a file and its
+  first line number had gone missing, and for a newer console that is set to be
+  like the old ones. There is no terminal in a pane on these.
+- **Linux on older machines.** 32-bit PowerPC, 32-bit MIPS, which is most routers,
+  and ARM from before the first Raspberry Pi have builds of their own.
+- **Solaris 11.4, Haiku, GNU/Hurd and Redox** have them too. On Haiku tiny uses the
+  system's clipboard, opens files and links in its programs, and is in the
+  Deskbar's menu.
+- **DragonFly BSD and illumos** no longer have to build tiny first. FreeBSD 13,
+  NetBSD 9 and MidnightBSD get the build for the newer ones, which runs there.
+- **Linux in Windows (WSL).** What you copy goes to Windows' clipboard, and what is
+  there can be pasted. Links and pictures open in Windows' programs, and `Ctrl+N`
+  opens another window. Nothing has to be installed for any of it.
+- **Smaller.** 5.89 MB on Linux (x86_64), where it was 6.35, with everything still
+  in it. Every other build shrank as well.
+- **Quicker.** A long note opens in half the time and takes 4 MB less memory. Code
+  opens with a tenth to two fifths less work, depending on the language, and a key
+  in it takes a little less too. A file that is all on one line, as a web page's
+  scripts often are, no longer stalls at every key.
+- **The terminal in a pane** is tiny's own on every system now, rather than a
+  library's, which is what let it on the new ones. On Windows the shell in it
+  has the `PATH` tiny was started with, so an environment you have activated stays
+  active there. It used to get Windows' own instead. And a `COLUMNS` or `LINES`
+  set outside no longer tells a program in there the wrong size.
+- **`tiny --uninstall`** left the menu entry and the icons behind where `/home` is a
+  link to another folder, as it is on FreeBSD 13 and on some Linux systems.
+- **A commit made outside of tiny** was missed now and then on a disk that keeps
+  time in whole seconds, and the marks beside the line numbers stayed.
+
 ## 0.9.5 - 2026-12-20
 
 tiny runs on much more: Android, 32-bit Windows, seven more kinds of processor

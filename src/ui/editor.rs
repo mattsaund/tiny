@@ -45,7 +45,6 @@ use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
-use unicode_segmentation::UnicodeSegmentation;
 
 use super::parts::{FORMAT_LIMIT, Outline, digits, mark_query, scrollbar};
 use super::preview::Spot;
@@ -217,16 +216,16 @@ pub(super) fn draw_editor(
         match row {
             Row::Raw(n) => {
                 let text = ed.lines().get(*n).map_or("", String::as_str);
-                for (bytes, target) in markdown::links_in(text) {
+                let links = markdown::links_in(text);
+                for (cols, target) in columns(text, links, scroll_x + text_w, tab_width) {
                     // Held at the most a column can be: on a line longer
                     // than that, wrapping round would put a link on screen
                     // where there is none.
-                    let col = |b: usize| {
-                        let chars = text[..b].chars().count();
-                        let at = tabs::column(text, chars, tab_width).saturating_sub(scroll_x);
+                    let shown = |col: usize| {
+                        let at = col.saturating_sub(scroll_x);
                         at.min(u16::MAX as usize) as u16
                     };
-                    link(col(bytes.start)..col(bytes.end), &target, true);
+                    link(shown(cols.start)..shown(cols.end), &target, true);
                 }
             }
             Row::Made { links: made, .. } => {
@@ -716,6 +715,29 @@ fn block_rows(
     made
 }
 
+/// The columns of `text` that each of `links` covers, for those that begin before
+/// column `edge`. They come in the order they are in, and each is counted on from
+/// where the one before begins, as it can be inside of it: a line can be a whole
+/// file, with a thousand of them.
+pub(super) fn columns(
+    text: &str,
+    links: Vec<(std::ops::Range<usize>, markdown::Target)>,
+    edge: usize,
+    tab_width: usize,
+) -> Vec<(std::ops::Range<usize>, markdown::Target)> {
+    let mut out = Vec::new();
+    let (mut byte, mut col) = (0, 0);
+    for (bytes, target) in links {
+        let start = tabs::reach(&text[byte..bytes.start], col, tab_width);
+        if start >= edge {
+            break;
+        }
+        (byte, col) = (bytes.start, start);
+        out.push((start..tabs::reach(&text[bytes], start, tab_width), target));
+    }
+    out
+}
+
 /// One line's styled pieces, as much of them as fits between column
 /// `scroll_x` and `scroll_x + width`.
 ///
@@ -738,7 +760,7 @@ pub(super) fn clip_pieces<'a>(
     'pieces: for (style, text) in pieces {
         let text = tabs::expand(text, tab_width, col);
         let mut shown = String::new();
-        for g in text.graphemes(true) {
+        for g in tabs::clusters(&text) {
             let at = col;
             col += tabs::cluster_width(g);
             if col <= scroll_x {
@@ -764,4 +786,58 @@ pub(super) fn clip_pieces<'a>(
         out.push(Span::styled(String::new(), pal.text));
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_links_columns_are_the_same_counted_on_or_from_the_start() {
+        let parts = [
+            "[a](b)",
+            "[",
+            "](",
+            ")",
+            "[[c]]",
+            "[[",
+            "]]",
+            "http://d.e",
+            "https://f/",
+            "!",
+            "<",
+            ">",
+            " ",
+            "\t",
+            "g",
+            "\u{e9}",
+            "e\u{301}",
+            "\u{6587}",
+        ];
+        let mut n = 7u64;
+        let mut found = 0;
+        for _ in 0..3000 {
+            let mut line = String::new();
+            for _ in 0..12 {
+                n = n
+                    .wrapping_mul(6364136223846793005)
+                    .wrapping_add(1442695040888963407);
+                line.push_str(parts[(n >> 33) as usize % parts.len()]);
+            }
+            let links = markdown::links_in(&line);
+            let counted = columns(&line, links.clone(), usize::MAX, 4);
+            assert_eq!(counted.len(), links.len());
+            for ((cols, _), (bytes, _)) in counted.into_iter().zip(links) {
+                let from_the_start = |b: usize| tabs::reach(&line[..b], 0, 4);
+                let both = from_the_start(bytes.start)..from_the_start(bytes.end);
+                assert_eq!(cols, both, "{line:?}");
+                found += 1;
+            }
+        }
+        assert!(found > 1000, "{found} links in all of that");
+        // None is counted that begins past the edge.
+        let line = "http://a.b http://c.d http://e.f";
+        assert_eq!(columns(line, markdown::links_in(line), 11, 4).len(), 1);
+        assert_eq!(columns(line, markdown::links_in(line), 12, 4).len(), 2);
+    }
 }

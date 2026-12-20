@@ -23,13 +23,16 @@
 
 use std::io::{Read, Write};
 use std::num::NonZeroU16;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::Mutex;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
 use anyhow::{Context, Result};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEventKind};
-use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, PtySystem};
+
+use crate::config;
+use crate::pty::Pty;
 
 /// How far back the screen is kept, in lines, for the wheel to scroll to.
 const SCROLLBACK: usize = 5000;
@@ -59,13 +62,14 @@ const OTHER_TERMINALS: &[&str] = &[
     "LC_TERMINAL_VERSION",
     "TERMINAL_EMULATOR",
     "ConEmuANSI",
+    "COLUMNS",
+    "LINES",
 ];
 
 /// One shell, running.
 pub struct Shell {
-    master: Box<dyn MasterPty + Send>,
+    pty: Pty,
     writer: Box<dyn Write + Send>,
-    child: Box<dyn Child + Send + Sync>,
     parser: vt100::Parser<Answers>,
     /// What the shell wrote, from the thread reading it.
     output: Receiver<Vec<u8>>,
@@ -134,43 +138,39 @@ impl Shell {
         let (rows, cols) = (rows.max(2), cols.max(10));
         #[cfg(windows)]
         anyhow::ensure!(
-            crate::conpty::exists(),
+            crate::pty::exists(),
             "the terminal needs Windows from October 2018 or newer"
         );
         let starting = STARTING.lock();
-        let pty = terminals()
-            .openpty(PtySize {
-                rows,
-                cols,
-                pixel_width: 0,
-                pixel_height: 0,
-            })
-            .map_err(|e| anyhow::anyhow!("{e}"))
-            .context("could not open a terminal")?;
-        let mut cmd = shell_command();
-        cmd.cwd(folder);
-        for var in OTHER_TERMINALS {
-            cmd.env_remove(var);
+        let shell = your_shell();
+        let mut command = Command::new(&shell);
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            // A dash before its name is how a shell is told that it is the
+            // first one, and has everything to set up. Redox looks for the
+            // program by that name.
+            if !cfg!(target_os = "redox") {
+                let name = shell.file_name().unwrap_or(shell.as_os_str());
+                command.arg0(format!("-{}", name.to_string_lossy()));
+            }
+            command.env("SHELL", &shell);
         }
-        cmd.env("TERM", "xterm-256color");
-        cmd.env("COLORTERM", "truecolor");
-        let child = pty
-            .slave
-            .spawn_command(cmd)
-            .map_err(|e| anyhow::anyhow!("{e}"))
-            .context("could not start a shell")?;
+        // At home, if somebody has just deleted the folder.
+        if folder.is_dir() {
+            command.current_dir(folder);
+        } else if let Some(home) = config::home_dir() {
+            command.current_dir(home);
+        }
+        for var in OTHER_TERMINALS {
+            command.env_remove(var);
+        }
+        command.env("TERM", "xterm-256color");
+        command.env("COLORTERM", "truecolor");
+        let pty = Pty::start(command, rows, cols).context("could not start a shell")?;
         drop(starting);
-        // The shell has its own end now. Ours would keep the terminal open
-        // after the shell exits, and the reader would never see the end.
-        drop(pty.slave);
-        let mut reader = pty
-            .master
-            .try_clone_reader()
-            .map_err(|e| anyhow::anyhow!("{e}"))?;
-        let writer = pty
-            .master
-            .take_writer()
-            .map_err(|e| anyhow::anyhow!("{e}"))?;
+        let mut reader = pty.reader()?;
+        let writer = Box::new(pty.writer()?);
         let (send, output) = channel();
         std::thread::spawn(move || {
             let mut buf = [0u8; 16 * 1024];
@@ -186,9 +186,8 @@ impl Shell {
             }
         });
         Ok(Self {
-            master: pty.master,
+            pty,
             writer,
-            child,
             parser: vt100::Parser::new_with_callbacks(
                 nonzero(rows),
                 nonzero(cols),
@@ -225,7 +224,7 @@ impl Shell {
         }
         // A ConPTY keeps its end open after the shell has gone, so the reader
         // never sees an end there: the shell itself is asked.
-        if !self.done && matches!(self.child.try_wait(), Ok(Some(_))) {
+        if !self.done && matches!(self.pty.ended(), Ok(Some(_))) {
             self.done = true;
             news = true;
         }
@@ -300,12 +299,7 @@ impl Shell {
         self.parser
             .screen_mut()
             .set_size(nonzero(rows), nonzero(cols));
-        let _ = self.master.resize(PtySize {
-            rows,
-            cols,
-            pixel_width: 0,
-            pixel_height: 0,
-        });
+        let _ = self.pty.resize(rows, cols);
     }
 
     /// Scroll back through what has gone off the top, or forward again.
@@ -332,32 +326,58 @@ impl Shell {
 impl Drop for Shell {
     /// The shell goes with its pane, and with tiny.
     fn drop(&mut self) {
-        let _ = self.child.kill();
+        let _ = self.pty.kill();
     }
 }
 
-/// What opens a terminal here. On Windows tiny does it itself, see `conpty.rs`.
-fn terminals() -> Box<dyn PtySystem> {
-    #[cfg(windows)]
-    return Box::new(crate::conpty::ConPty);
-    #[cfg(not(windows))]
-    portable_pty::native_pty_system()
+/// The shell to run: the one `SHELL` names, or the password file has for you, or
+/// the one there always is.
+#[cfg(unix)]
+fn your_shell() -> PathBuf {
+    let runs = |shell: &PathBuf| {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::metadata(shell).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+    };
+    let named = std::env::var_os("SHELL").map(PathBuf::from);
+    named
+        .filter(runs)
+        .or_else(|| shell_on_file().filter(runs))
+        .unwrap_or_else(|| "/bin/sh".into())
 }
 
-/// The shell to run: yours on Unix, PowerShell on Windows when there is one.
-fn shell_command() -> CommandBuilder {
-    #[cfg(windows)]
-    if let Some(shell) = ["pwsh.exe", "powershell.exe"].into_iter().find_map(on_path) {
-        return CommandBuilder::new(shell);
+/// What the password file says your shell is.
+#[cfg(unix)]
+fn shell_on_file() -> Option<PathBuf> {
+    use std::ffi::{CStr, OsStr};
+    use std::os::unix::ffi::OsStrExt;
+    // SAFETY: the C library's own functions. What they point at is theirs to
+    // change with the next question, which is only asked with `STARTING` held,
+    // and is copied before that.
+    unsafe {
+        let entry = libc::getpwuid(libc::getuid());
+        if entry.is_null() || (*entry).pw_shell.is_null() {
+            return None;
+        }
+        let shell = CStr::from_ptr((*entry).pw_shell);
+        Some(OsStr::from_bytes(shell.to_bytes()).into())
     }
-    CommandBuilder::new_default_prog()
+}
+
+/// The shell to run: PowerShell when there is one, and the system's if not.
+#[cfg(windows)]
+fn your_shell() -> PathBuf {
+    ["pwsh.exe", "powershell.exe"]
+        .into_iter()
+        .find_map(on_path)
+        .or_else(|| std::env::var_os("ComSpec").map(PathBuf::from))
+        .unwrap_or_else(|| "cmd.exe".into())
 }
 
 /// Where the program called `name` is on the PATH, in a folder it names in full.
 /// One that it does not, an empty one above all, is in the folder tiny is run
 /// in, where a program called `pwsh.exe` is not the shell.
 #[cfg(windows)]
-fn on_path(name: &str) -> Option<std::path::PathBuf> {
+fn on_path(name: &str) -> Option<PathBuf> {
     std::env::split_paths(&std::env::var_os("PATH")?)
         .filter(|folder| folder.is_absolute())
         .map(|folder| folder.join(name))

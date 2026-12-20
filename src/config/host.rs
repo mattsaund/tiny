@@ -40,7 +40,7 @@
 //! sequences added since the VT100. Linux's says so in `TERM`. The BSDs' do
 //! not: FreeBSD's calls itself `xterm`, OpenBSD's `vt220` and NetBSD's
 //! `vt100`, as a real one of those would. What gives them away is the device
-//! they are on, see [`Console::find`].
+//! they are on, see [`Console::find`]. Windows' says nothing at all, and is asked.
 //!
 //! # Asking
 //!
@@ -100,10 +100,14 @@ impl Colors {
         })
     }
 
-    /// The setting as this terminal draws it: `auto` is what was found.
+    /// The setting as this terminal draws it: `auto` is what was found. Where
+    /// there is no way to ask for a color past the sixteen, it is never more.
     pub fn resolve(self, host: &Host) -> Self {
         match self {
             Colors::Auto => host.colors,
+            Colors::Truecolor | Colors::Ansi256 if host.console == Some(Console::OldWindows) => {
+                Colors::Ansi16
+            }
             fixed => fixed,
         }
     }
@@ -163,6 +167,9 @@ pub enum Console {
     /// Windows' own, around Command Prompt or PowerShell when nothing else
     /// is.
     Windows,
+    /// The same until 2017: sixteen colors, and escape sequences are no way to
+    /// ask for anything, so it is drawn on through the system, see `screen`.
+    OldWindows,
 }
 
 impl Console {
@@ -273,6 +280,10 @@ pub struct Signs<'a> {
     pub utf8: Option<bool>,
     /// Whether it has no lines to draw a frame with, see [`has_no_lines`].
     pub no_lines: bool,
+    /// Whether it is a console of Windows' that reads no escape sequences.
+    pub no_escapes: bool,
+    /// Whether Windows is from before its own console had every color.
+    pub sixteen: bool,
 }
 
 /// The device standard input, output or error is, whichever is a terminal.
@@ -370,6 +381,14 @@ impl Host {
             device: &device,
             utf8,
             no_lines: has_no_lines(&device),
+            #[cfg(windows)]
+            no_escapes: !crate::screen::reads_escapes(),
+            #[cfg(windows)]
+            sixteen: crate::screen::has_sixteen_colors(),
+            #[cfg(not(windows))]
+            no_escapes: false,
+            #[cfg(not(windows))]
+            sixteen: false,
         });
         // Inside tmux on a console, the characters and the colors are still
         // that console's. tmux brings down what it is given, but not well: a
@@ -424,7 +443,10 @@ impl Host {
         // The console Windows opens on its own, around Command Prompt or
         // PowerShell when nothing else is: anything else says what it is
         // (Windows Terminal, VS Code, mintty, ConEmu).
-        let console = if windows && term.is_empty() && !modern && env("ConEmuANSI").is_none() {
+        let own = windows && term.is_empty() && !modern && env("ConEmuANSI").is_none();
+        let console = if signs.no_escapes || (own && signs.sixteen) {
+            Some(Console::OldWindows)
+        } else if own {
             Some(Console::Windows)
         } else {
             Console::find(signs.os, &term, signs.device)
@@ -439,6 +461,8 @@ impl Host {
 
         let colors = if env("NO_COLOR").is_some() {
             Colors::None
+        } else if console == Some(Console::OldWindows) {
+            Colors::Ansi16
         } else if says_truecolor || modern {
             Colors::Truecolor
         } else if matches!(
@@ -454,8 +478,6 @@ impl Host {
         } else if term.contains("256color") || apple {
             Colors::Ansi256
         } else if windows && term.is_empty() {
-            // Windows' console has drawn every color since the Windows 10
-            // that Rust needs to run at all.
             Colors::Truecolor
         } else if term.ends_with("color")
             || matches!(
@@ -475,12 +497,13 @@ impl Host {
         // as a character of something else. One that is not set says nothing,
         // which is the usual case on Windows and over ssh, and there the name
         // decides: the old ones read bytes, and everything since reads UTF-8.
+        // Haiku names a language there and nothing else, having only UTF-8.
         let locale = ["LC_ALL", "LC_CTYPE", "LANG"]
             .iter()
             .find_map(|var| env(var))
             .map(|locale| {
                 let l = locale.to_ascii_lowercase();
-                l.contains("utf-8") || l.contains("utf8")
+                l.contains("utf-8") || l.contains("utf8") || signs.os == "haiku"
             });
         let old = plain || bytes || matches!(console, Some(Console::Wscons | Console::Syscons));
         let guess = if console == Some(Console::Sun) {
@@ -556,6 +579,8 @@ mod tests {
             device,
             utf8,
             no_lines: false,
+            no_escapes: false,
+            sixteen: false,
         })
     }
 
@@ -718,6 +743,8 @@ mod tests {
                 device: "/dev/ttyC0",
                 utf8,
                 no_lines: true,
+                no_escapes: false,
+                sixteen: false,
             });
             assert_eq!(h.characters, GlyphSet::Ascii, "{utf8:?}");
             assert_eq!(h.utf8, utf8 == Some(true));
@@ -813,6 +840,48 @@ mod tests {
             assert_eq!(h.characters, GlyphSet::Unicode, "{vars:?}");
             assert!(h.faint, "{vars:?}");
         }
+    }
+
+    #[test]
+    fn a_console_older_than_escape_sequences_has_sixteen_colors() {
+        let on = |vars: &[(&str, &str)], no_escapes, sixteen| {
+            Host::read(&Signs {
+                env: &|var| {
+                    let found = vars.iter().find(|(k, _)| *k == var);
+                    found.map(|(_, v)| v.to_string())
+                },
+                os: "windows",
+                device: "",
+                utf8: None,
+                no_lines: false,
+                no_escapes,
+                sixteen,
+            })
+        };
+        let old = Host {
+            characters: GlyphSet::Console,
+            colors: Colors::Ansi16,
+            faint: false,
+            utf8: true,
+            console: Some(Console::OldWindows),
+            ask: false,
+        };
+        // Windows 7 and 8, and Windows 10 in its first two years, which read
+        // some of them and had no more colors.
+        assert_eq!(on(&[], true, true), old);
+        assert_eq!(on(&[], false, true), old);
+        // A newer one that is set to be like those, and what is drawn over a
+        // console there for want of anything better.
+        assert_eq!(on(&[], true, false), old);
+        assert_eq!(on(&[("TERM_PROGRAM", "vscode")], true, true), old);
+        // ConEmu draws what it is asked to, wherever it runs.
+        let conemu = on(&[("ConEmuANSI", "ON")], false, true);
+        assert_eq!(conemu.console, None);
+        // No more than it has, whatever the setting says.
+        for asked in [Colors::Auto, Colors::Truecolor, Colors::Ansi256] {
+            assert_eq!(asked.resolve(&old), Colors::Ansi16, "{asked:?}");
+        }
+        assert_eq!(Colors::None.resolve(&old), Colors::None);
     }
 
     #[test]

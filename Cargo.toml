@@ -1,26 +1,23 @@
 [package]
 name = "tiny"
-version = "0.9.5"
+version = "0.9.6"
 edition = "2024"
 # Let-chains, which this uses throughout, landed in 1.88.
 rust-version = "1.88"
-description = "A personal knowledge manager that lives entirely in the terminal"
+description = "An IDE, text editor, and file browser in the terminal"
 repository = "https://github.com/mattsaund/tiny"
 license = "MIT"
 readme = "README.md"
-keywords = ["tui", "notes", "markdown", "knowledge-management", "editor"]
+keywords = ["tui", "notes", "markdown", "ide", "editor"]
 categories = ["command-line-utilities", "text-editors"]
 
 [dependencies]
 anyhow = "1.0.104"
 crossterm = "0.29.0"
-# Plugins. Lua 5.4 is compiled into the binary from source (`vendored`), so a
-# plugin needs nothing installed to run (see `plugins`).
-mlua = { version = "0.12.1", default-features = false, features = ["lua54", "vendored"] }
-# The terminal in a pane (see `shell`): a pseudo-terminal to run the shell in,
-# which on Windows tiny opens itself (see `conpty`), and a terminal emulator to
-# keep the screen it draws.
-portable-pty = "0.9.0"
+# Plugins. Lua 5.4 is compiled into the binary from source, so a plugin needs
+# nothing installed to run (see `plugins`). By whom depends on the system, see
+# below.
+mlua = { version = "0.12.1", default-features = false, features = ["lua54"] }
 pulldown-cmark = { version = "0.13.4", default-features = false }
 ratatui = "0.30.2"
 # Patterns in search and replace (see `search`). Already in the build for
@@ -32,26 +29,44 @@ toml = "1.1.4"
 two-face = { version = "0.5.3", default-features = false, features = ["syntect-fancy"] }
 unicode-segmentation = "1.13.3"
 unicode-width = "0.2.2"
+# The terminal in a pane (see `shell`): the emulator that keeps the screen its
+# programs draw. The terminal itself tiny opens by itself (see `pty`).
 vt100 = "0.18.1"
 
-# How keys are waited for (see `input`). Both already in the build for other
-# crates.
+# The compiling of Lua knows most systems, and for those this is all it takes.
+[target.'cfg(not(any(target_os = "cygwin", target_os = "haiku", target_os = "hurd", target_os = "redox")))'.dependencies]
+mlua = { version = "0.12.1", default-features = false, features = ["vendored"] }
+
+# For the others `build.rs` has it done, and adds it to the program.
+[target.'cfg(any(target_os = "cygwin", target_os = "haiku", target_os = "hurd", target_os = "redox"))'.dependencies]
+mlua-sys = { version = "0.12.0", default-features = false, features = ["external"] }
+
+# How keys are waited for (see `input`), and the C library for a terminal to run
+# a shell in (see `pty`). All already in the build for other crates.
 [target.'cfg(unix)'.dependencies]
 filedescriptor = "0.8.3"
+libc = "0.2.189"
 signal-hook = "0.3.18"
 
 # What crossterm asks Linux about the terminal with takes more for an answer on
 # SPARC than there is, and stops tiny before it has drawn a thing
-# (https://github.com/bytecodealliance/rustix/issues/1518). There it asks by way
-# of the C library instead.
-[target.'cfg(all(target_os = "linux", target_arch = "sparc64"))'.dependencies]
+# (https://github.com/bytecodealliance/rustix/issues/1518). On a MIPS router it
+# asks for something else than it means to, with the same end. On those it asks
+# by way of the C library instead.
+[target.'cfg(all(target_os = "linux", any(target_arch = "sparc64", target_arch = "mips")))'.dependencies]
 crossterm = { version = "0.29.0", features = ["libc"] }
 
-# The clipboard (see `clipboard`), and a terminal for the shell (see `conpty`).
+# The clipboard (see `clipboard`), a terminal for the shell (see `pty`), and the
+# consoles of older Windows (see `screen`).
 # Already in the build for other crates; these features add only the few
 # functions they call.
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Security", "Win32_System_Console", "Win32_System_DataExchange", "Win32_System_LibraryLoader", "Win32_System_Memory", "Win32_System_Ole", "Win32_System_Threading"] }
+windows-sys = { version = "0.61.2", features = ["Wdk_System_SystemServices", "Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_DataExchange", "Win32_System_Environment", "Win32_System_LibraryLoader", "Win32_System_Memory", "Win32_System_Ole", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_UI_Input_KeyboardAndMouse"] }
+
+# Only used for the systems it does not know, see `build.rs`, but compiled for
+# every one of them anyway: it is what compiles Lua.
+[build-dependencies]
+lua-src = "551.0.2"
 
 [dev-dependencies]
 # Reads `cargo metadata` when the third-party notices are written (see
@@ -84,8 +99,10 @@ panic = "abort"
 
 # Optimized for size rather than speed: code nobody waits on. Reading the
 # config, running a plugin's Lua, starting the shell in the terminal pane and
-# describing an error each run when asked, not while anything is drawn.
-# Together, 0.16 MB.
+# describing an error each run when asked, not while anything is drawn. And
+# taking markdown apart, which is drawn all the time and is none the slower.
+# Together, 0.19 MB. Anything more of it was felt: the widgets made this way
+# cost a sixth more work for every letter typed.
 [profile.release.package.toml]
 opt-level = "s"
 [profile.release.package.toml_parser]
@@ -100,9 +117,16 @@ opt-level = "s"
 opt-level = "s"
 [profile.release.package.mlua-sys]
 opt-level = "s"
-[profile.release.package.portable-pty]
-opt-level = "s"
-[profile.release.package.serial2]
-opt-level = "s"
 [profile.release.package.anyhow]
 opt-level = "s"
+[profile.release.package.pulldown-cmark]
+opt-level = "s"
+
+# What syntect finds its patterns with, as it was published but for one line of
+# its settings. It had every small pattern of a grammar turned into a complete
+# table first, and most are looked for once, if at all. That was more work than
+# the rest of opening a long note, 4 MB of memory and 0.14 MB of the binary.
+# Newer versions of it leave that out too, and the next syntect will have one:
+# then this goes, and the folder with it.
+[patch.crates-io]
+fancy-regex = { path = "vendor/fancy-regex" }

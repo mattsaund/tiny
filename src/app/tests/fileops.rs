@@ -511,14 +511,18 @@ fn a_rename_onto_a_link_to_the_same_file_is_refused() {
     let a = td.path().join("a.txt");
     fs::write(&a, "keep me\n").unwrap();
     std::os::unix::fs::symlink(&a, td.path().join("link.txt")).unwrap();
-    fs::hard_link(&a, td.path().join("b.txt")).unwrap();
+    // Haiku's disks have no such links.
+    let linked = fs::hard_link(&a, td.path().join("b.txt"));
+    assert!(linked.is_ok() || cfg!(target_os = "haiku"), "{linked:?}");
     command(&mut app, "reload");
 
     // Both resolve to a.txt's own inode, and neither is a.txt.
     command(&mut app, "rename link.txt to a.txt");
     assert!(app.status.contains("already exists"), "{}", app.status);
-    command(&mut app, "rename a.txt to b.txt");
-    assert!(app.status.contains("already exists"), "{}", app.status);
+    if linked.is_ok() {
+        command(&mut app, "rename a.txt to b.txt");
+        assert!(app.status.contains("already exists"), "{}", app.status);
+    }
     assert_eq!(fs::read_to_string(&a).unwrap(), "keep me\n");
     assert!(
         fs::symlink_metadata(td.path().join("link.txt"))

@@ -16,12 +16,13 @@ cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked --all-targets
 ```
 
-CI runs the tests on Linux, Alpine Linux, macOS, Windows, Android, FreeBSD,
-OpenBSD, NetBSD, DragonFly BSD and illumos, and on every processor there is a
-build for, half of them under an emulator. It starts tiny in a terminal on each:
-under 28 terminal names, at several sizes, inside tmux and GNU screen, and in
-ones that read no UTF-8, have no second screen, do not know their size, or answer
-nothing. A change that draws something has to work in all of them.
+CI runs the tests on every system and processor in
+[docs/everywhere.md](docs/everywhere.md), half of the processors under an
+emulator. It starts tiny in a terminal on each: under 28 terminal names, at
+several sizes, inside tmux and GNU screen, and in ones that read no UTF-8, have no
+second screen, do not know their size, or answer nothing. And in Windows' own
+console, the old kind as well as the new. A change that draws something has to
+work in all of them.
 
 32 bits and 64, and either end of a number first: do not count on the size of a
 `usize`, or on the order of bytes in memory.

@@ -1,0 +1,35 @@
+# fancy-regex 0.16.2 as published, but for one line of this file: the features of
+# regex-automata, where "dfa" is now the two parts of it that are used here. The
+# third turns every small pattern into a complete table before it is looked for
+# the first time. Its authors took it out as well, in 0.19.1. See the end of
+# tiny's own Cargo.toml.
+[package]
+name = "fancy-regex"
+version = "0.16.2"
+edition = "2018"
+rust-version = "1.66"
+authors = [
+    "Raph Levien <raph@google.com>",
+    "Robin Stocker <robin@nibor.org>",
+    "Keith Hall <keith.hall@available.systems>",
+]
+description = "An implementation of regexes, supporting a relatively rich set of features, including backreferences and look-around."
+documentation = "https://docs.rs/fancy-regex"
+repository = "https://github.com/fancy-regex/fancy-regex"
+license = "MIT"
+
+[features]
+default = ["unicode", "perf", "std"]
+perf = ["regex-automata/perf"]
+std = ["regex-automata/std", "regex-syntax/std", "bit-set/std"]
+track_caller = []
+unicode = ["regex-automata/unicode", "regex-syntax/unicode"]
+
+[dependencies]
+bit-set = { version = "0.8", default-features = false }
+regex-automata = { version = "0.4", default-features = false, features = ["alloc", "syntax", "meta", "nfa", "dfa-onepass", "dfa-search", "hybrid"] }
+regex-syntax = { version = "0.8", default-features = false }
+
+# What comes from the registry is compiled without its warnings. This does not.
+[lints.rust]
+warnings = "allow"

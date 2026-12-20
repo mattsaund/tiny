@@ -10,6 +10,7 @@
 //! one batch, the threads live exactly as long as it, and nothing outlives the
 //! call, which is all a pool would be for.
 
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// `work` over every item on every core, each answer kept at its item's index
@@ -84,9 +85,18 @@ pub fn give_back_memory() {
 }
 
 /// How many threads [`par_map`] will use, for callers that size their batches
-/// by it.
+/// by it. The system is asked once: some read a file or two to answer.
+///
+/// On Haiku it is one. Threads that ask for memory at the same time wait for
+/// each other there, and a search took ten times as long on four.
 pub fn threads() -> usize {
-    std::thread::available_parallelism().map_or(1, |n| n.get())
+    static THREADS: OnceLock<usize> = OnceLock::new();
+    *THREADS.get_or_init(|| {
+        if cfg!(target_os = "haiku") {
+            return 1;
+        }
+        std::thread::available_parallelism().map_or(1, |n| n.get())
+    })
 }
 
 #[cfg(test)]

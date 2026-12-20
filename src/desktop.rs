@@ -8,6 +8,7 @@
 //!   `~/.local/share` for `~/.local/bin`.
 //! - macOS: `tiny.app` in `~/Applications`, which runs tiny in a window of a
 //!   terminal.
+//! - Haiku: a script of its own in the Deskbar's menu, which does the same.
 //! - Windows: a Start menu shortcut, and the registry entries behind
 //!   Explorer's "Open with".
 //!
@@ -33,6 +34,9 @@ const ICON_SIZES: [&str; 9] = [
 const BUNDLE_ID: &str = "dev.msaunders.tiny";
 const BINARY_KEY: &str = "TinyBinary";
 
+/// What Haiku's Deskbar has in its menu besides its own, under the home folder.
+const DESKBAR: &str = "config/settings/deskbar/menu/Applications/tiny";
+
 /// Where Windows keeps tiny's part in "Open with", under HKEY_CURRENT_USER:
 /// the program, the kind of file it opens, and the program among those
 /// Settings offers. install.ps1 writes them.
@@ -42,7 +46,8 @@ const WINDOWS_APP: &str = r"Software\Classes\Applications\tiny.exe";
 /// own.
 #[derive(Debug, Clone, Default)]
 pub struct Places {
-    /// The home folder, which holds `Applications` on a Mac.
+    /// The home folder, which holds `Applications` on a Mac, and the menu on
+    /// Haiku.
     pub home: Option<PathBuf>,
     /// The Start menu's folder of programs, on Windows.
     pub programs: Option<PathBuf>,
@@ -73,13 +78,18 @@ pub struct Menu {
 impl Menu {
     /// What the installer put on the desktop for the tiny at `bin`.
     pub fn plan(os: Os, bin: &Path, places: &Places) -> Self {
+        let home = places.home.as_deref();
         match os {
             Os::Unix => Self {
-                files: menu_entry(bin),
+                files: menu_entry(bin, &names(bin, home)),
+                ..Self::default()
+            },
+            Os::Haiku => Self {
+                files: deskbar_entry(&names(bin, home), home),
                 ..Self::default()
             },
             Os::Mac => Self {
-                app: mac_app(bin, places.home.as_deref()),
+                app: mac_app(&names(bin, home), home),
                 ..Self::default()
             },
             Os::Windows => Self {
@@ -146,18 +156,33 @@ impl Menu {
     }
 }
 
+/// What the binary may be called by whoever made its menu entry: what it is, and
+/// the same by way of the home folder, which on some systems goes by one name and
+/// is a link to another, as `/home` is to `/usr/home`.
+fn names(bin: &Path, home: Option<&Path>) -> Vec<String> {
+    let by_home = home.and_then(|home| {
+        let inside = bin.strip_prefix(home.canonicalize().ok()?).ok()?;
+        Some(home.join(inside))
+    });
+    [Some(bin.to_path_buf()), by_home]
+        .into_iter()
+        .flatten()
+        .map(|name| name.to_string_lossy().into_owned())
+        .collect()
+}
+
 /// The menu entry install.sh made for `bin`, and the icon it put beside it:
 /// `share/applications/tiny.desktop` next to the binary's folder, when its
 /// Exec line starts this binary.
-fn menu_entry(bin: &Path) -> Vec<PathBuf> {
+fn menu_entry(bin: &Path, names: &[String]) -> Vec<PathBuf> {
     let Some(share) = bin.parent().and_then(Path::parent).map(|p| p.join("share")) else {
         return Vec::new();
     };
     let entry = share.join("applications").join("tiny.desktop");
-    let path = bin.to_string_lossy();
     let ours = std::fs::read_to_string(&entry).is_ok_and(|text| {
         text.lines()
-            .any(|line| line.starts_with("Exec=") && line.contains(path.as_ref()))
+            .filter(|line| line.starts_with("Exec="))
+            .any(|line| names.iter().any(|name| line.contains(name)))
     });
     if !ours {
         return Vec::new();
@@ -174,11 +199,22 @@ fn menu_entry(bin: &Path) -> Vec<PathBuf> {
     files
 }
 
+/// The script install.sh put in the Deskbar's menu, when it starts this binary.
+fn deskbar_entry(names: &[String], home: Option<&Path>) -> Vec<PathBuf> {
+    let ours = |file: &PathBuf| {
+        std::fs::read_to_string(file).is_ok_and(|text| names.iter().any(|name| text.contains(name)))
+    };
+    home.map(|h| h.join(DESKBAR))
+        .filter(ours)
+        .into_iter()
+        .collect()
+}
+
 /// The tiny.app install.sh made for `bin`, in `~/Applications`, or in
 /// `/Applications` for an install as root: the one whose Info.plist names
 /// this binary.
-fn mac_app(bin: &Path, home: Option<&Path>) -> Option<PathBuf> {
-    let names = format!("<string>{}</string>", xml_text(&bin.to_string_lossy()));
+fn mac_app(names: &[String], home: Option<&Path>) -> Option<PathBuf> {
+    let spelled = |name: &String| format!("<string>{}</string>", xml_text(name));
     home.map(|h| h.join("Applications"))
         .into_iter()
         .chain([PathBuf::from("/Applications")])
@@ -189,7 +225,10 @@ fn mac_app(bin: &Path, home: Option<&Path>) -> Option<PathBuf> {
                     && plist
                         .split(&format!("<key>{BINARY_KEY}</key>"))
                         .nth(1)
-                        .is_some_and(|after| after.trim_start().starts_with(&names))
+                        .is_some_and(|after| {
+                            let after = after.trim_start();
+                            names.iter().any(|name| after.starts_with(&spelled(name)))
+                        })
             })
         })
 }
@@ -361,6 +400,25 @@ mod tests {
         assert!(bin.exists(), "the binary is the uninstaller's to remove");
     }
 
+    /// As it is on FreeBSD 13, where `/home` is a link to `/usr/home`. tiny is
+    /// told by the system where it is, and the installer by the home folder.
+    #[cfg(unix)]
+    #[test]
+    fn a_home_folder_by_another_name_is_the_same_one() {
+        let td = tempfile::tempdir().unwrap();
+        let real = td.path().canonicalize().unwrap().join("usr");
+        let home = td.path().join("home");
+        fs::create_dir(&real).unwrap();
+        std::os::unix::fs::symlink(&real, &home).unwrap();
+        let exec = format!("\"{}\"", home.join(".local/bin/tiny").display());
+        let bin = linux_install(&real, &exec);
+        let places = Places {
+            home: Some(home),
+            ..Places::default()
+        };
+        assert_eq!(Menu::plan(Os::Unix, &bin, &places).files.len(), 3);
+    }
+
     #[test]
     fn a_menu_entry_that_starts_another_tiny_is_left_alone() {
         let td = tempfile::tempdir().unwrap();
@@ -417,6 +475,26 @@ mod tests {
     }
 
     #[test]
+    fn the_script_in_the_deskbar_goes_if_it_starts_this_tiny() {
+        let td = tempfile::tempdir().unwrap();
+        let bin = td.path().join("config/non-packaged/bin/tiny");
+        let script = td.path().join(DESKBAR);
+        fs::create_dir_all(script.parent().unwrap()).unwrap();
+        let places = Places {
+            home: Some(td.path().to_path_buf()),
+            ..Places::default()
+        };
+        for (starts, files) in [
+            (bin.clone(), vec![script.clone()]),
+            ("/a/tiny".into(), vec![]),
+        ] {
+            let text = format!("#!/bin/sh\nexec Terminal '{}'\n", starts.display());
+            fs::write(&script, text).unwrap();
+            assert_eq!(Menu::plan(Os::Haiku, &bin, &places).files, files);
+        }
+    }
+
+    #[test]
     fn the_start_menu_shortcut_goes() {
         let td = tempfile::tempdir().unwrap();
         let link = td.path().join("tiny.lnk");
@@ -440,6 +518,7 @@ mod tests {
         assert!(sh.contains(&format!("CFBundleIdentifier -string {BUNDLE_ID}")));
         assert!(sh.contains(&format!("{BINARY_KEY} -string \"$BIN/tiny\"")));
         assert!(sh.contains("apps=\"$HOME/Applications\""));
+        assert!(sh.contains(&format!("script=\"$HOME/{DESKBAR}\"")));
         let ps = fs::read_to_string(root.join("install.ps1")).unwrap();
         assert!(ps.contains(&format!("$app = '{WINDOWS_APP}'")));
         for name in [

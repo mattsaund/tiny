@@ -6,7 +6,7 @@
 pkgname=tiny-ide-bin
 pkgver=0.9.5
 pkgrel=1
-pkgdesc="An IDE, text editor, knowledge manager and file browser in the terminal"
+pkgdesc="An IDE, text editor, and file browser in the terminal"
 arch=('x86_64' 'aarch64')
 url="https://github.com/mattsaund/tiny"
 license=('MIT')

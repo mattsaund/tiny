@@ -83,7 +83,7 @@ Written from each crate's own license files by
 - License: MIT OR Apache-2.0, taken as MIT
 - Copyright (c) 2014 Alex Crichton
 
-### cfg_aliases 0.1.1, 0.2.2
+### cfg_aliases 0.2.2
 
 - License: MIT
 - Copyright (c) 2020 Katharos Technology
@@ -152,11 +152,6 @@ Written from each crate's own license files by
 
 - License: MIT OR Apache-2.0, taken as MIT
 - Copyright (c) 2020 Olivier Goffart \<ogoffart@sixtyfps.io\>
-
-### downcast-rs 1.2.1
-
-- License: MIT/Apache-2.0, taken as MIT
-- Copyright (c) 2020 Ashish Myles and contributors
 
 ### either 1.18.0
 
@@ -330,7 +325,7 @@ Written from each crate's own license files by
 - License: MIT
 - Copyright (c) Aleksandr Orlenko
 
-### nix 0.28.0, 0.29.0
+### nix 0.29.0
 
 - License: MIT
 - Copyright (c) 2015 Carl Lerche + nix-rust Authors
@@ -369,11 +364,6 @@ Written from each crate's own license files by
 
 - License: MIT OR Apache-2.0, taken as MIT
 - Copyright (c) 2014 Alex Crichton
-
-### portable-pty 0.9.0
-
-- License: MIT
-- Copyright (c) 2018 Wez Furlong
 
 ### powerfmt 0.2.0
 
@@ -504,21 +494,6 @@ Written from each crate's own license files by
 
 - License: MIT OR Apache-2.0, taken as MIT
 - Copyright (c) Individual contributors
-
-### serial2 0.2.38
-
-- License: BSD-2-Clause OR Apache-2.0, taken as BSD-2-Clause
-- Copyright (c) 2021, Maarten de Vries \<maarten@de-vri.es\>
-
-### shared_library 0.1.9
-
-- License: Apache-2.0/MIT, taken as MIT
-- Copyright (c) 2017 Pierre Krieger
-
-### shell-words 1.1.1
-
-- License: MIT/Apache-2.0, taken as MIT
-- Copyright (c) 2016 Tomasz Miąsko
 
 ### shlex 2.0.1
 
@@ -698,11 +673,6 @@ Written from each crate's own license files by
 - License: MIT
 - Copyright (c) the winnow developers
 
-### winreg 0.10.1
-
-- License: MIT
-- Copyright (c) 2015 Igor Shaula
-
 ### zmij 1.0.23
 
 - License: MIT
@@ -744,35 +714,6 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
-```
-
-### BSD-2-Clause (serial2)
-
-```text
-BSD 2-Clause License
-
-Copyright (c) 2021, Maarten de Vries <maarten@de-vri.es>
-
-Redistribution and use in source and binary forms, with or without
-modification, are permitted provided that the following conditions are met:
-
-1. Redistributions of source code must retain the above copyright notice, this
-   list of conditions and the following disclaimer.
-
-2. Redistributions in binary form must reproduce the above copyright notice,
-   this list of conditions and the following disclaimer in the documentation
-   and/or other materials provided with the distribution.
-
-THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
-AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
-IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
-DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
-FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
-DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
-SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
-CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
-OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
-OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
 ### BSL-1.0 (ryu)

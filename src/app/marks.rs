@@ -109,9 +109,9 @@ impl Marks {
     }
 }
 
-/// When the files in a repository's own folder that a commit moves were
-/// last changed, see [`stamps`].
-pub(super) type Stamps = [Option<SystemTime>; 3];
+/// What the files in a repository's own folder that a commit moves look like
+/// from outside, see [`stamps`].
+pub(super) type Stamps = [Option<(SystemTime, u64)>; 3];
 
 /// What the thread asking git sends back: the colors, and the repository's
 /// own folder with what those files looked like before git was asked; or
@@ -143,16 +143,19 @@ pub(super) fn might_be_a_repository(folder: &Path) -> bool {
     std::env::var_os("GIT_DIR").is_some() || folder.ancestors().any(|d| d.join(".git").exists())
 }
 
-/// When `path` was last changed, if it can be told.
-fn changed(path: &Path) -> Option<SystemTime> {
-    std::fs::metadata(path).and_then(|m| m.modified()).ok()
+/// When `path` was last changed and how long it is, if it can be told. The time
+/// alone is not enough: some disks keep it in whole seconds, and two commits fit
+/// in one.
+fn changed(path: &Path) -> Option<(SystemTime, u64)> {
+    let file = std::fs::metadata(path).ok()?;
+    Some((file.modified().ok()?, file.len()))
 }
 
 /// When the files in the repository's folder `dir` that something done
-/// with git moves were last changed: the index, which staging and most
-/// commits rewrite; `HEAD`, which a switch does; and the record of where
-/// `HEAD` has been, which every commit, amend and reset adds to, even the
-/// ones that leave the other two alone.
+/// with git moves were last changed, and how long they are: the index, which
+/// staging and most commits rewrite; `HEAD`, which a switch does; and the
+/// record of where `HEAD` has been, which every commit, amend and reset adds
+/// to, even the ones that leave the other two alone.
 fn stamps(dir: &Path) -> Stamps {
     [
         changed(&dir.join("index")),

@@ -1,6 +1,6 @@
 #!/bin/sh
-# Install tiny on Linux, macOS, FreeBSD, OpenBSD, NetBSD, Android in Termux, or
-# anything like them.
+# Install tiny on Linux, macOS, the BSDs, Android in Termux, Solaris, illumos,
+# Haiku, GNU/Hurd, or anything like them.
 #
 #   curl -fsSL https://raw.githubusercontent.com/mattsaund/tiny/main/install.sh | sh
 #
@@ -23,7 +23,7 @@
 #   TINY_REF=...          branch or tag (default: main); a version tag like
 #                         v0.4.5 installs that release
 #   TINY_PREFIX=...       where the binary lands (default: ~/.local/bin, and in
-#                         Termux the folder it has for programs)
+#                         Termux and on Haiku the folder there is for programs)
 #   TINY_FROM_SOURCE=1    build even where a download is available
 
 set -eu
@@ -38,11 +38,20 @@ have() { command -v "$1" >/dev/null 2>&1; }
 SYSTEM="$(uname -s)"
 [ "$(uname -o 2>/dev/null)" != Android ] || SYSTEM=Android
 
+# Redox has neither an awk nor a grep, and half of this is done with them.
+if [ "$SYSTEM" = Redox ]; then
+    echo "On Redox, unpack this with tar xf, and put tiny wherever you like:" >&2
+    echo "https://github.com/mattsaund/tiny/releases/latest/download/tiny-x86_64-unknown-redox.tar.gz" >&2
+    exit 1
+fi
+
 # Termux has one folder for programs, which is on the PATH and as much yours as
 # the rest of it. It is in what Termux calls PREFIX, and the programs this runs
-# read that too, so nothing of the script's own goes by that name.
+# read that too, so nothing of the script's own goes by that name. Haiku has one
+# in your home for what is not a package of its own, on the PATH as well.
 case "$SYSTEM" in
     Android) BIN="${PREFIX:-/data/data/com.termux/files/usr}/bin" ;;
+    Haiku) BIN="$HOME/config/non-packaged/bin" ;;
     *) BIN="$HOME/.local/bin" ;;
 esac
 BIN="${TINY_PREFIX:-$BIN}"
@@ -249,11 +258,13 @@ put_in_place() {
 
 # Put the manual page at $1 where `man tiny` finds it: share/man/man1 beside
 # the folder the binary is in, so ~/.local/share/man for ~/.local/bin. man
-# looks there by itself, for every bin on the PATH. A page that cannot be put
-# in place costs only `man tiny`, so it is never a reason to stop.
+# looks there by itself, for every bin on the PATH, and on Haiku where Haiku
+# keeps them. A page that cannot be put in place costs only `man tiny`, so it is
+# never a reason to stop.
 put_man() {
     [ -f "$1" ] || return 0
     man_dir="$(dirname "$BIN")/share/man/man1"
+    [ "$SYSTEM" != Haiku ] || man_dir="$(dirname "$BIN")/documentation/man/man1"
     if { mkdir -p "$man_dir" && cp "$1" "$man_dir/tiny.1"; } 2>/dev/null; then
         say "installed $man_dir/tiny.1"
     fi
@@ -273,25 +284,44 @@ MENU=""
 
 # With the bar at `$2` percent while it does it.
 put_desktop() {
-    [ -d "$1" ] || return 0
+    [ -d "$1" ] || [ "$SYSTEM" = Haiku ] || return 0
     case "$SYSTEM" in
         Darwin)
             progress "$2" "tiny.app"
             put_app "$1" ;;
         # Android's menu is of apps, and Termux is the one there.
         Android) ;;
+        Haiku)
+            progress "$2" "the Deskbar"
+            put_deskbar_entry ;;
         *)
             progress "$2" "the applications menu"
             put_menu_entry "$1" ;;
     esac
 }
 
+# tiny in the menu of Haiku's Deskbar, which starts what is in a folder of its
+# own in your home: a script, as tiny is for a terminal and has to be given one.
+put_deskbar_entry() {
+    script="$HOME/config/settings/deskbar/menu/Applications/tiny"
+    quoted="$(printf '%s\n' "$BIN/tiny" | sed "s/'/'\\\\''/g")"
+    if { mkdir -p "$(dirname "$script")" \
+        && printf '%s\n' '#!/bin/sh' \
+            "exec Terminal -t tiny -w \"\$HOME\" '$quoted' \"\$@\"" > "$script" \
+        && chmod +x "$script"; } 2>/dev/null; then
+        say "installed $script"
+        MENU=1
+    fi
+}
+
 # `$1` as one argument on a desktop entry's Exec line: in double quotes, with
 # the four characters that mean something inside them escaped; then every
 # backslash doubled, which the file's own rules for strings take back out;
-# and `%`, which starts a field code, doubled.
+# and `%`, which starts a field code, doubled. It is given as a whole line here,
+# and wherever else it goes through sed: Solaris' leaves out a last one that has
+# no end.
 desktop_quote() {
-    printf '"%s"' "$(printf '%s' "$1" \
+    printf '"%s"' "$(printf '%s\n' "$1" \
         | sed -e 's/[\\"`$]/\\&/g' -e 's/\\/\\\\/g' -e 's/%/%%/g')"
 }
 
@@ -314,7 +344,7 @@ put_menu_entry() {
     exe="$(desktop_quote "$BIN/tiny")"
     home=""
     if [ "$(id -u)" -ne 0 ] && [ -n "${HOME:-}" ]; then
-        home="$(printf '%s' "$HOME" | sed 's/\\/\\\\/g')"
+        home="$(printf '%s\n' "$HOME" | sed 's/\\/\\\\/g')"
     fi
     if ! { mkdir -p "$apps" \
         && EXE="$exe" HOMEDIR="$home" awk '
@@ -361,7 +391,7 @@ put_menu_entry() {
 
 # `$1` in single quotes, for a shell to read back as it is.
 sh_quote() {
-    printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"
+    printf "'%s'" "$(printf '%s\n' "$1" | sed "s/'/'\\\\''/g")"
 }
 
 # The terminal a Mac opens tiny in from Finder and Launchpad: the one this is
@@ -520,6 +550,7 @@ EOF
 package_manager() {
     case "$SYSTEM" in
         FreeBSD|DragonFly|Android) managers="pkg" ;;
+        Haiku) managers="pkgman" ;;
         OpenBSD) managers="pkg_add" ;;
         NetBSD) managers="pkgin" ;;
         *) managers="apt-get dnf pacman zypper apk xbps-install emerge eopkg pkgin brew" ;;
@@ -566,6 +597,9 @@ package_name() {
         emerge:ffmpeg) echo media-video/ffmpeg ;;
         emerge:xdg-utils) echo x11-misc/xdg-utils ;;
         pkgin:git) echo git-base ;;
+        # By what is in the package, which is called something else.
+        pkgman:ffmpeg) echo cmd:ffprobe ;;
+        pkgman:cc) echo cmd:gcc ;;
         # One package for every version, and the newest wanted.
         pkgin:ffmpeg)
             pkgin avail 2>/dev/null | sed -n 's/^\(ffmpeg[0-9][0-9]*\)-[0-9].*/\1/p' \
@@ -604,6 +638,7 @@ install_packages() {
             as_root pkg install -y $names ;;
         pkg_add) as_root pkg_add -I $names ;;
         pkgin) as_root pkgin -y install $names ;;
+        pkgman) pkgman install -y $names ;;
         # Homebrew refuses to run as root, and does not need to.
         brew) brew install $names ;;
         *) return 1 ;;
@@ -690,6 +725,8 @@ finish() {
         if [ "$SYSTEM" = Darwin ]; then
             say "tiny is in Launchpad. To open text files with it, Get Info on one,"
             say "choose tiny under Open with, then Change All."
+        elif [ "$SYSTEM" = Haiku ]; then
+            say "tiny is in the Deskbar's menu, under Applications."
         else
             say "tiny is in your applications menu. To open text files with it:"
             say "  xdg-mime default tiny.desktop text/plain text/markdown"
@@ -733,15 +770,19 @@ machine_name() {
         x86_64-unknown-linux-musl) echo "any Linux (x86_64)" ;;
         aarch64-unknown-linux-musl) echo "any Linux (arm64)" ;;
         arm-unknown-linux-musleabihf) echo "any Linux (32-bit ARM)" ;;
+        armv5te-unknown-linux-musleabi) echo "any Linux (older 32-bit ARM)" ;;
         i686-unknown-linux-musl) echo "any Linux (32-bit Intel)" ;;
         i586-unknown-linux-musl) echo "any Linux (older than the Pentium 4)" ;;
         riscv64gc-unknown-linux-musl) echo "any Linux (RISC-V)" ;;
         loongarch64-unknown-linux-musl) echo "any Linux (LoongArch)" ;;
         powerpc64le-unknown-linux-musl) echo "any Linux (POWER)" ;;
         powerpc64-unknown-linux-musl) echo "any Linux (POWER, big-endian)" ;;
+        powerpc-unknown-linux-musl) echo "any Linux (32-bit PowerPC)" ;;
         s390x-unknown-linux-gnu) echo "any Linux (IBM Z)" ;;
         sparc64-unknown-linux-gnu) echo "Linux (SPARC)" ;;
         mips64el-unknown-linux-gnuabi64) echo "Linux (64-bit MIPS)" ;;
+        mips-unknown-linux-musl) echo "any Linux (MIPS, big-endian)" ;;
+        mipsel-unknown-linux-musl) echo "any Linux (MIPS)" ;;
         aarch64-linux-android) echo "Android (arm64)" ;;
         armv7-linux-androideabi) echo "Android (32-bit ARM)" ;;
         x86_64-linux-android) echo "Android (x86_64)" ;;
@@ -754,6 +795,12 @@ machine_name() {
         aarch64-unknown-openbsd) echo "OpenBSD (arm64)" ;;
         x86_64-unknown-netbsd) echo "NetBSD (x86_64)" ;;
         aarch64-unknown-netbsd) echo "NetBSD (arm64)" ;;
+        x86_64-unknown-dragonfly) echo "DragonFly BSD" ;;
+        x86_64-unknown-illumos) echo "illumos" ;;
+        x86_64-pc-solaris) echo "Solaris" ;;
+        x86_64-unknown-haiku) echo "Haiku" ;;
+        x86_64-unknown-hurd-gnu) echo "GNU/Hurd (x86_64)" ;;
+        i686-unknown-hurd-gnu) echo "GNU/Hurd (32-bit)" ;;
         *) echo "$1" ;;
     esac
 }
@@ -814,25 +861,38 @@ targets() {
         # NetBSD's name for every ARM there is, which it says more about here.
         evbarm) arch=$(uname -p) ;;
         amd64) arch=x86_64 ;;
-        i?86) arch=i686 ;;
+        # The Hurd says what kind of PC it is after that.
+        i?86|i?86-*) arch=i686 ;;
+        # And Sun called every PC this, and has another program say how many bits.
+        i86pc) [ "$(isainfo -k 2>/dev/null)" != amd64 ] || arch=x86_64 ;;
         ppc64le) arch=powerpc64le ;;
         ppc64) arch=powerpc64 ;;
-        mips64) ! little_endian || arch=mips64el ;;
+        ppc) arch=powerpc ;;
+        mips|mips64) ! little_endian || arch=${arch}el ;;
     esac
     case "$SYSTEM:$arch" in
         Darwin:aarch64|Darwin:x86_64) echo "$arch-apple-darwin" ;;
         Linux:aarch64|Linux:x86_64)
             ! has_glibc || echo "$arch-unknown-linux-gnu"
             echo "$arch-unknown-linux-musl" ;;
-        Linux:armv[678]*) echo arm-unknown-linux-musleabihf ;;
+        Linux:armv[5678]*)
+            # The first is compiled for a floating point unit, which the older
+            # ones have none of, and some newer ones in routers neither.
+            ! grep -qw vfp /proc/cpuinfo 2>/dev/null || echo arm-unknown-linux-musleabihf
+            echo armv5te-unknown-linux-musleabi ;;
         Linux:i686)
             # The first is compiled for what the Pentium 4 brought.
             ! grep -qw sse2 /proc/cpuinfo 2>/dev/null || echo i686-unknown-linux-musl
             echo i586-unknown-linux-musl ;;
         Linux:riscv64) echo riscv64gc-unknown-linux-musl ;;
-        Linux:loongarch64|Linux:powerpc64le|Linux:powerpc64) echo "$arch-unknown-linux-musl" ;;
+        Linux:loongarch64|Linux:powerpc64le|Linux:powerpc64|Linux:powerpc) echo "$arch-unknown-linux-musl" ;;
         Linux:s390x|Linux:sparc64) echo "$arch-unknown-linux-gnu" ;;
-        Linux:mips64el) echo mips64el-unknown-linux-gnuabi64 ;;
+        # The 64-bit ones run what is for the others, where it is all they have.
+        Linux:mips|Linux:mips64) echo mips-unknown-linux-musl ;;
+        Linux:mipsel) echo mipsel-unknown-linux-musl ;;
+        Linux:mips64el)
+            echo mips64el-unknown-linux-gnuabi64
+            echo mipsel-unknown-linux-musl ;;
         # A release from before there was one for Android has those that need no
         # library, which run there as well.
         Android:aarch64|Android:x86_64|Android:i686)
@@ -841,11 +901,27 @@ targets() {
         Android:armv[78]*)
             echo armv7-linux-androideabi
             echo arm-unknown-linux-musleabihf ;;
-        FreeBSD:aarch64|FreeBSD:x86_64) echo "$arch-unknown-freebsd" ;;
+        # MidnightBSD is a FreeBSD that went its own way, and runs what is for it.
+        FreeBSD:aarch64|FreeBSD:x86_64|MidnightBSD:x86_64) echo "$arch-unknown-freebsd" ;;
         OpenBSD:aarch64|OpenBSD:x86_64) echo "$arch-unknown-openbsd" ;;
         NetBSD:aarch64|NetBSD:x86_64) echo "$arch-unknown-netbsd" ;;
+        Haiku:x86_64) echo x86_64-unknown-haiku ;;
+        GNU:x86_64|GNU:i686) echo "$arch-unknown-hurd-gnu" ;;
+        # illumos, which Solaris became when it was open, has the same name. There
+        # the version is called something else, and here it is a number.
+        SunOS:x86_64)
+            case "$(uname -v)" in
+                11.*) echo x86_64-pc-solaris ;;
+                *) echo x86_64-unknown-illumos ;;
+            esac ;;
+        DragonFly:x86_64) echo x86_64-unknown-dragonfly ;;
     esac
 }
+
+# Take one part of the release out of what was downloaded, into the folder that is
+# in. `tar -C` would do, if Solaris' did not take it to be for packing only, and
+# unpack wherever it is.
+unpack() { (cd "$1" && tar -xzf tiny.tar.gz "$2") 2>/dev/null; }
 
 # The first of this machine's builds that there is and that runs here.
 prebuilt() {
@@ -910,7 +986,7 @@ install_build() {
     fi
     say "  $file, $(bytes "$(size_of "$dir/tiny.tar.gz")")"
     progress 82 "unpacking"
-    if ! tar -xzf "$dir/tiny.tar.gz" -C "$dir" tiny 2>/dev/null; then
+    if ! unpack "$dir" tiny; then
         say "could not unpack it"
         drop_bar
         rm -rf "$dir"
@@ -934,10 +1010,10 @@ install_build() {
     # Releases before 0.6.0 carry no manual page, and before 0.6.9 no menu
     # entry or icon.
     progress 92 "the manual page"
-    if tar -xzf "$dir/tiny.tar.gz" -C "$dir" tiny.1 2>/dev/null; then
+    if unpack "$dir" tiny.1; then
         put_man "$dir/tiny.1"
     fi
-    if tar -xzf "$dir/tiny.tar.gz" -C "$dir" desktop 2>/dev/null; then
+    if unpack "$dir" desktop || [ "$SYSTEM" = Haiku ]; then
         put_desktop "$dir/desktop" 95
     fi
     rm -rf "$dir"

@@ -1,6 +1,7 @@
 //! What is typed, clicked and pasted, and the window changing size.
 //!
-//! On Windows the system says which key was pressed, and `crossterm` asks it.
+//! On Windows the system says which key was pressed, and `crossterm` asks it, but
+//! for a few that an older one has to be read more closely for, see `older`.
 //! Everywhere else a terminal sends bytes, an arrow as three or more of them,
 //! and tiny reads those itself. What they spell is for `decode` to say, and this
 //! is the waiting and the reading.
@@ -36,6 +37,8 @@ use crate::config::Host;
 
 #[cfg(unix)]
 mod decode;
+#[cfg(windows)]
+mod older;
 
 #[cfg(unix)]
 pub use self::unix::{cursor, poll, read, read_as, waiting};
@@ -64,20 +67,30 @@ const TOGETHER: Duration = Duration::from_millis(25);
 mod system {
     use super::*;
     use crossterm::event;
+    #[cfg(windows)]
+    use std::sync::atomic::Ordering;
 
     /// Whether there is an event to read, waiting up to `wait` for one.
     pub fn poll(wait: Duration) -> io::Result<bool> {
+        #[cfg(windows)]
+        if older::HERE.load(Ordering::Relaxed) {
+            return older::poll(wait);
+        }
         event::poll(wait)
     }
 
     /// The next event.
     pub fn read() -> io::Result<Event> {
+        #[cfg(windows)]
+        if older::HERE.load(Ordering::Relaxed) {
+            return older::read();
+        }
         event::read()
     }
 
     /// Whether something has been typed that nobody has read.
     pub fn waiting() -> bool {
-        event::poll(Duration::ZERO).unwrap_or(false)
+        poll(Duration::ZERO).unwrap_or(false)
     }
 
     /// Where the cursor is, its column and its row counted from 0.
@@ -85,8 +98,14 @@ mod system {
         crossterm::cursor::position().ok()
     }
 
-    /// Nothing is spelled here.
-    pub fn read_as(_host: Host) {}
+    /// Nothing is spelled here, but not every key is known by the same means.
+    pub fn read_as(_host: Host) {
+        #[cfg(windows)]
+        older::HERE.store(
+            _host.console == Some(crate::config::Console::OldWindows),
+            Ordering::Relaxed,
+        );
+    }
 }
 
 #[cfg(unix)]
@@ -208,6 +227,9 @@ mod unix {
         events: VecDeque<Event>,
         /// Where the terminal has said the cursor is.
         cursor: Option<(u16, u16)>,
+        /// How large the window was when last looked at, see [`Self::look`].
+        #[cfg(target_os = "redox")]
+        size: Option<(u16, u16)>,
     }
 
     impl Reader {
@@ -226,6 +248,8 @@ mod unix {
                 looked: 0,
                 events: VecDeque::new(),
                 cursor: None,
+                #[cfg(target_os = "redox")]
+                size: None,
             })
         }
 
@@ -248,9 +272,29 @@ mod unix {
                 if settled.is_some_and(|at| at <= now) {
                     self.settle();
                 } else if now >= until {
+                    #[cfg(target_os = "redox")]
+                    if self.look() {
+                        continue;
+                    }
                     return Ok(false);
                 }
             }
+        }
+
+        /// Whether the window has another size than before, which is an event
+        /// then. On Redox it gets one and no program is told, so this asks
+        /// whenever nothing else is going on, twice a second.
+        #[cfg(target_os = "redox")]
+        fn look(&mut self) -> bool {
+            let Ok(size) = crossterm::terminal::size() else {
+                return false;
+            };
+            let before = self.size.replace(size);
+            let changed = before.is_some_and(|before| before != size);
+            if changed {
+                self.events.push_back(Event::Resize(size.0, size.1));
+            }
+            changed
         }
 
         /// Sleep until something comes, up to `wait`, and take it in. Whether

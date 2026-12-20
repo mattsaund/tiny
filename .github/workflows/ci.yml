@@ -1,7 +1,8 @@
 # Every system tiny claims to run on, on every push, but for those that take some
-# doing to build for: Android, the BSDs on ARM, and Linux on anything but a PC or a
-# newer ARM. Those are tested where they are built, in release.yml, which runs on
-# every push as well.
+# doing to build for: Android, the BSDs on ARM, Solaris, Haiku, the GNU Hurd, Redox,
+# and Linux on anything but a PC or a newer ARM. Those are tested where they are
+# built, in release.yml, which runs on every push as well. The older FreeBSD and
+# NetBSD are there too, with the build of the newer ones.
 #
 # The claim is the point. tiny is developed on Linux, so "it works on Windows
 # and macOS", or on a BSD, is otherwise a thing nobody has watched happen, and
@@ -31,7 +32,7 @@ env:
 
 jobs:
   test:
-    name: test on ${{ matrix.os }}${{ matrix.target && ', for 32 bits' || '' }}
+    name: test on ${{ matrix.os }}${{ matrix.for && format(', for {0}', matrix.for) || '' }}
     runs-on: ${{ matrix.os }}
     strategy:
       # Every platform runs even when one fails: which ones broke is the
@@ -45,20 +46,36 @@ jobs:
           # What runs on a Windows with 32 bits, which one with 64 runs too.
           - os: windows-latest
             target: i686-pc-windows-msvc
+            for: 32 bits
           - os: windows-11-arm
+          # What runs on Windows 7 and 8, with Rust's own library built for it as
+          # well. On the last of these that still has their console, which is
+          # drawn on in another way, see `src/screen/cells.rs`.
+          - os: windows-2022
+            target: x86_64-win7-windows-msvc
+            for: Windows 7 and 8
+            std: true
     steps:
       - uses: actions/checkout@v7
 
       - name: Install the toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.target }}
-          components: rustfmt, clippy
+          targets: ${{ !matrix.std && matrix.target || '' }}
+          components: rustfmt, clippy${{ matrix.std && ', rust-src' || '' }}
 
       - name: Build for ${{ matrix.target }} from here on
         if: ${{ matrix.target }}
         shell: bash
         run: echo "CARGO_BUILD_TARGET=${{ matrix.target }}" >> "$GITHUB_ENV"
+
+      - name: And Rust's own library too, and open consoles as they were
+        if: ${{ matrix.std }}
+        shell: pwsh
+        run: |
+          "RUSTC_BOOTSTRAP=1", "CARGO_UNSTABLE_BUILD_STD=std,panic_abort,panic_unwind,test" >> $env:GITHUB_ENV
+          New-Item HKCU:\Console -Force | Out-Null
+          New-ItemProperty HKCU:\Console -Name ForceV2 -Value 0 -PropertyType DWord -Force | Out-Null
 
       - uses: Swatinem/rust-cache@v2
         with:
@@ -189,6 +206,44 @@ jobs:
           (PATH="$HOME/tinybin/bin:$PATH"; cd / && echo y | tiny --uninstall)
           test ! -e "$HOME/tinybin/bin/tiny"
           test ! -e "$HOME/tinybin/share/applications/tiny.desktop"
+
+  # Linux in Windows: the first kind, where Windows answers for a Linux there is
+  # none of, and the second, which is a Linux in a machine of its own.
+  wsl:
+    name: test on Linux in Windows, WSL ${{ matrix.version }}
+    runs-on: windows-2025
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        version: [1, 2]
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install a Debian
+        shell: pwsh
+        run: wsl --install -d Debian --name tiny --version ${{ matrix.version }} --no-launch
+
+      # From a folder of its own, as the one it is checked out to is Windows', with
+      # Windows' ends of lines in it.
+      - name: Test
+        shell: bash
+        run: |
+          cat > in-wsl.sh <<'END'
+          set -e
+          uname -a
+          apt-get update -qq
+          apt-get install -y -qq build-essential ca-certificates curl git tmux screen >/dev/null
+          curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal
+          . "$HOME/.cargo/env"
+          git config --global user.email ci@example.com
+          git config --global user.name CI
+          git config --global --add safe.directory '*'
+          git clone --quiet . "$HOME/tiny"
+          cd "$HOME/tiny"
+          cargo test --locked --all-targets
+          END
+          wsl.exe -d tiny -u root -- bash in-wsl.sh
 
   # A Linux with another C library than nearly every other, Alpine's musl, with
   # the Rust Alpine packages. And the same again with 32 bits, which is what
@@ -574,23 +629,25 @@ jobs:
             throw 'the bar never reached 100%'
           }
 
-  # The README leads with screenshots, and a moved file turns them into broken
-  # images on the front page of the project, which is the one page everybody
-  # sees and nobody tests.
-  pictures:
-    name: the README's pictures are there
+  # The README leads with screenshots and leaves the rest to other pages, and a
+  # moved file turns either into a hole in the front page of the project, which is
+  # the one page everybody sees and nobody tests.
+  pages:
+    name: what the README points at is there
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - name: Every image the README points at
+      - name: Every picture and page, from the README and the pages it has
         run: |
           missing=0
-          for image in $(grep -o 'docs/[A-Za-z0-9_-]*\.png' README.md | sort -u); do
-            if [ -f "$image" ]; then
-              echo "ok      $image"
-            else
-              echo "MISSING $image"
-              missing=1
-            fi
+          for page in README.md docs/*.md; do
+            for file in $(grep -oE '\]\([^)#]+' "$page" | cut -c3- | grep -v '^https\?:' | sort -u); do
+              if [ -e "$(dirname "$page")/$file" ]; then
+                echo "ok      $page: $file"
+              else
+                echo "MISSING $page: $file"
+                missing=1
+              fi
+            done
           done
           exit $missing

@@ -12,8 +12,9 @@
 
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
-use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
+
+use crate::text::tabs;
 
 /// Total display width of a run of spans, in terminal cells.
 pub(super) fn spans_width(spans: &[Span<'_>]) -> usize {
@@ -29,8 +30,8 @@ pub(super) fn spans_width(spans: &[Span<'_>]) -> usize {
 pub(super) fn clip(s: &str, max_w: usize) -> String {
     let mut out = String::new();
     let mut w = 0;
-    for g in s.graphemes(true) {
-        let gw = crate::text::tabs::cluster_width(g);
+    for g in tabs::clusters(s) {
+        let gw = tabs::cluster_width(g);
         if w + gw > max_w {
             break;
         }

@@ -97,7 +97,6 @@ const CRATES: &[(&str, &str)] = &[
     ("derive_more", "MIT"),
     ("derive_more-impl", "MIT"),
     ("document-features", "MIT OR Apache-2.0"),
-    ("downcast-rs", "MIT/Apache-2.0"),
     ("either", "MIT OR Apache-2.0"),
     ("equivalent", "Apache-2.0 OR MIT"),
     ("errno", "MIT OR Apache-2.0"),
@@ -142,7 +141,6 @@ const CRATES: &[(&str, &str)] = &[
     ("parking_lot", "MIT OR Apache-2.0"),
     ("parking_lot_core", "MIT OR Apache-2.0"),
     ("pkg-config", "MIT OR Apache-2.0"),
-    ("portable-pty", "MIT"),
     ("powerfmt", "MIT OR Apache-2.0"),
     ("proc-macro2", "MIT OR Apache-2.0"),
     ("pulldown-cmark", "MIT"),
@@ -171,9 +169,6 @@ const CRATES: &[(&str, &str)] = &[
     ("serde_derive", "MIT OR Apache-2.0"),
     ("serde_json", "MIT OR Apache-2.0"),
     ("serde_spanned", "MIT OR Apache-2.0"),
-    ("serial2", "BSD-2-Clause OR Apache-2.0"),
-    ("shared_library", "Apache-2.0/MIT"),
-    ("shell-words", "MIT/Apache-2.0"),
     ("shlex", "MIT OR Apache-2.0"),
     ("signal-hook", "Apache-2.0/MIT"),
     ("signal-hook-mio", "MIT OR Apache-2.0"),
@@ -209,7 +204,6 @@ const CRATES: &[(&str, &str)] = &[
     ("windows-link", "MIT OR Apache-2.0"),
     ("windows-sys", "MIT OR Apache-2.0"),
     ("winnow", "MIT"),
-    ("winreg", "MIT"),
     ("zmij", "MIT"),
 ];
 

@@ -32,6 +32,7 @@ use anyhow::{Result, anyhow};
 pub enum Os {
     Mac,
     Windows,
+    Haiku,
     /// Linux and the BSDs: whatever is running a desktop, if anything is.
     Unix,
 }
@@ -42,6 +43,8 @@ impl Os {
             Os::Mac
         } else if cfg!(windows) {
             Os::Windows
+        } else if cfg!(target_os = "haiku") {
+            Os::Haiku
         } else {
             Os::Unix
         }
@@ -122,6 +125,7 @@ pub fn candidates(
                 &["/C", "start", "", "/D", &dir, &tiny],
             ));
         }
+        Os::Haiku => out.push(Candidate::new("Terminal", "Terminal", &["-w", &dir, &tiny])),
         Os::Mac => {
             match program.as_str() {
                 "WezTerm" => out.push(wezterm(env, &dir, &tiny)),
@@ -258,6 +262,18 @@ pub fn candidates(
             if has("XTERM_VERSION") {
                 out.push(Candidate::new("xterm", "xterm", &["-e", &tiny]));
             }
+            // Linux in Windows (WSL), where the windows are Windows', and one
+            // of them is opened by asking for this same Linux again.
+            if let Some(linux) = env("WSL_DISTRO_NAME").filter(|name| !name.is_empty()) {
+                let inside = ["wsl.exe", "-d", &linux, "--cd", &dir, "--", &tiny];
+                if has("WT_SESSION") {
+                    let args = [&["-w", "new"][..], &inside].concat();
+                    out.push(Candidate::new("Windows Terminal", "wt.exe", &args));
+                }
+                // The empty one is the window's title, see above.
+                let args = [&["/C", "start", ""][..], &inside].concat();
+                out.push(Candidate::new("a new console", "cmd.exe", &args));
+            }
             // One that says nothing about itself, or will not start: whatever
             // there is, see `ANY_TERMINAL`.
             out.extend(ANY_TERMINAL.iter().map(|(name, program, before)| {
@@ -332,9 +348,16 @@ pub fn open_window(dir: &Path) -> Result<&'static str> {
     // or the others', which needs none.
     let env = |var: &str| std::env::var(var).ok();
     if os == Os::Unix
-        && ["DISPLAY", "WAYLAND_DISPLAY", "TMUX", "STY", "ZELLIJ"]
-            .iter()
-            .all(|var| env(var).is_none_or(|v| v.is_empty()))
+        && [
+            "DISPLAY",
+            "WAYLAND_DISPLAY",
+            "TMUX",
+            "STY",
+            "ZELLIJ",
+            "WSL_DISTRO_NAME",
+        ]
+        .iter()
+        .all(|var| env(var).is_none_or(|v| v.is_empty()))
     {
         return Err(anyhow!(
             "no desktop to open a window on; run tiny inside tmux for that"
@@ -504,6 +527,7 @@ mod tests {
             .unwrap()
         };
         assert_eq!(last(Os::Mac).name, "Terminal");
+        assert_eq!(last(Os::Haiku).program, "Terminal");
         assert_eq!(last(Os::Windows).program, "cmd");
         // The one that comes with X, so there is one wherever there is X.
         assert_eq!(last(Os::Unix).program, "xterm");
@@ -517,6 +541,31 @@ mod tests {
             c.args,
             ["-w", "new", "-d", "/home/me/my notes", "/bin/tiny"]
         );
+    }
+
+    #[test]
+    fn linux_in_windows_gets_a_window_of_windows() {
+        let c = first(Os::Unix, &[("WSL_DISTRO_NAME", "Debian")]);
+        assert_eq!(c.program, "cmd.exe");
+        assert_eq!(
+            c.args,
+            [
+                "/C",
+                "start",
+                "",
+                "wsl.exe",
+                "-d",
+                "Debian",
+                "--cd",
+                "/home/me/my notes",
+                "--",
+                "/bin/tiny"
+            ]
+        );
+        let vars = &[("WSL_DISTRO_NAME", "Debian"), ("WT_SESSION", "abc")];
+        let c = first(Os::Unix, vars);
+        assert_eq!(c.program, "wt.exe");
+        assert_eq!(c.args[..4], ["-w", "new", "wsl.exe", "-d"]);
     }
 
     #[test]

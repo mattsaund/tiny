@@ -4,7 +4,7 @@ tiny against micro and Neovim, two other editors that live in the terminal
 and color code as they show it. Each runs as it ships, in the same terminal,
 on the same three files. Lower is better everywhere.
 
-Measured on 2026-12-16 with tiny 0.9.0, micro 2.0.15 and Neovim 0.13.0, on
+Measured on 2026-12-20 with tiny 0.9.6, micro 2.0.15 and Neovim 0.13.0, on
 an Intel Core i7-14700K (20 cores, 28 threads) running Arch Linux. Each number
 is the median of five runs.
 
@@ -14,9 +14,9 @@ What the editor holds once the file is open and it has settled.
 
 | file | tiny | micro | Neovim |
 |---|---|---|---|
-| 47 KB, 1,218 lines | **15.4 MB** | 26.7 MB | 24.3 MB |
-| 3.1 MB, 100,000 lines | **22.4 MB** | 64.1 MB | 28.0 MB |
-| 5 MB, 100,002 lines | **23.7 MB** | 70.2 MB | 29.8 MB |
+| 47 KB, 1,218 lines | **15.0 MB** | 26.5 MB | 24.3 MB |
+| 3.1 MB, 100,000 lines | **22.1 MB** | 65.9 MB | 27.9 MB |
+| 5 MB, 100,002 lines | **23.2 MB** | 70.2 MB | 29.7 MB |
 
 ## Opening a file
 
@@ -24,9 +24,9 @@ From starting the editor to the file's first line on screen.
 
 | file | tiny | micro | Neovim |
 |---|---|---|---|
-| 47 KB | 16 ms | **11 ms** | 14 ms |
-| 3.1 MB | 26 ms | **16 ms** | **16 ms** |
-| 5 MB | 26 ms | 20 ms | **17 ms** |
+| 47 KB | 14 ms | **11 ms** | 13 ms |
+| 3.1 MB | 24 ms | 19 ms | **17 ms** |
+| 5 MB | 24 ms | **18 ms** | **18 ms** |
 
 ## Typing
 
@@ -35,9 +35,9 @@ file and at its end.
 
 | file | tiny | micro | Neovim |
 |---|---|---|---|
-| 47 KB | 0.27 ms, 0.29 ms | 0.46 ms, 0.48 ms | **0.16 ms, 0.12 ms** |
-| 3.1 MB | 0.23 ms, 0.23 ms | 0.39 ms, 0.36 ms | **0.14 ms, 0.10 ms** |
-| 5 MB | 0.26 ms, 0.32 ms | 0.43 ms, 0.46 ms | **0.16 ms, 0.17 ms** |
+| 47 KB | 0.25 ms, 0.19 ms | 0.47 ms, 0.46 ms | **0.12 ms, 0.13 ms** |
+| 3.1 MB | 0.22 ms, 0.19 ms | 0.37 ms, 0.36 ms | **0.15 ms, 0.13 ms** |
+| 5 MB | 0.24 ms, 0.24 ms | 0.39 ms, 0.47 ms | **0.13 ms, 0.09 ms** |
 
 ## Doing nothing
 
@@ -48,8 +48,8 @@ all three, except micro on the 5 MB file, which kept 17% of a core busy.
 
 | | tiny | micro | Neovim |
 |---|---|---|---|
-| the program | 6.30 MB | 13.66 MB | **5.96 MB** |
-| with all it needs to run | **6.30 MB** | 13.66 MB | 39.46 MB |
+| the program | **5.89 MB** | 13.66 MB | 5.96 MB |
+| with all it needs to run | **5.89 MB** | 13.66 MB | 39.46 MB |
 
 tiny and micro are one file each. Neovim also needs its runtime files and 15
 libraries (LuaJIT, libuv, tree-sitter and its grammars among them): 39.46 MB

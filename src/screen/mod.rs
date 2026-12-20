@@ -1,7 +1,7 @@
 //! The terminal itself: taking it over, writing each frame to it, and handing
 //! it back.
 //!
-//! # Two ways of writing a frame
+//! # Three ways of drawing a frame
 //!
 //! A terminal of this century reads what `crossterm` writes, and that is what
 //! it gets. An older one, or a console the system draws itself, reads less of
@@ -10,6 +10,9 @@
 //! does not read UTF-8, is written to the way a VT100 was, with each thing that
 //! came later in the oldest spelling it has, see [`Plain`]. Every terminal
 //! reads that, the modern ones too.
+//!
+//! And Windows' console, until 2017, is not written to at all. It is drawn on
+//! through the system, see `cells`.
 //!
 //! # A screen of its own, if there is one
 //!
@@ -47,6 +50,12 @@ use crate::config::{Colors, Console, Host};
 use crate::input;
 use crate::text::ascii;
 
+#[cfg(windows)]
+mod cells;
+
+#[cfg(windows)]
+pub use cells::{has_sixteen_colors, reads_escapes};
+
 /// The terminal, as `main` draws on it.
 pub type Terminal = ratatui::Terminal<Screen>;
 
@@ -60,6 +69,7 @@ const USUAL: Size = Size {
 /// Whether what came after the VT100 can be asked for: another screen, the
 /// mouse, a paste in one piece, no cursor. Every terminal ignores what it does
 /// not know of them but one, DragonFly's console, which prints the rest of it.
+/// And an older Windows has to be asked in another way for all of it.
 static ASKING: AtomicBool = AtomicBool::new(true);
 
 fn asking() -> bool {
@@ -77,9 +87,18 @@ pub fn take(host: &Host) -> io::Result<Terminal> {
     if !io::stdout().is_terminal() {
         return Err(io::Error::other("the output goes somewhere else"));
     }
-    ASKING.store(host.console != Some(Console::Syscons), Ordering::Relaxed);
+    let asking = !matches!(host.console, Some(Console::Syscons | Console::OldWindows));
+    ASKING.store(asking, Ordering::Relaxed);
     crossterm::terminal::enable_raw_mode()?;
     hand_back_on_panic();
+    #[cfg(target_os = "redox")]
+    complaints::put_aside();
+    #[cfg(windows)]
+    if host.console == Some(Console::OldWindows) {
+        cells::take().inspect_err(|_| hand_back())?;
+        // Asked of the system, as it is on every Windows.
+        let _ = execute!(io::stdout(), EnableMouseCapture);
+    }
     begin().inspect_err(|_| hand_back())
 }
 
@@ -111,6 +130,17 @@ static SHAPED: AtomicBool = AtomicBool::new(false);
 /// Give the cursor the shape the settings ask for. A console has one shape, and
 /// prints the last letter of the request; it is not asked.
 pub fn shape_cursor(style: SetCursorStyle, host: &Host) {
+    #[cfg(windows)]
+    if host.console == Some(Console::OldWindows) {
+        // A quarter of the row is what it usually has. There is no upright one,
+        // and whether it blinks is a setting of Windows'.
+        let height = match style {
+            SetCursorStyle::SteadyBlock | SetCursorStyle::BlinkingBlock => 100,
+            _ => 25,
+        };
+        let _ = cells::shape_cursor(height);
+        return;
+    }
     if host.console.is_none() || host.console == Some(Console::Windows) {
         SHAPED.store(true, Ordering::Relaxed);
         let _ = execute!(io::stdout(), style);
@@ -123,6 +153,12 @@ pub fn shape_cursor(style: SetCursorStyle, host: &Host) {
 /// something, and one to stop what never started is ignored.
 pub fn hand_back() {
     let mut out = io::stdout();
+    #[cfg(windows)]
+    if cells::give_back() {
+        let _ = execute!(out, DisableMouseCapture);
+        let _ = crossterm::terminal::disable_raw_mode();
+        return;
+    }
     // The terminal's own cursor, whatever shape tiny was asked for.
     if SHAPED.swap(false, Ordering::Relaxed) {
         let _ = queue!(out, SetCursorStyle::DefaultUserShape);
@@ -142,6 +178,51 @@ pub fn hand_back() {
     }
     let _ = out.flush();
     let _ = crossterm::terminal::disable_raw_mode();
+    #[cfg(target_os = "redox")]
+    complaints::take_back();
+}
+
+/// The error stream, which on Redox is not only tiny's: the C library writes
+/// there as well, whatever it thinks of a program, and that would be on the
+/// screen in the middle of what tiny draws. So it goes nowhere until then.
+#[cfg(target_os = "redox")]
+mod complaints {
+    use std::fs::File;
+    use std::io::{self, IsTerminal};
+    use std::os::fd::AsRawFd;
+    use std::sync::atomic::{AtomicI32, Ordering};
+
+    /// The stream as it was, while it goes nowhere.
+    static KEPT: AtomicI32 = AtomicI32::new(-1);
+
+    /// Not where somebody has it written to a file.
+    pub fn put_aside() {
+        if !io::stderr().is_terminal() || KEPT.load(Ordering::Relaxed) != -1 {
+            return;
+        }
+        let Ok(nowhere) = File::options().write(true).open("/dev/null") else {
+            return;
+        };
+        // SAFETY: these take any numbers, and `nowhere` is open.
+        unsafe {
+            let kept = libc::fcntl(2, libc::F_DUPFD_CLOEXEC, 3);
+            if kept != -1 {
+                KEPT.store(kept, Ordering::Relaxed);
+                libc::dup2(nowhere.as_raw_fd(), 2);
+            }
+        }
+    }
+
+    pub fn take_back() {
+        let kept = KEPT.swap(-1, Ordering::Relaxed);
+        if kept != -1 {
+            // SAFETY: as above, and nobody else has `kept`.
+            unsafe {
+                libc::dup2(kept, 2);
+                libc::close(kept);
+            }
+        }
+    }
 }
 
 /// Hand the terminal back if tiny panics, before the panic says why: otherwise
@@ -230,6 +311,10 @@ impl Backend for Screen {
     where
         I: Iterator<Item = (u16, u16, &'a Cell)>,
     {
+        #[cfg(windows)]
+        if cells::taken() {
+            return cells::draw(content);
+        }
         let Some(plain) = self.plain else {
             return self.modern.draw(content);
         };
@@ -240,6 +325,10 @@ impl Backend for Screen {
     }
 
     fn hide_cursor(&mut self) -> io::Result<()> {
+        #[cfg(windows)]
+        if cells::taken() {
+            return cells::show_cursor(false);
+        }
         if asking() {
             return self.modern.hide_cursor();
         }
@@ -254,6 +343,11 @@ impl Backend for Screen {
     /// fails says so to a terminal that may be what is gone, which is a panic.
     /// Whatever is written next fails as well, and is heard.
     fn show_cursor(&mut self) -> io::Result<()> {
+        #[cfg(windows)]
+        if cells::taken() {
+            let _ = cells::show_cursor(true);
+            return Ok(());
+        }
         if asking() {
             let _ = self.modern.show_cursor();
         }
@@ -269,14 +363,23 @@ impl Backend for Screen {
 
     fn set_cursor_position<P: Into<Position>>(&mut self, position: P) -> io::Result<()> {
         self.cursor = position.into();
+        #[cfg(windows)]
+        if cells::taken() {
+            return cells::move_cursor(self.cursor);
+        }
         self.modern.set_cursor_position(self.cursor)
     }
 
     fn clear(&mut self) -> io::Result<()> {
-        self.modern.clear()
+        self.clear_region(ClearType::All)
     }
 
+    /// Nobody asks for anything but all of it.
     fn clear_region(&mut self, clear_type: ClearType) -> io::Result<()> {
+        #[cfg(windows)]
+        if cells::taken() {
+            return cells::clear();
+        }
         self.modern.clear_region(clear_type)
     }
 
@@ -407,6 +510,34 @@ impl Plain {
         }
         codes
     }
+}
+
+/// The colors of `cell` as a Windows console numbers them, which is the text's
+/// and sixteen times what is behind it. `usual` is the number of its own, for
+/// where no color is asked for.
+#[cfg(any(windows, test))]
+fn attribute(cell: &Cell, usual: u16) -> u16 {
+    // It has them in the order of their bits, red last, where every terminal has
+    // red first.
+    let number = |color: Color, usual: u16| match sixteen(color) {
+        Some((n, bright)) => (n & 1) << 2 | (n & 2) | n >> 2 | u16::from(bright) << 3,
+        None => usual,
+    };
+    // Neither of its blues can be read on black. Its dark cyan can, and is next
+    // to them. The text's usual color is whatever somebody has set it to.
+    let mut text = match (number(cell.fg, usual & 15), cell.fg) {
+        (1 | 9, color) if color != Color::Reset => 3,
+        (n, _) => n,
+    };
+    let mut behind = number(cell.bg, usual >> 4 & 15);
+    // Bold is bright there, as on every console with one font.
+    if cell.modifier.contains(Modifier::BOLD) {
+        text |= 8;
+    }
+    if cell.modifier.contains(Modifier::REVERSED) {
+        std::mem::swap(&mut text, &mut behind);
+    }
+    behind << 4 | text
 }
 
 /// Which of the eight colors `color` is, if it is one of the sixteen, and
@@ -540,6 +671,47 @@ mod tests {
         let cells = cells.map(|(i, cell)| (i as u16 % 2, i as u16 / 2, cell));
         let said = String::from_utf8(EMULATOR.spell(cells, Some((1, 1)))).unwrap();
         assert_eq!(said, "\x1b[1;1H\x1b[0mab\x1b[2;1Hc\x1b[0m");
+    }
+
+    #[test]
+    fn an_older_windows_has_its_own_numbers_for_the_colors() {
+        // Gray on black, which Command Prompt has, and PowerShell's white on
+        // blue.
+        let (command, shell) = (0x07, 0x1f);
+        let cell = |style: Style| {
+            let mut cell = Cell::default();
+            cell.set_style(style);
+            cell
+        };
+        let plain = cell(Style::new());
+        assert_eq!(attribute(&plain, command), 0x07);
+        assert_eq!(attribute(&plain, shell), 0x1f);
+        for (color, number) in [
+            (Color::Black, 0),
+            (Color::Red, 4),
+            (Color::Green, 2),
+            (Color::Yellow, 6),
+            (Color::Cyan, 3),
+            (Color::Gray, 7),
+            (Color::DarkGray, 8),
+            (Color::LightRed, 12),
+            (Color::White, 15),
+        ] {
+            let text = attribute(&cell(Style::new().fg(color)), command);
+            assert_eq!(text, number, "{color:?}");
+            let behind = attribute(&cell(Style::new().bg(color)), command);
+            assert_eq!(behind, number * 16 + 7, "{color:?}");
+        }
+        // Text in either blue is cyan, to be read, but for what it is by itself.
+        for (blue, number) in [(Color::Blue, 1), (Color::LightBlue, 9)] {
+            let both = cell(Style::new().fg(blue).bg(blue));
+            assert_eq!(attribute(&both, command), number * 16 + 3, "{blue:?}");
+        }
+        assert_eq!(attribute(&plain, 0x71), 0x71);
+        let bold = Style::new().add_modifier(Modifier::BOLD);
+        assert_eq!(attribute(&cell(bold), command), 0x0f);
+        let reversed = Style::new().add_modifier(Modifier::REVERSED);
+        assert_eq!(attribute(&cell(reversed), command), 0x70);
     }
 
     #[test]

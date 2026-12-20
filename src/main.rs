@@ -1,4 +1,4 @@
-//! tiny: a terminal knowledge manager.
+//! tiny: an IDE, text editor, and file browser in the terminal.
 //!
 //! Left pane is the project tree, right pane is whatever the cursor is on:
 //! markdown renders, code opens in an editor, pictures are described and
@@ -59,8 +59,6 @@
 mod app;
 mod clipboard;
 mod config;
-#[cfg(windows)]
-mod conpty;
 mod desktop;
 mod files;
 mod git;
@@ -69,6 +67,7 @@ mod licenses;
 mod parallel;
 mod plugins;
 mod program;
+mod pty;
 mod screen;
 mod shell;
 mod terminal;
@@ -92,7 +91,7 @@ use config::{CONF_NAME, Config, CursorShape, Host, PLUGINS_NAME};
 /// argument parser: there are only six options, and a contributor changing
 /// the CLI should be able to see the whole surface in one place.
 const USAGE: &str = "\
-tiny: an IDE, text editor, knowledge manager and file browser in the terminal
+tiny: an IDE, text editor, and file browser in the terminal
 
 USAGE:
     tiny                open the current directory
@@ -124,7 +123,11 @@ KEYS:
 /// Where the installer puts the manual page, under the folder that holds the
 /// binary's `bin`: `~/.local/share/man/man1` for `~/.local/bin`, which is
 /// where `man` looks, given that `bin` is on the PATH.
-const MAN_PAGE: &str = "share/man/man1/tiny.1";
+const MAN_PAGE: &str = if cfg!(target_os = "haiku") {
+    "documentation/man/man1/tiny.1"
+} else {
+    "share/man/man1/tiny.1"
+};
 
 /// Take `flag` out of `args`, and say whether it was there.
 fn take_flag(args: &mut Vec<String>, flag: &str) -> bool {
@@ -756,9 +759,10 @@ $pattern = $env:TINY_SET_ASIDE
 # Whether every copy has gone, trying every half second for ten seconds.
 function Remove-SetAside {
     foreach ($i in 1..20) {
-        Get-ChildItem -LiteralPath $folder -Filter $pattern -File -ErrorAction SilentlyContinue |
+        Get-ChildItem -LiteralPath $folder -Filter $pattern -ErrorAction SilentlyContinue |
+            Where-Object { -not $_.PSIsContainer } |
             Remove-Item -Force -ErrorAction SilentlyContinue
-        if (-not (Get-ChildItem -LiteralPath $folder -Filter $pattern -File -ErrorAction SilentlyContinue)) {
+        if (-not (Get-ChildItem -LiteralPath $folder -Filter $pattern -ErrorAction SilentlyContinue)) {
             return $true
         }
         Start-Sleep -Milliseconds 500

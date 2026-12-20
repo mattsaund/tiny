@@ -37,7 +37,7 @@
 
 mod size;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
 
@@ -308,28 +308,57 @@ fn url_launcher(url: &str) -> Command {
     let mut cmd = if cfg!(target_os = "macos") {
         Command::new("open")
     } else if cfg!(target_os = "windows") {
-        let mut cmd = Command::new("rundll32");
-        cmd.arg("url.dll,FileProtocolHandler");
-        cmd
+        windows_opener("rundll32")
     } else {
-        Command::new(desktop_opener())
+        let opener = desktop_opener();
+        if opener == FROM_WSL {
+            windows_opener(opener)
+        } else {
+            Command::new(opener)
+        }
     };
     cmd.arg(url);
     cmd
 }
 
+/// Windows' program for opening whatever it is given with whatever opens that
+/// kind of thing, called `name`.
+fn windows_opener(name: &str) -> Command {
+    let mut cmd = Command::new(name);
+    cmd.arg("url.dll,FileProtocolHandler");
+    cmd
+}
+
+/// The same as it is called from Linux in Windows, which can start Windows'
+/// programs by their full names.
+const FROM_WSL: &str = "rundll32.exe";
+
 /// What hands a file or an address to the desktop on Linux and the BSDs:
 /// `xdg-open` wherever there is a desktop of their own, and where the desktop
 /// is another system's, what hands it over to that: WSL's, with Windows
-/// around it, and Termux's, with Android. When there is none of them, the
-/// first is named, for the error to say what is missing.
+/// around it, or Windows' own, and Termux's, with Android. When there is none of
+/// them, the first is named, for the error to say what is missing. Haiku has
+/// `open`, which is another program altogether where there is one elsewhere.
 fn desktop_opener() -> &'static str {
+    if cfg!(target_os = "haiku") {
+        return "open";
+    }
     let path = std::env::var_os("PATH").unwrap_or_default();
     let here = |name: &&str| std::env::split_paths(&path).any(|dir| dir.join(name).is_file());
-    ["xdg-open", "wslview", "termux-open"]
+    ["xdg-open", "wslview", "termux-open", FROM_WSL]
         .into_iter()
         .find(here)
         .unwrap_or("xdg-open")
+}
+
+/// What Windows calls `path`, a file in the Linux that runs in it. WSL has a
+/// program to say so.
+fn as_windows_has_it(path: &Path) -> PathBuf {
+    let said = Command::new("wslpath").arg("-w").arg(path).output();
+    said.ok()
+        .filter(|out| out.status.success())
+        .and_then(|out| String::from_utf8(out.stdout).ok())
+        .map_or_else(|| path.into(), |name| name.trim_end().into())
 }
 
 /// Hold on to a program tiny started and does not wait for, so that it is
@@ -385,7 +414,13 @@ fn launcher(path: &Path) -> Command {
         cmd.args(["/C", "start", ""]);
         cmd
     } else {
-        Command::new(desktop_opener())
+        let opener = desktop_opener();
+        if opener == FROM_WSL {
+            let mut cmd = windows_opener(opener);
+            cmd.arg(as_windows_has_it(path));
+            return cmd;
+        }
+        Command::new(opener)
     };
     cmd.arg(path);
     cmd
@@ -568,12 +603,17 @@ mod tests {
             .map(|a| a.to_string_lossy().into_owned())
             .collect();
         assert!(
-            matches!(program.as_str(), "open" | "xdg-open" | "cmd"),
+            matches!(
+                program.as_str(),
+                "open" | "xdg-open" | "cmd" | "wslview" | "termux-open" | FROM_WSL
+            ),
             "unexpected launcher {program}"
         );
         // The path goes last and goes whole: a space in a file name must not
-        // become two arguments.
-        assert_eq!(args.last().map(String::as_str), Some("/tmp/a picture.png"));
+        // become two arguments. In WSL it is as Windows has it.
+        let last = args.last().expect("it is given the path");
+        let path = last.replace('\\', "/");
+        assert!(path.ends_with("/tmp/a picture.png"), "{last}");
     }
 
     #[test]

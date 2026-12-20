@@ -7,9 +7,9 @@
 //! the ways terminals spell them, draws at whatever size it is given, follows
 //! the window when it changes, and leaves the terminal as it found it.
 //!
-//! On Windows the pseudo-terminal is a ConPTY, the one Windows Terminal and
-//! VS Code are built on, which turns the bytes typed here into the key events
-//! a console program reads.
+//! The pseudo-terminal is tiny's own, the one the shell in its pane runs in. On
+//! Windows that is a ConPTY, the one Windows Terminal and VS Code are built on,
+//! which turns the bytes typed here into the key events a console program reads.
 //!
 //! # What varies, and why that is enough
 //!
@@ -23,25 +23,16 @@
 
 use std::io::{Read, Write};
 use std::num::NonZeroU16;
+use std::process::Command;
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, PtySystem};
+#[allow(dead_code, unused_imports)]
+#[path = "../src/pty/mod.rs"]
+mod pty;
 
-/// tiny's own way to open a terminal on Windows, which says why it has one.
-#[cfg(windows)]
-#[allow(dead_code)]
-#[path = "../src/conpty.rs"]
-mod conpty;
-
-/// What opens a terminal for tiny to be started in.
-fn terminals() -> Box<dyn PtySystem> {
-    #[cfg(windows)]
-    return Box::new(conpty::ConPty);
-    #[cfg(not(windows))]
-    portable_pty::native_pty_system()
-}
+use pty::Pty;
 
 /// How long anything may take to appear. Generous on purpose: a debug build
 /// on a busy CI machine starts slowly, and a wait that ends early costs
@@ -148,8 +139,7 @@ fn without(bytes: &[u8], cut: &[u8]) -> Vec<u8> {
 
 /// One tiny, running in a terminal of its own, on a small project of its own.
 struct Tiny {
-    master: Box<dyn MasterPty + Send>,
-    child: Box<dyn Child + Send + Sync>,
+    pty: Pty,
     /// Shared with the reader, which answers what the program asks the
     /// terminal, as a terminal does.
     keys: Arc<Mutex<Box<dyn Write + Send>>>,
@@ -262,26 +252,18 @@ impl Tiny {
         )
         .unwrap();
 
-        let size = PtySize {
-            rows: if kind.known_size { rows } else { 0 },
-            cols: if kind.known_size { cols } else { 0 },
-            pixel_width: 0,
-            pixel_height: 0,
-        };
-        let starting = STARTING.lock();
-        let pty = terminals().openpty(size).unwrap();
         let tiny = env!("CARGO_BIN_EXE_tiny");
         let mut cmd = match through.split_first() {
             Some((program, args)) => {
-                let mut cmd = CommandBuilder::new(program);
+                let mut cmd = Command::new(program);
                 cmd.args(args);
                 cmd.arg(tiny);
                 cmd
             }
-            None => CommandBuilder::new(tiny),
+            None => Command::new(tiny),
         };
         cmd.arg(p);
-        cmd.cwd(p);
+        cmd.current_dir(p);
         cmd.env("XDG_CONFIG_HOME", config.path());
         for var in TERMINAL_VARIABLES {
             cmd.env_remove(var);
@@ -289,11 +271,14 @@ impl Tiny {
         for (var, value) in env {
             cmd.env(var, value);
         }
-        let child = pty.slave.spawn_command(cmd).unwrap();
+        let (known_rows, known_cols) = if kind.known_size {
+            (rows, cols)
+        } else {
+            (0, 0)
+        };
+        let starting = STARTING.lock();
+        let pty = Pty::start(cmd, known_rows, known_cols).unwrap();
         drop(starting);
-        // The child has its own end now. Ours would keep the terminal open
-        // after tiny quits, so the reader below would never see the end.
-        drop(pty.slave);
 
         let mut parser = vt100::Parser::new(nz(rows), nz(cols), 0);
         if !kind.second_screen {
@@ -301,8 +286,9 @@ impl Tiny {
             parser.process("what was here before\r\n".repeat(rows.into()).as_bytes());
         }
         let screen = Arc::new(Mutex::new(parser));
-        let keys = Arc::new(Mutex::new(pty.master.take_writer().unwrap()));
-        let mut from_tiny = pty.master.try_clone_reader().unwrap();
+        let writer: Box<dyn Write + Send> = Box::new(pty.writer().unwrap());
+        let keys = Arc::new(Mutex::new(writer));
+        let mut from_tiny = pty.reader().unwrap();
         let into = Arc::clone(&screen);
         let answer = Arc::clone(&keys);
         #[cfg(unix)]
@@ -340,8 +326,7 @@ impl Tiny {
             }
         });
         Self {
-            master: pty.master,
-            child,
+            pty,
             keys,
             screen,
             #[cfg(unix)]
@@ -477,14 +462,7 @@ impl Tiny {
             .unwrap()
             .screen_mut()
             .set_size(nz(rows), nz(cols));
-        self.master
-            .resize(PtySize {
-                rows,
-                cols,
-                pixel_width: 0,
-                pixel_height: 0,
-            })
-            .unwrap();
+        self.pty.resize(rows, cols).unwrap();
     }
 
     /// `Ctrl+Q`, then the terminal as tiny left it, once it has gone.
@@ -492,11 +470,11 @@ impl Tiny {
         self.send("\x11");
         let start = Instant::now();
         let status = loop {
-            if let Some(status) = self.child.try_wait().unwrap() {
+            if let Some(status) = self.pty.ended().unwrap() {
                 break status;
             }
             if start.elapsed() > PATIENCE {
-                let _ = self.child.kill();
+                let _ = self.pty.kill();
                 panic!("tiny did not quit:\n{}", self.text());
             }
             std::thread::sleep(Duration::from_millis(20));
@@ -1138,11 +1116,13 @@ fn assert_square(tiny: &Tiny, edge: char) {
 #[test]
 fn a_terminal_that_reads_bytes_gets_a_character_for_a_character() {
     // By the name OpenBSD's console goes by, and by a modern one's in a locale
-    // that says bytes and, this time, means it.
-    for env in [
+    // that says bytes and, this time, means it. Haiku's only say a language.
+    let cases = [
         &[("TERM", "vt220")][..],
         &[("TERM", "xterm-256color"), ("LANG", "C")],
-    ] {
+    ];
+    let said = if cfg!(target_os = "haiku") { 1 } else { 2 };
+    for env in &cases[..said] {
         let mut tiny = Tiny::start_on(WSCONS, 100, 30, env);
         tiny.wait_for("README.md");
         show_accents(&mut tiny);

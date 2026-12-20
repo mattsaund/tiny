@@ -19,7 +19,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Paragraph, Wrap};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
-use super::editor::{Numbers, draw_editor};
+use super::editor::{Numbers, columns, draw_editor};
 use super::parts::{FORMAT_LIMIT, Outline, label, mark_query, pane, scrollbar};
 
 use crate::app::{
@@ -413,12 +413,10 @@ fn draw_reading(
             .take(height)
             .enumerate()
             .map(|(row, l)| {
-                for (bytes, target) in markdown::links_in(l) {
-                    let col = |b: usize| {
-                        let at = tabs::column(l, l[..b].chars().count(), tab_width);
-                        at.min(u16::MAX as usize) as u16
-                    };
-                    link(row, col(bytes.start)..col(bytes.end), target);
+                let links = markdown::links_in(l);
+                for (cols, target) in columns(l, links, width, tab_width) {
+                    let at = |col: usize| col.min(u16::MAX as usize) as u16;
+                    link(row, at(cols.start)..at(cols.end), target);
                 }
                 let l = tabs::expand(l, tab_width, 0);
                 Line::from(Span::styled(clip_to(&l, width), pal.text))

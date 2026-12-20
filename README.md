@@ -8,9 +8,9 @@ Runs on Linux, macOS, Windows, Android, the BSDs and [more](#high-portability), 
 any terminal.
 
 **Full installation size:**\
-6.35 MB Linux (x86_64), 5.68 MB Linux (arm64), 5.51 MB Linux (32-bit ARM), 5.67 MB Linux (32-bit), 5.20 MB Linux (RISC-V)\
-5.10 MB macOS (Apple silicon), 5.68 MB macOS (Intel)\
-5.94 MB Windows (x86_64), 5.27 MB Windows (arm64), 5.32 MB Windows (32-bit)\
+5.89 MB Linux (x86_64), 5.30 MB Linux (arm64), 5.06 MB Linux (32-bit ARM), 5.20 MB Linux (32-bit), 4.86 MB Linux (RISC-V)\
+4.90 MB macOS (Apple silicon), 5.46 MB macOS (Intel)\
+5.78 MB Windows (x86_64), 5.13 MB Windows (arm64), 5.11 MB Windows (32-bit)\
 [Every other system and build](docs/sizes.md)
 
 [Benchmarks](docs/benchmarks.md) against micro and Neovim.
@@ -21,7 +21,7 @@ Try it here: https://msaunders.dev/tiny/
 
 ## Install
 
-**Linux, macOS, Android in [Termux](https://termux.dev), illumos**
+**Linux, macOS, Android in [Termux](https://termux.dev)**
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/mattsaund/tiny/main/install.sh | sh
@@ -45,6 +45,8 @@ ftp -Vo - https://raw.githubusercontent.com/mattsaund/tiny/main/install.sh | sh
 irm https://raw.githubusercontent.com/mattsaund/tiny/main/install.ps1 | iex
 ```
 
+[Anything else](docs/everywhere.md#installing-it), from Windows 7 to Haiku
+
 Downloads the newest [release](https://github.com/mattsaund/tiny/releases) for
 your machine (or builds it), puts it in your applications menu and among the
 programs that open text files, and offers git and ffmpeg if they are missing.
@@ -67,12 +69,13 @@ tiny ~/code/main.py  # that file
 
 ## High Portability
 
-- **Linux** on PCs from the first Pentium on, ARM from the first Raspberry Pi on,
-  RISC-V, POWER, IBM mainframes, LoongArch, SPARC and MIPS
-- **Windows** 10 and 11, with 64 bits, 32 bits or ARM
+- **Linux** on PCs from the first Pentium on, ARM from before the first Raspberry
+  Pi on, RISC-V, POWER, IBM mainframes, LoongArch, SPARC, PowerPC Macs and routers
+- **Windows** 7, 8, 10 and 11, with 64 bits, 32 bits or ARM, and the Linux in it
 - **macOS** on Apple silicon and Intel
 - **Android** 7 and newer
-- **FreeBSD, OpenBSD, NetBSD, DragonFly BSD** and **illumos**
+- **FreeBSD, OpenBSD, NetBSD, DragonFly BSD** and **MidnightBSD**
+- **Solaris, illumos, Haiku, GNU/Hurd** and **Redox**
 - any terminal, over ssh, or on the bare console of a machine with no desktop
 
 [More on all of them](docs/everywhere.md)

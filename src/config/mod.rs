@@ -710,7 +710,7 @@ fn side_name(s: Side) -> &'static str {
 
 /// The one directory `tiny.conf` lives in, in the order the platforms are
 /// asked: `$XDG_CONFIG_HOME/tiny`, then `%APPDATA%\tiny` on Windows, then
-/// `~/.config/tiny` on Linux and macOS.
+/// `~/config/settings/tiny` on Haiku and `~/.config/tiny` everywhere else.
 ///
 /// `XDG_CONFIG_HOME` comes first everywhere because setting it is an explicit
 /// choice, and `APPDATA` before the home directory because a Windows shell that
@@ -730,7 +730,12 @@ fn config_dir() -> Option<PathBuf> {
     {
         return Some(Path::new(&appdata).join("tiny"));
     }
-    home_dir().map(|h| h.join(".config").join("tiny"))
+    let settings = if cfg!(target_os = "haiku") {
+        "config/settings"
+    } else {
+        ".config"
+    };
+    home_dir().map(|h| h.join(settings).join("tiny"))
 }
 
 /// The user's home directory: `$HOME`, or `%USERPROFILE%` on Windows, which is
@@ -965,9 +970,10 @@ mod tests {
             .set_modified(before)
             .unwrap();
         Config::write_setting(&path, "update_check", "false").unwrap();
-        assert_eq!(
-            fs::metadata(&path).unwrap().modified().unwrap(),
-            before,
+        // Give or take a fraction of a second, which Haiku's disks add of their own.
+        let now = fs::metadata(&path).unwrap().modified().unwrap();
+        assert!(
+            now.duration_since(before).is_ok_and(|d| d.as_secs() == 0),
             "nothing to change, so nothing written"
         );
     }

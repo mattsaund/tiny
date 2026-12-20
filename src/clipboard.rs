@@ -15,12 +15,15 @@
 //!
 //! - **Windows:** its own clipboard, through the Windows API.
 //! - **macOS:** `pbcopy` and `pbpaste`, which every Mac has.
+//! - **Haiku:** `clipboard`, which it comes with.
 //! - **Linux and the BSDs:** `wl-copy` and `wl-paste` under Wayland, `xclip`
 //!   or `xsel` under X. Whichever is installed.
 //! - **Inside tmux:** tmux, which keeps the text for its own pastes and hands
 //!   it on to the terminal around it, on this machine or another. It is asked
 //!   with a command, because as it comes it does not listen to a program in it
 //!   that asks the way a terminal is asked.
+//! - **Linux in Windows (WSL):** Windows' own, by the programs that Windows has
+//!   for it, where there are none of Linux's. They can be started from there.
 //! - **Anywhere else**, including over SSH: the terminal itself, with the
 //!   escape sequence (OSC 52) that asks it to set the clipboard. Most
 //!   terminals do it (kitty, WezTerm, foot, Alacritty, iTerm2, Windows
@@ -130,11 +133,28 @@ mod programs {
     /// costs this much once, rather than freezing tiny.
     const PATIENCE: Duration = Duration::from_millis(1500);
 
+    /// How long one of Windows' gets, asked from the Linux in it: PowerShell
+    /// takes two seconds the first time it is started, and under half of one
+    /// after that.
+    const WINDOWS_PATIENCE: Duration = Duration::from_secs(4);
+
+    /// How long `program` gets.
+    fn patience(program: &str) -> Duration {
+        if program.ends_with(".exe") {
+            WINDOWS_PATIENCE
+        } else {
+            PATIENCE
+        }
+    }
+
     /// The clipboard programs worth trying here, each as the command that copies
     /// and the one that pastes, most likely first.
     pub fn all() -> Vec<(&'static [&'static str], &'static [&'static str])> {
         if cfg!(target_os = "macos") {
             return vec![(&["pbcopy"], &["pbpaste"])];
+        }
+        if cfg!(target_os = "haiku") {
+            return vec![(&["clipboard", "-i"], &["clipboard", "-p"])];
         }
         let mut out: Vec<(&'static [&'static str], &'static [&'static str])> = Vec::new();
         if std::env::var_os("WAYLAND_DISPLAY").is_some() {
@@ -161,8 +181,28 @@ mod programs {
                 &["tmux", "save-buffer", "-"],
             ));
         }
+        if std::env::var_os("WSL_DISTRO_NAME").is_some() {
+            out.push((
+                &[CLIP],
+                &["powershell.exe", "-NoProfile", "-Command", PASTE],
+            ));
+        }
         out
     }
+
+    /// Windows' program for copying. It takes every character there is in
+    /// UTF-16, the way Windows keeps them, but has to guess that this is what it
+    /// was given.
+    const CLIP: &str = "clip.exe";
+
+    /// What PowerShell is told to do for a copy, which takes it ten times as
+    /// long, and leaves nothing to be guessed.
+    const COPY: &str = "[Console]::InputEncoding = [Text.Encoding]::UTF8; \
+                        Set-Clipboard ([Console]::In.ReadToEnd())";
+
+    /// And for a paste: say what is there, as it is, and in UTF-8.
+    const PASTE: &str = "[Console]::OutputEncoding = [Text.Encoding]::UTF8; \
+                         [Console]::Out.Write((Get-Clipboard -Raw))";
 
     /// Run `argv` with `text` on its standard input. Whether it ran and said
     /// yes.
@@ -171,6 +211,12 @@ mod programs {
     /// leave a process behind to hand the text to whoever pastes it, and a pipe
     /// it held open would be a pipe never closed.
     pub fn run_with_input(argv: &[&str], text: &str) -> bool {
+        // One Latin letter or space is enough for the right guess. Without, it
+        // has taken a Chinese one for two of those.
+        if argv[0] == CLIP && text.chars().all(|c| c > '\u{ff}') {
+            let copy = ["powershell.exe", "-NoProfile", "-Command", COPY];
+            return run_with_input(&copy, text);
+        }
         let Ok(mut child) = Command::new(argv[0])
             .args(&argv[1..])
             .stdin(Stdio::piped())
@@ -181,9 +227,14 @@ mod programs {
             return false;
         };
         if let Some(mut stdin) = child.stdin.take() {
-            let _ = stdin.write_all(text.as_bytes());
+            let _ = if argv[0] == CLIP {
+                let units = text.encode_utf16().flat_map(u16::to_le_bytes);
+                stdin.write_all(&units.collect::<Vec<u8>>())
+            } else {
+                stdin.write_all(text.as_bytes())
+            };
         }
-        matches!(wait(&mut child), Some(true))
+        matches!(wait(&mut child, patience(argv[0])), Some(true))
     }
 
     /// Run `argv` and read what it prints, when it says yes in time.
@@ -203,20 +254,25 @@ mod programs {
             let _ = stdout.read_to_end(&mut bytes);
             bytes
         });
-        if wait(&mut child) != Some(true) {
+        if wait(&mut child, patience(argv[0])) != Some(true) {
             return None;
         }
-        String::from_utf8(reader.join().ok()?).ok()
+        let mut text = String::from_utf8(reader.join().ok()?).ok()?;
+        // Haiku's ends what it prints with a line break of its own.
+        if argv[0] == "clipboard" && text.ends_with('\n') {
+            text.pop();
+        }
+        Some(text)
     }
 
-    /// Wait for `child`, at most [`PATIENCE`]. Whether it succeeded; `None` when
-    /// it took too long and was stopped.
-    fn wait(child: &mut Child) -> Option<bool> {
+    /// Wait for `child`, at most as long as `patience`. Whether it succeeded;
+    /// `None` when it took too long and was stopped.
+    fn wait(child: &mut Child, patience: Duration) -> Option<bool> {
         let start = Instant::now();
         loop {
             match child.try_wait() {
                 Ok(Some(status)) => return Some(status.success()),
-                Ok(None) if start.elapsed() < PATIENCE => {
+                Ok(None) if start.elapsed() < patience => {
                     std::thread::sleep(Duration::from_millis(5));
                 }
                 _ => {
