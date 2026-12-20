@@ -1,8 +1,8 @@
 # tiny
 
-Tiny is an IDE, text editor, personal knowledge management system, and file
-browser that lives in the terminal. Search, git, a terminal and plugins are
-built in. Plain files in plain folders; nothing proprietary.
+Tiny is an IDE, text editor, and file browser that lives in the terminal.
+Search, git, a terminal and plugins are built in. Plain files in plain folders;
+nothing proprietary.
 
 Runs on Linux, macOS, Windows, Android, the BSDs and [more](#high-portability), in
 any terminal.
