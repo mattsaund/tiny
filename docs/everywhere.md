@@ -38,6 +38,13 @@ curl -fsSL https://raw.githubusercontent.com/mattsaund/tiny/main/install.sh | sh
 wget -qO - https://raw.githubusercontent.com/mattsaund/tiny/main/install.sh | sh
 ```
 
+NetBSD 9 cannot fetch from GitHub until it has a `curl` and knows whom to trust:
+
+```sh
+pkgin install curl mozilla-rootcerts-openssl
+export SSL_CERT_DIR=/etc/openssl/certs
+```
+
 On Windows 8.1 PowerShell has to be told how to talk to GitHub first:
 
 ```powershell

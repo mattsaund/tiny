@@ -740,7 +740,9 @@ finish() {
         *)
             say "$BIN is not on your PATH. Add it:"
             say ""
-            case "${SHELL##*/}" in
+            # A container or a job that runs at night has none.
+            shell=${SHELL:-}
+            case "${shell##*/}" in
                 fish) say "  fish_add_path $BIN" ;;
                 zsh)  say "  echo 'export PATH=\"$BIN:\$PATH\"' >> ~/.zshrc" ;;
                 bash) say "  echo 'export PATH=\"$BIN:\$PATH\"' >> ~/.bashrc" ;;
@@ -928,6 +930,15 @@ prebuilt() {
     for target in $(targets); do
         ! install_build "$target" || return 0
     done
+    # NetBSD 9's own ftp fetches this script and gives up on the release, as GitHub's
+    # answer has a line longer than it reads. And a curl there trusts nobody.
+    case "$SYSTEM:$(uname -r):${TINY_FROM_SOURCE:-}" in
+        NetBSD:9.*:)
+            die "NetBSD 9 cannot fetch from GitHub as it is. As root:
+  pkgin install curl mozilla-rootcerts-openssl
+and then, before running this again:
+  export SSL_CERT_DIR=/etc/openssl/certs" ;;
+    esac
     return 1
 }
 
