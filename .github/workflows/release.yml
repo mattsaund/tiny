@@ -74,6 +74,9 @@ jobs:
         include:
           - os: windows-latest
             target: x86_64-pc-windows-msvc
+          # For a Windows with 32 bits, which the 64-bit ones run too.
+          - os: windows-latest
+            target: i686-pc-windows-msvc
           # Built on Arm rather than cross-built, so it is run before it ships
           # like the others are.
           - os: windows-11-arm
@@ -178,66 +181,176 @@ jobs:
           name: tiny-${{ matrix.target }}
           path: tiny-${{ matrix.target }}.*
 
-  # The Linux machines GitHub has none of, the older Raspberry Pis first among
-  # them: too small to build tiny for themselves, so it is built for them. With
-  # Debian's compilers, its gcc for the machine to compile Lua and to link, and
-  # its copy of musl's headers. Like the two above, what comes out needs no
-  # library, and an emulator runs it before it ships.
+  # The Linux machines GitHub has none of: the older Raspberry Pis, too small to
+  # build tiny for themselves, PCs with 32 bits, and the processors of servers and
+  # of much else that is not a PC. With Debian's compilers, its gcc for the
+  # machine to compile Lua and to link, and musl's headers. Like the two above,
+  # what comes out needs no library, but for the last two.
+  #
+  # An emulator stands in for the machine, as the oldest there is of it. The
+  # kernel is told about it, and runs the machine's programs like any other from
+  # then on, so the tests all run there too, and before anything is packed.
   small:
     name: build ${{ matrix.target }}
     needs: version
     runs-on: ubuntu-latest
-    container: debian:stable
+    timeout-minutes: 60
+    container:
+      image: debian:${{ matrix.debian || 'stable' }}
+      # For the kernel to be told.
+      options: --privileged
+    defaults:
+      run:
+        shell: bash
     strategy:
       fail-fast: false
       matrix:
         include:
-          # Every ARM with a floating point unit, from the first Pi on, whose
-          # processor the emulator is told to be.
+          # Every ARM with a floating point unit, from the first Pi on.
           - target: arm-unknown-linux-musleabihf
             gnu: arm-linux-gnueabihf
-            debian: armhf
-            qemu: qemu-arm -cpu arm1176
+            musl: arm
+            qemu: arm
+            cpu: arm1176
+          # A PC runs this by itself.
           - target: i686-unknown-linux-musl
             gnu: i686-linux-gnu
-            debian: i386
-            qemu: qemu-i386
+            musl: i386
+          # And this, but it is for those without what the Pentium 4 brought.
+          - target: i586-unknown-linux-musl
+            gnu: i686-linux-gnu
+            musl: i386
+            flags: -march=pentium
+            qemu: i386
+            cpu: pentium
           - target: riscv64gc-unknown-linux-musl
             gnu: riscv64-linux-gnu
-            debian: riscv64
-            qemu: qemu-riscv64
+            musl: riscv64
+            qemu: riscv64
+          - target: loongarch64-unknown-linux-musl
+            gnu: loongarch64-linux-gnu
+            musl: loongarch64
+            qemu: loongarch64
+          # What musl takes a `long double` for, and the way it calls functions,
+          # which are not what this gcc would have done.
+          - target: powerpc64le-unknown-linux-musl
+            gnu: powerpc64le-linux-gnu
+            musl: powerpc64
+            flags: -mlong-double-64
+            qemu: ppc64le
+            cpu: power8
+          - target: powerpc64-unknown-linux-musl
+            gnu: powerpc64-linux-gnu
+            musl: powerpc64
+            flags: -mlong-double-64 -mabi=elfv2 -mcpu=powerpc64
+            qemu: ppc64
+            cpu: '970'
+          # Rust has no musl for this one, so Debian's own library goes inside.
+          - target: s390x-unknown-linux-gnu
+            gnu: s390x-linux-gnu
+            libc: libc6-dev-s390x-cross
+            qemu: s390x
+          # Nor for these, and what it has calls the system's by its version,
+          # which only a library outside has. So it is an older Debian's, which
+          # the newer distributions all run. The second has no Rust ready-made,
+          # and that is built along with tiny.
+          - target: sparc64-unknown-linux-gnu
+            debian: bookworm
+            gnu: sparc64-linux-gnu
+            libc: libc6-dev-sparc64-cross
+            qemu: sparc64
+            outside: true
+          - target: mips64el-unknown-linux-gnuabi64
+            debian: bookworm
+            gnu: mips64el-linux-gnuabi64
+            libc: libc6-dev-mips64el-cross
+            qemu: mips64el
+            outside: true
+            std: -Zbuild-std=std,panic_abort,panic_unwind,test
     steps:
       - name: Install the compilers and the emulator
         run: |
-          dpkg --add-architecture ${{ matrix.debian }}
+          sed -i 's/^Types: deb$/& deb-src/' /etc/apt/sources.list.d/debian.sources
+          # An older Debian has an older emulator, which says no to a question
+          # about the terminal that every real machine answers.
+          if [ -n "${{ matrix.debian }}" ]; then
+            newer="${{ matrix.debian }}-backports"
+            echo "deb http://deb.debian.org/debian $newer main" > /etc/apt/sources.list.d/newer.list
+          fi
           apt-get update
-          apt-get install -y --no-install-recommends ca-certificates curl file git \
-            gcc libc6-dev gcc-${{ matrix.gnu }} musl-dev:${{ matrix.debian }} qemu-user
+          apt-get install -y --no-install-recommends ca-certificates curl file git make \
+            gcc libc6-dev gcc-${{ matrix.gnu }} ${{ matrix.libc }} tmux screen
+          apt-get install -y --no-install-recommends ${newer:+-t "$newer"} \
+            qemu-user qemu-user-binfmt
 
       - uses: actions/checkout@v7
 
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.target }}
+          targets: ${{ !matrix.std && matrix.target || '' }}
+          components: ${{ matrix.std && 'rust-src' || '' }}
 
       # What `musl-gcc` does for the machine it is on, for another: musl's
       # headers in place of glibc's, and then gcc's own. Rust brings musl
       # itself, to link with.
+      - name: Set up the compilers
+        run: |
+          gcc=${{ matrix.gnu }}-gcc
+          flags="${{ matrix.flags }}"
+          if [ -n "${{ matrix.musl }}" ]; then
+            cd /tmp
+            apt-get source --download-only musl
+            tar -xf musl_*.orig.tar.gz
+            make -C musl-*/ install-headers ARCH=${{ matrix.musl }} prefix=/musl
+            flags="$flags -nostdinc -isystem /musl/include -isystem $("$gcc" -print-file-name=include)"
+          fi
+          env=$(echo "${{ matrix.target }}" | tr - _)
+          ENV=$(echo "$env" | tr '[:lower:]' '[:upper:]')
+          {
+            echo "CC_$env=$gcc"
+            echo "AR_$env=${{ matrix.gnu }}-ar"
+            echo "CFLAGS_$env=$flags"
+            echo "CARGO_TARGET_${ENV}_LINKER=$gcc"
+            # Where the library is on the machine itself, it is here as well.
+            if [ -n "${{ matrix.outside }}" ]; then
+              echo "QEMU_LD_PREFIX=/usr/${{ matrix.gnu }}"
+            else
+              echo "CARGO_TARGET_${ENV}_RUSTFLAGS=-C target-feature=+crt-static"
+            fi
+            # Building Rust's own library is not something stable Rust will do
+            # unless told that it is meant.
+            if [ -n "${{ matrix.std }}" ]; then echo "RUSTC_BOOTSTRAP=1"; fi
+          } >> "$GITHUB_ENV"
+
+      # Debian has the line that tells the kernel about each. For a PC it has
+      # none, since a PC needs none, so here is one like the rest.
+      - name: Set up the emulator
+        if: ${{ matrix.qemu }}
+        run: |
+          mount -t binfmt_misc binfmt_misc /proc/sys/fs/binfmt_misc || true
+          if [ "${{ matrix.qemu }}" = i386 ]; then
+            printf '%s' ':qemu-i386:M::\x7fELF\x01\x01\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x02\x00\x03\x00:\xff\xff\xff\xff\xff\xfe\xfe\x00\xff\xff\xff\xff\xff\xff\xff\xff\xfe\xff\xff\xff:/usr/bin/qemu-i386:F'
+          else
+            cat /usr/lib/binfmt.d/qemu-${{ matrix.qemu }}.conf
+          fi > /proc/sys/fs/binfmt_misc/register
+          if [ -n "${{ matrix.cpu }}" ]; then echo "QEMU_CPU=${{ matrix.cpu }}" >> "$GITHUB_ENV"; fi
+
+      # Optimized a little, which the emulator makes up for many times over.
+      - name: Test
+        env:
+          CARGO_PROFILE_DEV_OPT_LEVEL: 1
+        run: |
+          git config --global user.email ci@example.com
+          git config --global user.name CI
+          cargo test --locked --all-targets --target ${{ matrix.target }} ${{ matrix.std }}
+
       - name: Build
         run: |
-          target=${{ matrix.target }}
-          gcc=${{ matrix.gnu }}-gcc
-          musl=$(dirname "$(dpkg -L musl-dev:${{ matrix.debian }} | grep '/stdio\.h$')")
-          env=$(echo "$target" | tr - _)
-          ENV=$(echo "$env" | tr '[:lower:]' '[:upper:]')
-          export "CC_$env=$gcc"
-          export "CFLAGS_$env=-nostdinc -isystem $musl -isystem $("$gcc" -print-file-name=include)"
-          export "CARGO_TARGET_${ENV}_LINKER=$gcc"
-          export "CARGO_TARGET_${ENV}_RUSTFLAGS=-C target-feature=+crt-static"
-          cargo build --release --locked --target "$target"
-          file "target/$target/release/tiny"
-          file "target/$target/release/tiny" | grep -E 'static(ally|-pie) linked'
-          got=$(${{ matrix.qemu }} "target/$target/release/tiny" --version)
+          cargo build --release --locked --target ${{ matrix.target }} ${{ matrix.std }}
+          tiny=target/${{ matrix.target }}/release/tiny
+          file "$tiny"
+          [ -n "${{ matrix.outside }}" ] || file "$tiny" | grep -E 'static(ally|-pie) linked'
+          got=$("$tiny" --version)
           echo "$got"
           [ "$got" = "tiny ${{ needs.version.outputs.version }}" ]
 
@@ -336,9 +449,294 @@ jobs:
           name: tiny-${{ matrix.target }}
           path: tiny-${{ matrix.target }}.*
 
+  # The same three on ARM. GitHub's machines can only emulate that, and building
+  # tiny in there takes most of an hour. So it is built here, with clang, against
+  # each system as it was released, and only tested in there. Rust's own library
+  # is ready-made for the first, and built along with tiny for the others.
+  bsd-arm:
+    name: build ${{ matrix.target }}
+    needs: version
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: aarch64-unknown-freebsd
+            os: freebsd
+            version: '14.5'
+            packages: pkg install -y git tmux screen
+            from: https://download.freebsd.org/releases/arm64/aarch64/14.5-RELEASE
+            sets: |
+              4b7a61ed4ddbd598b5048d5800898ba0d43dcba4cdb12ba58302e0202eaa26aa  base.txz
+          - target: aarch64-unknown-openbsd
+            os: openbsd
+            version: '8.0'
+            packages: pkg_add -I git screen--
+            from: https://cdn.openbsd.org/pub/OpenBSD/8.0/arm64
+            sets: |
+              92cfeda3da21d14f10f0687d194a3a6ec99fbf89140f927369e37f917ca35ed9  base80.tgz
+              7552eaf6ee6c607a3fb174e0a77efcd40aa6c62540884069cf2dffc7b8c0c10d  comp80.tgz
+            std: -Zbuild-std=std,panic_abort,panic_unwind,test
+            # The slowest of them to emulate, and twice as slow again with four
+            # processors. The other tests would take it most of an hour, and have
+            # nothing in them that is not the same on a PC, where ci.yml runs them.
+            cpus: 2
+            only: terminals-
+            # What this system asks of everything that runs on it: no jumping to
+            # where nothing is meant to land. Not all of the C compiler's own
+            # ways to do that work on the machine of another system.
+            rust: -Zbranch-protection=bti,pac-ret
+            c: -fno-stack-protector
+          - target: aarch64-unknown-netbsd
+            os: netbsd
+            version: '10.1'
+            packages: sh -c '/sbin/route -n delete -inet6 default; pkgin -y install git-base tmux screen'
+            from: https://archive.netbsd.org/pub/NetBSD-archive/NetBSD-10.1/evbarm-aarch64/binary/sets
+            sets: |
+              8ad3350f88ab49f3f9da568e8d42abf61d51079e5797efc267739d6c810ad985  base.tar.xz
+              5528dccd83ffcd47ad0078dc3d980f6451f2a91c4361525103d387d17c46b6a4  comp.tar.xz
+            std: -Zbuild-std=std,panic_abort,panic_unwind,test
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install the compiler
+        run: sudo apt-get update && sudo apt-get install -y clang lld llvm
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ !matrix.std && matrix.target || '' }}
+          components: ${{ matrix.std && 'rust-src' || '' }}
+
+      - name: Fetch ${{ matrix.os }} ${{ matrix.version }} to build against
+        working-directory: ${{ runner.temp }}
+        run: |
+          mkdir system
+          echo '${{ matrix.sets }}' | sed '/^$/d' > sums
+          while read -r _ set; do
+            curl -fsSL --http1.1 --retry 3 -O '${{ matrix.from }}'/"$set"
+          done < sums
+          sha256sum -c sums
+          while read -r _ set; do
+            # Not every one of them has all three.
+            tar -xf "$set" -C system ./usr/include ./usr/lib ./lib 2>/dev/null || true
+          done < sums
+          # OpenBSD's linker finds a library by its name alone, whichever
+          # version there is. This one has to be shown.
+          if [ "${{ matrix.os }}" = openbsd ]; then
+            cd system/usr/lib
+            for library in lib*.so.*; do ln -sf "$library" "${library%%.so.*}.so"; done
+          fi
+
+      # What OpenBSD says of a running program is seldom as long as a whole number
+      # of addresses. Rust 1.100 takes it that it is, and the program that asked
+      # stops there. OpenBSD's own Rust does this another way.
+      - name: Put a slip in Rust's library right
+        if: ${{ matrix.os == 'openbsd' }}
+        run: |
+          file="$(rustc --print sysroot)/lib/rustlib/src/rust/library/std/src/sys/paths/unix.rs"
+          sed -i 's/\.div_exact(\(size_of::<\*const libc::c_char>()\))\.unwrap()/.div_ceil(\1)/' "$file"
+          grep -n 'argv_size\.div' "$file"
+
+      - name: Set up the compiler
+        run: |
+          system="$RUNNER_TEMP/system"
+          mkdir "$RUNNER_TEMP/bin"
+          cat > "$RUNNER_TEMP/bin/to-bsd" <<END
+          #!/bin/sh
+          exec clang --target=${{ matrix.target }}${{ matrix.version }} --sysroot="$system" -fuse-ld=lld "\$@"
+          END
+          chmod +x "$RUNNER_TEMP/bin/to-bsd"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+          flags="${{ matrix.rust }}"
+          if [ "${{ matrix.os }}" = freebsd ]; then
+            # Inside rather than outside, for the reason above.
+            mkdir "$RUNNER_TEMP/static"
+            cp "$system/usr/lib/libutil.a" "$RUNNER_TEMP/static/"
+            flags="-L native=$RUNNER_TEMP/static"
+          fi
+          env=$(echo "${{ matrix.target }}" | tr - _)
+          ENV=$(echo "$env" | tr '[:lower:]' '[:upper:]')
+          {
+            echo "CC_$env=to-bsd"
+            echo "AR_$env=llvm-ar"
+            echo "CFLAGS_$env=${{ matrix.c }}"
+            echo "CARGO_TARGET_${ENV}_LINKER=to-bsd"
+            echo "CARGO_TARGET_${ENV}_RUSTFLAGS=$flags"
+            # Not something stable Rust does unless told that it is meant.
+            if [ -n "${{ matrix.std }}" ]; then echo "RUSTC_BOOTSTRAP=1"; fi
+          } >> "$GITHUB_ENV"
+
+      # The tests optimized a little, which the emulator makes up for many times
+      # over, and neither with what only a debugger reads.
+      - name: Build
+        env:
+          CARGO_PROFILE_DEV_OPT_LEVEL: 1
+          CARGO_PROFILE_DEV_DEBUG: false
+        run: |
+          target=${{ matrix.target }}
+          cargo build --release --locked --target "$target" ${{ matrix.std }}
+          cargo test --no-run --locked --all-targets --target "$target" ${{ matrix.std }} 2>&1 | tee build.txt
+          # Only those go into the machine, not all they were made from.
+          tests=$(grep -oE "\(target/$target/debug/[^)]*${{ matrix.only }}[^)]*\)" build.txt | tr -d '()')
+          mkdir built
+          cp "target/$target/release/tiny" built/
+          tar -cf keep.tar "target/$target/debug/tiny" $tests
+          echo "$tests" > tests.txt
+          rm -rf target
+          tar -xf keep.tar
+          rm keep.tar build.txt
+
+      - name: Boot ${{ matrix.os }} ${{ matrix.version }}
+        uses: cross-platform-actions/action@30cde56b87a128507bebea9531205087890ee360 # v1.8.0
+        with:
+          operating_system: ${{ matrix.os }}
+          architecture: arm64
+          version: ${{ matrix.version }}
+          memory: 8G
+          cpu_count: ${{ matrix.cpus || 4 }}
+          shell: sh
+
+      - name: Run it, and the tests
+        shell: cpa.sh {0}
+        run: |
+          uname -a
+          # What it needs, where the system can say. NetBSD 10's cannot on ARM.
+          ldd built/tiny || true
+          got=$(built/tiny --version)
+          echo "$got"
+          [ "$got" = "tiny ${{ needs.version.outputs.version }}" ]
+          if [ "$(id -u)" -ne 0 ]; then sudo=sudo; else sudo=; fi
+          $sudo ${{ matrix.packages }}
+          git config --global user.email ci@example.com
+          git config --global user.name CI
+          for test in $(cat tests.txt); do "./$test"; done
+          rm -rf target
+
+      - name: Package
+        run: |
+          tar -czf "tiny-${{ matrix.target }}.tar.gz" \
+            -C built tiny \
+            -C "$GITHUB_WORKSPACE" README.md LICENSE THIRD-PARTY-NOTICES.md \
+            -C "$GITHUB_WORKSPACE/docs" tiny.1 \
+            -C "$GITHUB_WORKSPACE/packaging" desktop/tiny.desktop desktop/icons
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: tiny-${{ matrix.target }}
+          path: tiny-${{ matrix.target }}.*
+
+  # Android, where tiny runs in Termux: every processor Termux has a version for,
+  # with Android's own compiler, and for Android 7, the oldest Termux runs on.
+  android:
+    name: build for Android
+    needs: version
+    runs-on: ubuntu-latest
+    env:
+      TARGETS: aarch64-linux-android armv7-linux-androideabi x86_64-linux-android i686-linux-android
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android,i686-linux-android
+
+      - name: Build
+        env:
+          CARGO_PROFILE_DEV_DEBUG: false
+        run: |
+          bin=$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin
+          all=""
+          for target in $TARGETS; do
+            # Android's name for 32-bit ARM has an `a` in it that Rust's has not.
+            clang="$bin/$(echo "$target" | sed 's/^armv7-/armv7a-/')24-clang"
+            env=$(echo "$target" | tr - _)
+            ENV=$(echo "$env" | tr '[:lower:]' '[:upper:]')
+            export "CC_$env=$clang" "AR_$env=$bin/llvm-ar" "CARGO_TARGET_${ENV}_LINKER=$clang"
+            all="$all --target $target"
+          done
+          cargo build --release --locked $all
+          cargo test --no-run --locked --all-targets $all 2>&1 | tee build.txt
+          for target in $TARGETS; do
+            tiny=target/$target/release/tiny
+            python3 packaging/android/quiet.py "$tiny"
+            file "$tiny"
+            tests=$(grep -oE "\(target/$target/debug/[^)]*\)" build.txt | tr -d '()')
+            echo "$tests" > tests.txt
+            tar -czf "tests-$target.tar.gz" tests.txt "$tiny" "target/$target/debug/tiny" $tests
+            # No menu entry: Android's menu is of apps.
+            tar -czf "tiny-$target.tar.gz" \
+              -C "target/$target/release" tiny \
+              -C "$GITHUB_WORKSPACE" README.md LICENSE THIRD-PARTY-NOTICES.md \
+              -C "$GITHUB_WORKSPACE/docs" tiny.1
+          done
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: tiny-android
+          path: tiny-*.tar.gz
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: tests-android
+          path: tests-*.tar.gz
+          retention-days: 1
+
+  # And in Termux itself, from its own image of it, each on a processor that runs
+  # it without an emulator.
+  termux:
+    name: test in Termux, ${{ matrix.termux }}
+    needs: [version, android]
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04-arm
+            termux: aarch64
+            target: aarch64-linux-android
+          - os: ubuntu-24.04-arm
+            termux: arm
+            target: armv7-linux-androideabi
+          - os: ubuntu-latest
+            termux: x86_64
+            target: x86_64-linux-android
+          - os: ubuntu-latest
+            termux: i686
+            target: i686-linux-android
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: tests-android
+
+      - name: Run it, and the tests
+        run: |
+          tar -xzf tests-${{ matrix.target }}.tar.gz
+          cat > in-termux.sh <<'END'
+          set -e
+          uname -a
+          got=$(target/${{ matrix.target }}/release/tiny --version)
+          echo "$got"
+          [ "$got" = "tiny ${{ needs.version.outputs.version }}" ]
+          # All of it first, as install.sh does, for the same reason. From where
+          # the image has it from, and not a mirror that may have had enough.
+          export TERMUX_PKG_NO_MIRROR_SELECT=1
+          DPKG_FORCE=confold pkg upgrade -y </dev/null
+          pkg install -y git tmux screen </dev/null
+          git config --global user.email ci@example.com
+          git config --global user.name CI
+          for test in $(cat tests.txt); do "./$test"; done
+          END
+          # With 32 bits Android has no room for a process with a higher number.
+          echo 65535 | sudo tee /proc/sys/kernel/pid_max
+          docker run --rm --privileged -v "$PWD:$PWD" -w "$PWD" \
+            termux/termux-docker:${{ matrix.termux }} bash in-termux.sh
+
   publish:
     name: publish the release
-    needs: [version, build, small, bsd]
+    needs: [version, build, small, bsd, bsd-arm, android, termux]
     # A push to main or a hand-run build has no tag to hang a release on; it
     # stops here with the packages downloadable from the run page.
     if: github.ref_type == 'tag'
@@ -350,6 +748,7 @@ jobs:
 
       - uses: actions/download-artifact@v8
         with:
+          pattern: tiny-*
           path: dist
           merge-multiple: true
 

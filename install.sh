@@ -1,5 +1,6 @@
 #!/bin/sh
-# Install tiny on Linux, macOS, FreeBSD, OpenBSD, NetBSD, or anything like them.
+# Install tiny on Linux, macOS, FreeBSD, OpenBSD, NetBSD, Android in Termux, or
+# anything like them.
 #
 #   curl -fsSL https://raw.githubusercontent.com/mattsaund/tiny/main/install.sh | sh
 #
@@ -21,18 +22,30 @@
 #   TINY_REPO=...         git URL to clone
 #   TINY_REF=...          branch or tag (default: main); a version tag like
 #                         v0.4.5 installs that release
-#   TINY_PREFIX=...       where the binary lands (default: ~/.local/bin)
+#   TINY_PREFIX=...       where the binary lands (default: ~/.local/bin, and in
+#                         Termux the folder it has for programs)
 #   TINY_FROM_SOURCE=1    build even where a download is available
 
 set -eu
 
 REPO="${TINY_REPO:-https://github.com/mattsaund/tiny.git}"
 REF="${TINY_REF:-main}"
-PREFIX="${TINY_PREFIX:-$HOME/.local/bin}"
 
 have() { command -v "$1" >/dev/null 2>&1; }
 
+# Android goes by the name of Linux, and has little else in common with the rest
+# of them. What runs this there is Termux, whose own programs say which it is.
 SYSTEM="$(uname -s)"
+[ "$(uname -o 2>/dev/null)" != Android ] || SYSTEM=Android
+
+# Termux has one folder for programs, which is on the PATH and as much yours as
+# the rest of it. It is in what Termux calls PREFIX, and the programs this runs
+# read that too, so nothing of the script's own goes by that name.
+case "$SYSTEM" in
+    Android) BIN="${PREFIX:-/data/data/com.termux/files/usr}/bin" ;;
+    *) BIN="$HOME/.local/bin" ;;
+esac
+BIN="${TINY_PREFIX:-$BIN}"
 
 # What there is to fetch with: curl, the program the BSD came with, or wget.
 # `fetch` and `ftp` are other programs altogether anywhere else.
@@ -220,18 +233,18 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-# Put the binary at $1 in $PREFIX, over whatever tiny is already there.
+# Put the binary at $1 in $BIN, over whatever tiny is already there.
 #
 # Copied in beside the old one and renamed over it. A rename replaces a program
 # even while it runs (which it is, when tiny is updating itself) without
 # touching the copy it is running from; writing over it in place would not,
 # and a copy from a temporary directory on another disk is a write.
 put_in_place() {
-    mkdir -p "$PREFIX" \
-        && cp "$1" "$PREFIX/.tiny.new" \
-        && chmod +x "$PREFIX/.tiny.new" \
-        && mv -f "$PREFIX/.tiny.new" "$PREFIX/tiny" \
-        || { rm -f "$PREFIX/.tiny.new"; return 1; }
+    mkdir -p "$BIN" \
+        && cp "$1" "$BIN/.tiny.new" \
+        && chmod +x "$BIN/.tiny.new" \
+        && mv -f "$BIN/.tiny.new" "$BIN/tiny" \
+        || { rm -f "$BIN/.tiny.new"; return 1; }
 }
 
 # Put the manual page at $1 where `man tiny` finds it: share/man/man1 beside
@@ -240,7 +253,7 @@ put_in_place() {
 # in place costs only `man tiny`, so it is never a reason to stop.
 put_man() {
     [ -f "$1" ] || return 0
-    man_dir="$(dirname "$PREFIX")/share/man/man1"
+    man_dir="$(dirname "$BIN")/share/man/man1"
     if { mkdir -p "$man_dir" && cp "$1" "$man_dir/tiny.1"; } 2>/dev/null; then
         say "installed $man_dir/tiny.1"
     fi
@@ -258,11 +271,18 @@ put_man() {
 # Set once tiny is in the menu, for `finish` to say so.
 MENU=""
 
+# With the bar at `$2` percent while it does it.
 put_desktop() {
     [ -d "$1" ] || return 0
     case "$SYSTEM" in
-        Darwin) put_app "$1" ;;
-        *) put_menu_entry "$1" ;;
+        Darwin)
+            progress "$2" "tiny.app"
+            put_app "$1" ;;
+        # Android's menu is of apps, and Termux is the one there.
+        Android) ;;
+        *)
+            progress "$2" "the applications menu"
+            put_menu_entry "$1" ;;
     esac
 }
 
@@ -289,9 +309,9 @@ desktop_quote() {
 # Not for an install as root, which is everyone's and has no one home.
 put_menu_entry() {
     [ -f "$1/tiny.desktop" ] || return 0
-    share="$(dirname "$PREFIX")/share"
+    share="$(dirname "$BIN")/share"
     apps="$share/applications"
-    exe="$(desktop_quote "$PREFIX/tiny")"
+    exe="$(desktop_quote "$BIN/tiny")"
     home=""
     if [ "$(id -u)" -ne 0 ] && [ -n "${HOME:-}" ]; then
         home="$(printf '%s' "$HOME" | sed 's/\\/\\\\/g')"
@@ -369,7 +389,7 @@ mac_terminal() {
 # language, for tiny to know it may draw beyond ASCII.
 mac_launcher() {
     term=$1
-    q_tiny=$(sh_quote "$PREFIX/tiny")
+    q_tiny=$(sh_quote "$BIN/tiny")
     q_path=$(sh_quote "PATH=$PATH")
     q_lang=""
     if [ -n "${LANG:-}" ]; then q_lang=" $(sh_quote "LANG=$LANG")"; fi
@@ -454,7 +474,7 @@ EOF
         rm -f "$res/Assets.car"
         plutil -remove CFBundleIconName "$plist" >/dev/null 2>&1 || true
     fi
-    version="$("$PREFIX/tiny" --version 2>/dev/null | sed 's/^tiny //')"
+    version="$("$BIN/tiny" --version 2>/dev/null | sed 's/^tiny //')"
     # What it is called, what it opens (text of every kind, offered rather
     # than taken: it is never the default for anything until you say), and
     # which tiny it starts, for `tiny --uninstall` to know it.
@@ -462,7 +482,7 @@ EOF
         && plutil -replace CFBundleName -string tiny "$plist" \
         && plutil -replace CFBundleDisplayName -string tiny "$plist" \
         && plutil -replace CFBundleShortVersionString -string "${version:-0}" "$plist" \
-        && plutil -replace TinyBinary -string "$PREFIX/tiny" "$plist" \
+        && plutil -replace TinyBinary -string "$BIN/tiny" "$plist" \
         && plutil -replace CFBundleDocumentTypes -json '[{
             "CFBundleTypeName": "Text",
             "CFBundleTypeRole": "Editor",
@@ -499,12 +519,11 @@ EOF
 # apt too, but its `pkg` is the one that knows there is no root on a phone.
 package_manager() {
     case "$SYSTEM" in
-        FreeBSD|DragonFly) managers="pkg" ;;
+        FreeBSD|DragonFly|Android) managers="pkg" ;;
         OpenBSD) managers="pkg_add" ;;
         NetBSD) managers="pkgin" ;;
         *) managers="apt-get dnf pacman zypper apk xbps-install emerge eopkg pkgin brew" ;;
     esac
-    [ -z "${TERMUX_VERSION:-}" ] || managers="pkg"
     for pm in $managers; do
         if have "$pm"; then
             echo "$pm"
@@ -517,7 +536,7 @@ package_manager() {
 # sudo, or OpenBSD's doas if it has been set up, or su, which every system has.
 # Each asks for its password on the terminal, which works piped from the web.
 as_root() {
-    if [ "$(id -u)" -eq 0 ] || [ -n "${TERMUX_VERSION:-}" ]; then
+    if [ "$(id -u)" -eq 0 ] || [ "$SYSTEM" = Android ]; then
         "$@"
     elif have sudo; then
         sudo "$@"
@@ -572,7 +591,17 @@ install_packages() {
         xbps-install) as_root xbps-install -Sy $names ;;
         emerge) as_root emerge --ask=n $names ;;
         eopkg) as_root eopkg install -y $names ;;
-        pkg) as_root pkg install -y $names ;;
+        pkg)
+            # Termux's programs are built for the newest of each other, and one
+            # added to older ones does not start. So all of it is made new first,
+            # with your settings kept. Neither is given anything to read, which
+            # would be the rest of this script when it is piped.
+            if [ "$SYSTEM" = Android ]; then
+                DPKG_FORCE=confold pkg upgrade -y </dev/null \
+                    && pkg install -y $names </dev/null
+                return
+            fi
+            as_root pkg install -y $names ;;
         pkg_add) as_root pkg_add -I $names ;;
         pkgin) as_root pkgin -y install $names ;;
         # Homebrew refuses to run as root, and does not need to.
@@ -621,7 +650,9 @@ offer_extras() {
             why="$why${nl}  xdg-utils  opening pictures and PDFs"
         fi
     fi
-    if ! have ffprobe; then
+    # Not for a phone, where it brings a compiler and Python along, and fills
+    # 800 MB with them.
+    if ! have ffprobe && [ "$SYSTEM" != Android ]; then
         missing="$missing ffmpeg"
         why="$why${nl}  ffmpeg     the size and length of videos and songs"
     fi
@@ -649,7 +680,7 @@ finish() {
     end_bar
     offer_extras
     say ""
-    say "installed $PREFIX/tiny"
+    say "installed $BIN/tiny"
     # tiny updating itself already knows where it is and how to start; it
     # says so itself, straight after this.
     [ -z "${TINY_UPDATE:-}" ] || return 0
@@ -665,20 +696,20 @@ finish() {
         fi
     fi
     case ":$PATH:" in
-        *":$PREFIX:"*)
+        *":$BIN:"*)
             say "run it with:      tiny ~/notes"
             say "remove it with:   tiny --uninstall"
             ;;
         *)
-            say "$PREFIX is not on your PATH. Add it:"
+            say "$BIN is not on your PATH. Add it:"
             say ""
             case "${SHELL##*/}" in
-                fish) say "  fish_add_path $PREFIX" ;;
-                zsh)  say "  echo 'export PATH=\"$PREFIX:\$PATH\"' >> ~/.zshrc" ;;
-                bash) say "  echo 'export PATH=\"$PREFIX:\$PATH\"' >> ~/.bashrc" ;;
-                csh|tcsh) say "  echo 'set path = ($PREFIX \$path)' >> ~/.cshrc" ;;
+                fish) say "  fish_add_path $BIN" ;;
+                zsh)  say "  echo 'export PATH=\"$BIN:\$PATH\"' >> ~/.zshrc" ;;
+                bash) say "  echo 'export PATH=\"$BIN:\$PATH\"' >> ~/.bashrc" ;;
+                csh|tcsh) say "  echo 'set path = ($BIN \$path)' >> ~/.cshrc" ;;
                 # sh and ksh, which is what the BSDs give a new user.
-                *)    say "  echo 'export PATH=\"$PREFIX:\$PATH\"' >> ~/.profile" ;;
+                *)    say "  echo 'export PATH=\"$BIN:\$PATH\"' >> ~/.profile" ;;
             esac
             say ""
             say "then run:  tiny ~/notes"
@@ -703,12 +734,26 @@ machine_name() {
         aarch64-unknown-linux-musl) echo "any Linux (arm64)" ;;
         arm-unknown-linux-musleabihf) echo "any Linux (32-bit ARM)" ;;
         i686-unknown-linux-musl) echo "any Linux (32-bit Intel)" ;;
+        i586-unknown-linux-musl) echo "any Linux (older than the Pentium 4)" ;;
         riscv64gc-unknown-linux-musl) echo "any Linux (RISC-V)" ;;
+        loongarch64-unknown-linux-musl) echo "any Linux (LoongArch)" ;;
+        powerpc64le-unknown-linux-musl) echo "any Linux (POWER)" ;;
+        powerpc64-unknown-linux-musl) echo "any Linux (POWER, big-endian)" ;;
+        s390x-unknown-linux-gnu) echo "any Linux (IBM Z)" ;;
+        sparc64-unknown-linux-gnu) echo "Linux (SPARC)" ;;
+        mips64el-unknown-linux-gnuabi64) echo "Linux (64-bit MIPS)" ;;
+        aarch64-linux-android) echo "Android (arm64)" ;;
+        armv7-linux-androideabi) echo "Android (32-bit ARM)" ;;
+        x86_64-linux-android) echo "Android (x86_64)" ;;
+        i686-linux-android) echo "Android (32-bit Intel)" ;;
         x86_64-apple-darwin) echo "macOS (Intel)" ;;
         aarch64-apple-darwin) echo "macOS (Apple silicon)" ;;
         x86_64-unknown-freebsd) echo "FreeBSD (x86_64)" ;;
+        aarch64-unknown-freebsd) echo "FreeBSD (arm64)" ;;
         x86_64-unknown-openbsd) echo "OpenBSD (x86_64)" ;;
+        aarch64-unknown-openbsd) echo "OpenBSD (arm64)" ;;
         x86_64-unknown-netbsd) echo "NetBSD (x86_64)" ;;
+        aarch64-unknown-netbsd) echo "NetBSD (arm64)" ;;
         *) echo "$1" ;;
     esac
 }
@@ -752,28 +797,53 @@ has_glibc() {
     return 1
 }
 
-# The releases' names for this machine, the best first. Linux has two: one for
-# the C library nearly every distribution has, and one that needs no library at
-# all, for the rest, like Alpine, and for one too old for the first.
+# Whether this machine keeps the low end of a number first. Two kinds of MIPS
+# differ in nothing else and go by the same name, but every program says it.
+little_endian() {
+    [ "$(dd if=/bin/sh bs=1 skip=5 count=1 2>/dev/null)" = "$(printf '\001')" ]
+}
+
+# The releases' names for this machine, the best first, and nothing for one there
+# is no build for. Linux has two on the two usual kinds of machine: one for the C
+# library nearly every distribution has, and one that needs no library at all,
+# for the rest, like Alpine, and for one too old for the first.
 targets() {
-    case "$(uname -m)" in
-        arm64|aarch64|evbarm) arch=aarch64 ;;
-        x86_64|amd64) arch=x86_64 ;;
-        armv[678]*) arch=arm ;;
+    arch=$(uname -m)
+    case "$arch" in
+        arm64) arch=aarch64 ;;
+        # NetBSD's name for every ARM there is, which it says more about here.
+        evbarm) arch=$(uname -p) ;;
+        amd64) arch=x86_64 ;;
         i?86) arch=i686 ;;
-        riscv64) arch=riscv64gc ;;
-        *) return 0 ;;
+        ppc64le) arch=powerpc64le ;;
+        ppc64) arch=powerpc64 ;;
+        mips64) ! little_endian || arch=mips64el ;;
     esac
     case "$SYSTEM:$arch" in
-        Darwin:*) echo "$arch-apple-darwin" ;;
-        Linux:x86_64|Linux:aarch64)
+        Darwin:aarch64|Darwin:x86_64) echo "$arch-apple-darwin" ;;
+        Linux:aarch64|Linux:x86_64)
             ! has_glibc || echo "$arch-unknown-linux-gnu"
             echo "$arch-unknown-linux-musl" ;;
-        Linux:arm) echo arm-unknown-linux-musleabihf ;;
-        Linux:*) echo "$arch-unknown-linux-musl" ;;
-        FreeBSD:*) echo "$arch-unknown-freebsd" ;;
-        OpenBSD:*) echo "$arch-unknown-openbsd" ;;
-        NetBSD:*) echo "$arch-unknown-netbsd" ;;
+        Linux:armv[678]*) echo arm-unknown-linux-musleabihf ;;
+        Linux:i686)
+            # The first is compiled for what the Pentium 4 brought.
+            ! grep -qw sse2 /proc/cpuinfo 2>/dev/null || echo i686-unknown-linux-musl
+            echo i586-unknown-linux-musl ;;
+        Linux:riscv64) echo riscv64gc-unknown-linux-musl ;;
+        Linux:loongarch64|Linux:powerpc64le|Linux:powerpc64) echo "$arch-unknown-linux-musl" ;;
+        Linux:s390x|Linux:sparc64) echo "$arch-unknown-linux-gnu" ;;
+        Linux:mips64el) echo mips64el-unknown-linux-gnuabi64 ;;
+        # A release from before there was one for Android has those that need no
+        # library, which run there as well.
+        Android:aarch64|Android:x86_64|Android:i686)
+            echo "$arch-linux-android"
+            echo "$arch-unknown-linux-musl" ;;
+        Android:armv[78]*)
+            echo armv7-linux-androideabi
+            echo arm-unknown-linux-musleabihf ;;
+        FreeBSD:aarch64|FreeBSD:x86_64) echo "$arch-unknown-freebsd" ;;
+        OpenBSD:aarch64|OpenBSD:x86_64) echo "$arch-unknown-openbsd" ;;
+        NetBSD:aarch64|NetBSD:x86_64) echo "$arch-unknown-netbsd" ;;
     esac
 }
 
@@ -806,10 +876,6 @@ install_build() {
         *) return 1 ;;
     esac
     [ -n "$FETCHER" ] || return 1
-    case "$SYSTEM" in
-        Darwin) menu="tiny.app" ;;
-        *) menu="the applications menu" ;;
-    esac
     slug=$(github_slug)
     [ -n "$slug" ] || return 1
     file="tiny-$target.tar.gz"
@@ -862,18 +928,17 @@ install_build() {
     progress 88 "putting tiny in place"
     if ! put_in_place "$dir/tiny"; then
         rm -rf "$dir"
-        die "could not put tiny in $PREFIX"
+        die "could not put tiny in $BIN"
     fi
-    say "installed $PREFIX/tiny ($(bytes "$(size_of "$PREFIX/tiny")"))"
+    say "installed $BIN/tiny ($(bytes "$(size_of "$BIN/tiny")"))"
     # Releases before 0.6.0 carry no manual page, and before 0.6.9 no menu
     # entry or icon.
     progress 92 "the manual page"
     if tar -xzf "$dir/tiny.tar.gz" -C "$dir" tiny.1 2>/dev/null; then
         put_man "$dir/tiny.1"
     fi
-    progress 95 "$menu"
     if tar -xzf "$dir/tiny.tar.gz" -C "$dir" desktop 2>/dev/null; then
-        put_desktop "$dir/desktop"
+        put_desktop "$dir/desktop" 95
     fi
     rm -rf "$dir"
     progress 100 "done"
@@ -939,7 +1004,7 @@ fi
 if ! have cargo; then
     if [ -x "$HOME/.cargo/bin/cargo" ]; then
         PATH="$HOME/.cargo/bin:$PATH"
-    elif [ "$SYSTEM" != Linux ] && [ "$SYSTEM" != Darwin ] || [ -n "${TERMUX_VERSION:-}" ]; then
+    elif [ "$SYSTEM" != Linux ] && [ "$SYSTEM" != Darwin ]; then
         # rustup does not know every one of these systems, and their own
         # packages have a Rust patched to work there.
         say "tiny is written in Rust, and cargo is not installed."
@@ -995,7 +1060,7 @@ fi
 
 # --- build ------------------------------------------------------------------
 
-mkdir -p "$PREFIX"
+mkdir -p "$BIN"
 
 # Cargo's running commentary, into the readout a line at a time, with the bar
 # under it filling crate by crate.
@@ -1107,15 +1172,11 @@ build || die "build failed: the output above says why"
 
 [ -x "$ROOT/bin/tiny" ] || die "the build finished without leaving a binary"
 progress 96 "putting tiny in place"
-put_in_place "$ROOT/bin/tiny" || die "could not put tiny in $PREFIX"
-say "installed $PREFIX/tiny ($(bytes "$(size_of "$PREFIX/tiny")"))"
+put_in_place "$ROOT/bin/tiny" || die "could not put tiny in $BIN"
+say "installed $BIN/tiny ($(bytes "$(size_of "$BIN/tiny")"))"
 progress 97 "the manual page"
 put_man "$SRC/docs/tiny.1"
-case "$SYSTEM" in
-    Darwin) progress 98 "tiny.app" ;;
-    *) progress 98 "the applications menu" ;;
-esac
-put_desktop "$SRC/packaging/desktop"
+put_desktop "$SRC/packaging/desktop" 98
 progress 100 "done"
 end_bar
 finish

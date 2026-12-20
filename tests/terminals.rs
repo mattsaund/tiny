@@ -27,7 +27,21 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
+use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, PtySystem};
+
+/// tiny's own way to open a terminal on Windows, which says why it has one.
+#[cfg(windows)]
+#[allow(dead_code)]
+#[path = "../src/conpty.rs"]
+mod conpty;
+
+/// What opens a terminal for tiny to be started in.
+fn terminals() -> Box<dyn PtySystem> {
+    #[cfg(windows)]
+    return Box::new(conpty::ConPty);
+    #[cfg(not(windows))]
+    portable_pty::native_pty_system()
+}
 
 /// How long anything may take to appear. Generous on purpose: a debug build
 /// on a busy CI machine starts slowly, and a wait that ends early costs
@@ -255,7 +269,7 @@ impl Tiny {
             pixel_height: 0,
         };
         let starting = STARTING.lock();
-        let pty = native_pty_system().openpty(size).unwrap();
+        let pty = terminals().openpty(size).unwrap();
         let tiny = env!("CARGO_BIN_EXE_tiny");
         let mut cmd = match through.split_first() {
             Some((program, args)) => {

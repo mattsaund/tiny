@@ -3,6 +3,27 @@
 Each version is a `v` tag, with ready-made binaries on its
 [release page](https://github.com/mattsaund/tiny/releases).
 
+## 0.9.5 - 2026-12-20
+
+tiny runs on much more: Android, 32-bit Windows, seven more kinds of processor
+under Linux, and the BSDs on ARM. The install line finds the right build by
+itself, and all of tiny's tests run on every one of them.
+
+- **Android**, from 7 on, in [Termux](https://termux.dev). The install line is the
+  one for Linux. Touch a file to see it and swipe to scroll. Esc, Ctrl and the
+  arrows are in the row above the keyboard, and what you copy goes to the phone's
+  own clipboard.
+- **32-bit Windows 10.** Opening the terminal would have crashed tiny there, as
+  the library behind it called Windows in a way that only works with 64 bits.
+  tiny does that part itself now.
+- **Linux on more processors.** PCs from before the Pentium 4, POWER, IBM Z,
+  LoongArch, SPARC and 64-bit MIPS have builds of their own.
+- **FreeBSD, OpenBSD and NetBSD on ARM** no longer have to build tiny first.
+- **On every Windows,** opening the terminal could run a `conpty.dll`, and in some
+  cases a `pwsh.exe`, out of the folder tiny was started in. In a project that came
+  from somebody else, that is somebody else's program. Now it is only ever what
+  Windows has, and the PowerShell that is installed.
+
 ## 0.9.4 - 2026-12-20
 
 - **Older Windows.** On Windows 10 from before October 2018, and on Windows

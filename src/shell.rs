@@ -29,7 +29,7 @@ use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
 use anyhow::{Context, Result};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEventKind};
-use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
+use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, PtySystem};
 
 /// How far back the screen is kept, in lines, for the wheel to scroll to.
 const SCROLLBACK: usize = 5000;
@@ -132,16 +132,13 @@ impl Shell {
     /// Start a shell in `folder`, `rows` by `cols`.
     pub fn start(folder: &Path, rows: u16, cols: u16) -> Result<Self> {
         let (rows, cols) = (rows.max(2), cols.max(10));
-        // What a shell in a pane takes there, ConPTY, came in October 2018.
-        // Where it is missing `portable_pty` does not say so, it panics, and
-        // tiny would go and take along whatever is not saved.
         #[cfg(windows)]
         anyhow::ensure!(
-            windows_has(c"CreatePseudoConsole"),
+            crate::conpty::exists(),
             "the terminal needs Windows from October 2018 or newer"
         );
         let starting = STARTING.lock();
-        let pty = native_pty_system()
+        let pty = terminals()
             .openpty(PtySize {
                 rows,
                 cols,
@@ -339,38 +336,32 @@ impl Drop for Shell {
     }
 }
 
+/// What opens a terminal here. On Windows tiny does it itself, see `conpty.rs`.
+fn terminals() -> Box<dyn PtySystem> {
+    #[cfg(windows)]
+    return Box::new(crate::conpty::ConPty);
+    #[cfg(not(windows))]
+    portable_pty::native_pty_system()
+}
+
 /// The shell to run: yours on Unix, PowerShell on Windows when there is one.
 fn shell_command() -> CommandBuilder {
     #[cfg(windows)]
-    {
-        for name in ["pwsh.exe", "powershell.exe"] {
-            if on_path(name) {
-                return CommandBuilder::new(name);
-            }
-        }
+    if let Some(shell) = ["pwsh.exe", "powershell.exe"].into_iter().find_map(on_path) {
+        return CommandBuilder::new(shell);
     }
     CommandBuilder::new_default_prog()
 }
 
-/// Whether this Windows has a function called `name`. Each version has brought
-/// more of them, and one that is linked to rather than asked about keeps tiny
-/// from starting at all on a Windows from before it.
+/// Where the program called `name` is on the PATH, in a folder it names in full.
+/// One that it does not, an empty one above all, is in the folder tiny is run
+/// in, where a program called `pwsh.exe` is not the shell.
 #[cfg(windows)]
-fn windows_has(name: &std::ffi::CStr) -> bool {
-    use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
-    // SAFETY: both names end in a zero, and the library is in every program
-    // Windows runs, for as long as it runs.
-    unsafe {
-        let kernel = GetModuleHandleW(windows_sys::w!("kernel32.dll"));
-        !kernel.is_null() && GetProcAddress(kernel, name.as_ptr().cast()).is_some()
-    }
-}
-
-/// Whether `name` is a program on the PATH.
-#[cfg(windows)]
-fn on_path(name: &str) -> bool {
-    std::env::var_os("PATH")
-        .is_some_and(|paths| std::env::split_paths(&paths).any(|dir| dir.join(name).is_file()))
+fn on_path(name: &str) -> Option<std::path::PathBuf> {
+    std::env::split_paths(&std::env::var_os("PATH")?)
+        .filter(|folder| folder.is_absolute())
+        .map(|folder| folder.join(name))
+        .find(|file| file.is_file())
 }
 
 /// The bytes a terminal sends for `key`: what the shell, and whatever runs
@@ -579,12 +570,10 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn windows_says_which_functions_it_has() {
-        assert!(
-            windows_has(c"CreatePseudoConsole"),
-            "every Windows this is tested on is newer than that"
-        );
-        assert!(!windows_has(c"CreateNothingOfTheSort"));
+    fn the_shell_is_started_from_a_folder_on_the_path() {
+        let shell = on_path("powershell.exe").expect("every Windows has it");
+        assert!(shell.is_absolute(), "{shell:?}");
+        assert_eq!(on_path("no-shell-is-called-this.exe"), None);
     }
 
     #[test]

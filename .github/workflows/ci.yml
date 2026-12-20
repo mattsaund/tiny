@@ -1,4 +1,7 @@
-# Every system tiny claims to run on, on every push.
+# Every system tiny claims to run on, on every push, but for those that take some
+# doing to build for: Android, the BSDs on ARM, and Linux on anything but a PC or a
+# newer ARM. Those are tested where they are built, in release.yml, which runs on
+# every push as well.
 #
 # The claim is the point. tiny is developed on Linux, so "it works on Windows
 # and macOS", or on a BSD, is otherwise a thing nobody has watched happen, and
@@ -28,23 +31,38 @@ env:
 
 jobs:
   test:
-    name: test on ${{ matrix.os }}
+    name: test on ${{ matrix.os }}${{ matrix.target && ', for 32 bits' || '' }}
     runs-on: ${{ matrix.os }}
     strategy:
       # Every platform runs even when one fails: which ones broke is the
       # information worth having.
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest, windows-11-arm]
+        include:
+          - os: ubuntu-latest
+          - os: macos-latest
+          - os: windows-latest
+          # What runs on a Windows with 32 bits, which one with 64 runs too.
+          - os: windows-latest
+            target: i686-pc-windows-msvc
+          - os: windows-11-arm
     steps:
       - uses: actions/checkout@v7
 
       - name: Install the toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
+          targets: ${{ matrix.target }}
           components: rustfmt, clippy
 
+      - name: Build for ${{ matrix.target }} from here on
+        if: ${{ matrix.target }}
+        shell: bash
+        run: echo "CARGO_BUILD_TARGET=${{ matrix.target }}" >> "$GITHUB_ENV"
+
       - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
 
       # The git window shells out to git, and its tests build real
       # repositories. A committer has to exist for `git commit` to work, and

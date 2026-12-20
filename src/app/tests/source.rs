@@ -1485,13 +1485,7 @@ fn sync_pulls_and_then_pushes() {
         app.on_key(k(KeyCode::Right));
     }
     app.on_key(k(KeyCode::Enter));
-    for _ in 0..500 {
-        if app.poll_git_job() {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
-    assert!(app.git.job.is_none(), "the job finished: {}", app.status);
+    finish_job(&mut app);
     let log = git_in(remote.path(), &["log", "--oneline", "main"]);
     assert!(
         log.contains("made here"),
@@ -1629,9 +1623,10 @@ fn the_lines_in_the_git_window_move_with_the_mouse_too() {
     assert!(app.git.list_cols.unwrap().1 <= diff.x);
 }
 
-/// Wait for the job running in the git window to finish.
+/// Wait for the job running in the git window to finish. Half a minute at most,
+/// since a machine that is only emulated can take that long over a push.
 fn finish_job(app: &mut App) {
-    for _ in 0..1000 {
+    for _ in 0..3000 {
         if app.poll_git_job() {
             return;
         }

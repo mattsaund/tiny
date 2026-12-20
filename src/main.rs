@@ -59,6 +59,8 @@
 mod app;
 mod clipboard;
 mod config;
+#[cfg(windows)]
+mod conpty;
 mod desktop;
 mod files;
 mod git;

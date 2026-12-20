@@ -248,10 +248,14 @@
 
         # Arm64 Windows has a build of its own. A release from before it had
         # one still has the x64 build, which Arm64 Windows runs under
-        # emulation, so that is the one to fall back to.
+        # emulation, so that is the one to fall back to. A 32-bit Windows runs
+        # its own and nothing else.
         $assets = @(@{ Name = 'tiny-x86_64-pc-windows-msvc.zip'; Machine = 'Windows (x86_64)' })
         if (Test-Arm64) {
             $assets = @(@{ Name = 'tiny-aarch64-pc-windows-msvc.zip'; Machine = 'Windows (arm64)' }) + $assets
+        }
+        elseif (-not [Environment]::Is64BitOperatingSystem) {
+            $assets = @(@{ Name = 'tiny-i686-pc-windows-msvc.zip'; Machine = 'Windows (32-bit)' })
         }
         $work = Join-Path ([IO.Path]::GetTempPath()) ('tiny-' + [Guid]::NewGuid().ToString('N'))
         New-Item -ItemType Directory -Force -Path $work | Out-Null
@@ -445,6 +449,9 @@
     }
 
     function Install-FromSource([string]$Repo, [string]$Ref, [string]$Prefix, [bool]$Checkout) {
+        if (-not [Environment]::Is64BitOperatingSystem) {
+            throw 'tiny cannot be built on a 32-bit Windows: the Build Tools it takes need a 64-bit one'
+        }
         Confirm-Msvc
         Confirm-Cargo
 

@@ -438,7 +438,7 @@ mod tests {
         assert!(sh.contains("apps=\"$share/applications\""));
         assert!(sh.contains("\"$apps/tiny.desktop\""));
         assert!(sh.contains(&format!("CFBundleIdentifier -string {BUNDLE_ID}")));
-        assert!(sh.contains(&format!("{BINARY_KEY} -string \"$PREFIX/tiny\"")));
+        assert!(sh.contains(&format!("{BINARY_KEY} -string \"$BIN/tiny\"")));
         assert!(sh.contains("apps=\"$HOME/Applications\""));
         let ps = fs::read_to_string(root.join("install.ps1")).unwrap();
         assert!(ps.contains(&format!("$app = '{WINDOWS_APP}'")));

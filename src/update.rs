@@ -39,7 +39,8 @@
 //! [`managed_by_package`] says so: it neither asks GitHub about releases nor
 //! installs one, and says to use the package manager instead. On most of the
 //! BSDs that folder is `/usr/local/bin`, where a person may also have put it,
-//! so there the package manager is asked whose it is.
+//! and in Termux, on Android, it is the one folder for programs there is. There
+//! the package manager is asked whose it is.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -61,13 +62,13 @@ pub fn managed_by_package() -> bool {
     // Homebrew and Nix put a link on the PATH to a program in a folder of
     // their own, and it is the folder that gives them away.
     let behind = exe.canonicalize().unwrap_or_else(|_| exe.clone());
-    in_a_package_folder(&exe) || in_a_package_folder(&behind) || on_a_bsds_books(&exe)
+    in_a_package_folder(&exe) || in_a_package_folder(&behind) || on_the_books(&exe)
 }
 
 /// Whether `exe` is in one of the folders a package manager puts programs
 /// in, and the installers never do.
 fn in_a_package_folder(exe: &Path) -> bool {
-    /// Folders of programs: the system's own, pkgsrc's, MacPorts' and Termux's.
+    /// Folders of programs: the system's own, pkgsrc's and MacPorts'.
     const BINS: &[&str] = &[
         "/usr/bin",
         "/usr/sbin",
@@ -76,7 +77,6 @@ fn in_a_package_folder(exe: &Path) -> bool {
         "/usr/pkg/bin",
         "/opt/pkg/bin",
         "/opt/local/bin",
-        "/data/data/com.termux/files/usr/bin",
     ];
     /// Folders with a folder in them for every package: Nix's, Guix's,
     /// Homebrew's three, Snap's and Flatpak's.
@@ -96,21 +96,29 @@ fn in_a_package_folder(exe: &Path) -> bool {
             || STORES.iter().any(|s| exe.starts_with(s)))
 }
 
-/// Whether the package manager of FreeBSD, DragonFly or OpenBSD says `exe` is
-/// one of its own. Asked only about a tiny in the folder it would put it in.
-fn on_a_bsds_books(exe: &Path) -> bool {
-    let ask: &[&str] = match std::env::consts::OS {
-        "freebsd" | "dragonfly" => &["pkg", "which", "-q"],
-        "openbsd" => &["pkg_info", "-E"],
+/// Whether the package manager says `exe` is one of its own, on the systems
+/// where a person may have put it in the same folder. Asked only about a tiny in
+/// that folder.
+fn on_the_books(exe: &Path) -> bool {
+    let (folder, ask): (&str, &[&[&str]]) = match std::env::consts::OS {
+        "freebsd" | "dragonfly" => ("/usr/local/bin", &[&["pkg", "which", "-q"]]),
+        "openbsd" => ("/usr/local/bin", &[&["pkg_info", "-E"]]),
+        // Termux comes with the one or the other.
+        "android" => (
+            "/data/data/com.termux/files/usr/bin",
+            &[&["dpkg", "-S"], &["pacman", "-Qo"]],
+        ),
         _ => return false,
     };
-    exe.parent() == Some(Path::new("/usr/local/bin"))
-        && Command::new(ask[0])
-            .args(&ask[1..])
-            .arg(exe)
-            .stdin(std::process::Stdio::null())
-            .output()
-            .is_ok_and(|out| out.status.success() && !out.stdout.is_empty())
+    exe.parent() == Some(Path::new(folder))
+        && ask.iter().any(|ask| {
+            Command::new(ask[0])
+                .args(&ask[1..])
+                .arg(exe)
+                .stdin(std::process::Stdio::null())
+                .output()
+                .is_ok_and(|out| out.status.success() && !out.stdout.is_empty())
+        })
 }
 
 /// What to say instead of updating or removing a tiny the package manager
@@ -425,24 +433,24 @@ mod tests {
                 "/usr/pkg/bin/tiny",
                 "/nix/store/0c1l2-tiny-0.9.1/bin/tiny",
                 "/opt/homebrew/Cellar/tiny/0.9.1/bin/tiny",
-                "/data/data/com.termux/files/usr/bin/tiny",
             ] {
                 assert!(in_a_package_folder(Path::new(path)), "{path}");
             }
         }
         for path in [
             "/home/me/.local/bin/tiny",
-            // Where a person puts it, and on a BSD a package manager too:
-            // that one is asked.
+            // Where a person puts it, and on a BSD or in Termux a package
+            // manager too: that one is asked.
             "/usr/local/bin/tiny",
+            "/data/data/com.termux/files/usr/bin/tiny",
             "/usr/bin/sub/tiny",
             "/nix/storefront/tiny",
         ] {
             assert!(!in_a_package_folder(Path::new(path)), "{path}");
         }
-        assert!(!on_a_bsds_books(Path::new(
-            "/usr/local/bin/never-installed"
-        )));
+        for folder in ["/usr/local/bin", "/data/data/com.termux/files/usr/bin"] {
+            assert!(!on_the_books(&Path::new(folder).join("never-installed")));
+        }
     }
 
     #[test]

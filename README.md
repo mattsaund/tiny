@@ -4,15 +4,16 @@ Tiny is an IDE, text editor, personal knowledge management system, and file
 browser that lives in the terminal. Search, git, a terminal and plugins are
 built in. Plain files in plain folders; nothing proprietary.
 
-**Any system, any terminal.** Linux, macOS, Windows, FreeBSD, OpenBSD, NetBSD,
-DragonFly BSD and illumos, in a window, over ssh, or on the bare console of a
-machine with no desktop at all. [More](#any-system-any-terminal)
+**Any system, any terminal.** Linux, macOS, Windows, Android, FreeBSD, OpenBSD,
+NetBSD, DragonFly BSD and illumos, in a window, over ssh, or on the bare console
+of a machine with no desktop at all. [More](#any-system-any-terminal)
 
 **Full installation size:**\
-6.34 MB Linux (x86_64), 5.69 MB Linux (arm64)\
+6.35 MB Linux (x86_64), 5.68 MB Linux (arm64)\
 5.68 MB macOS (Intel), 5.10 MB macOS (Apple silicon)\
-5.96 MB Windows (x86_64), 5.29 MB Windows (arm64)\
-6.26 MB FreeBSD, 6.29 MB OpenBSD, 6.29 MB NetBSD
+5.94 MB Windows (x86_64), 5.27 MB Windows (arm64), 5.32 MB Windows (32-bit)\
+6.26 MB FreeBSD, 6.29 MB OpenBSD, 6.29 MB NetBSD, 5.69 MB Android\
+4.29 to 8.18 MB on everything else
 
 [Benchmarks](docs/benchmarks.md) against micro and Neovim.
 
@@ -22,7 +23,7 @@ Try it here: https://msaunders.dev/tiny/
 
 ## Install
 
-**Linux, macOS, illumos**
+**Linux, macOS, Android in [Termux](https://termux.dev), illumos**
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/mattsaund/tiny/main/install.sh | sh
@@ -70,17 +71,29 @@ tiny ~/code/main.py  # that file
 
 ![tiny on OpenBSD's own console, no desktop](docs/console.png)
 
+![tiny on a phone: a note, the search, and code over the terminal](docs/phone.png)
+
+| system | on |
+|---|---|
+| Linux | PCs from the first Pentium on, ARM from the first Raspberry Pi on, RISC-V, POWER, IBM Z, LoongArch, SPARC, MIPS |
+| Windows 10 and 11 | PCs with 64 bits or 32, ARM |
+| macOS | Apple silicon, Intel |
+| Android 7 and newer | phones, tablets, Chromebooks |
+| FreeBSD, OpenBSD, NetBSD | 64-bit PCs, ARM |
+| DragonFly BSD, illumos | 64-bit PCs, built as it installs |
+
 Nothing to set up. tiny looks at the terminal it is in and uses all it has:
 
 | in | it draws with |
 |---|---|
-| kitty, Ghostty, WezTerm, foot, Alacritty, iTerm2, Konsole, GNOME Terminal, Windows Terminal, VS Code | every color and character |
+| kitty, Ghostty, WezTerm, foot, Alacritty, iTerm2, Konsole, GNOME Terminal, Windows Terminal, VS Code, Termux | every color and character |
 | tmux, GNU screen, ssh, xterm, PuTTY | the colors it says it has |
 | the Linux, FreeBSD, illumos and Windows consoles | what their one font has |
 | the OpenBSD, NetBSD and DragonFly consoles, a VT100, anything without UTF-8 | the VT100's lines or plain ones, and `e` for `é` |
 | a serial line | all of it, after asking how big it is |
 
-Every push is tested on all eight systems and Alpine, under 28 terminal names.
+Every push is tested on all nine systems and each kind of processor, under 28
+terminal names.
 
 ## Moving around
 

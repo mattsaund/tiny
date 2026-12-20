@@ -5,8 +5,5 @@
 #
 # The C that tiny compiles (Lua) follows the same setting, so everything in
 # the binary agrees on which runtime it has.
-[target.x86_64-pc-windows-msvc]
-rustflags = ["-C", "target-feature=+crt-static"]
-
-[target.aarch64-pc-windows-msvc]
+[target.'cfg(all(windows, target_env = "msvc"))']
 rustflags = ["-C", "target-feature=+crt-static"]
