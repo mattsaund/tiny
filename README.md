@@ -12,8 +12,7 @@ of a machine with no desktop at all. [More](#any-system-any-terminal)
 6.35 MB Linux (x86_64), 5.68 MB Linux (arm64)\
 5.68 MB macOS (Intel), 5.10 MB macOS (Apple silicon)\
 5.94 MB Windows (x86_64), 5.27 MB Windows (arm64), 5.32 MB Windows (32-bit)\
-6.26 MB FreeBSD, 6.29 MB OpenBSD, 6.29 MB NetBSD, 5.69 MB Android\
-4.29 to 8.18 MB on everything else
+6.26 MB FreeBSD, 6.29 MB OpenBSD, 6.29 MB NetBSD, 5.69 MB Android
 
 [Benchmarks](docs/benchmarks.md) against micro and Neovim.
 
