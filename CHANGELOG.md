@@ -3,6 +3,13 @@
 Each version is a `v` tag, with ready-made binaries on its
 [release page](https://github.com/mattsaund/tiny/releases).
 
+## 0.9.4 - 2026-12-20
+
+- **Older Windows.** On Windows 10 from before October 2018, and on Windows
+  Server 2016, opening the terminal closed tiny, and what was not saved went
+  with it. Those have no way to run a shell in a pane, so tiny says so now, and
+  carries on.
+
 ## 0.9.3 - 2026-12-19
 
 The bare consoles, done properly. This version was tried beside 0.9.2, key by

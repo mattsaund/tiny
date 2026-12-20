@@ -132,6 +132,14 @@ impl Shell {
     /// Start a shell in `folder`, `rows` by `cols`.
     pub fn start(folder: &Path, rows: u16, cols: u16) -> Result<Self> {
         let (rows, cols) = (rows.max(2), cols.max(10));
+        // What a shell in a pane takes there, ConPTY, came in October 2018.
+        // Where it is missing `portable_pty` does not say so, it panics, and
+        // tiny would go and take along whatever is not saved.
+        #[cfg(windows)]
+        anyhow::ensure!(
+            windows_has(c"CreatePseudoConsole"),
+            "the terminal needs Windows from October 2018 or newer"
+        );
         let starting = STARTING.lock();
         let pty = native_pty_system()
             .openpty(PtySize {
@@ -344,6 +352,20 @@ fn shell_command() -> CommandBuilder {
     CommandBuilder::new_default_prog()
 }
 
+/// Whether this Windows has a function called `name`. Each version has brought
+/// more of them, and one that is linked to rather than asked about keeps tiny
+/// from starting at all on a Windows from before it.
+#[cfg(windows)]
+fn windows_has(name: &std::ffi::CStr) -> bool {
+    use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
+    // SAFETY: both names end in a zero, and the library is in every program
+    // Windows runs, for as long as it runs.
+    unsafe {
+        let kernel = GetModuleHandleW(windows_sys::w!("kernel32.dll"));
+        !kernel.is_null() && GetProcAddress(kernel, name.as_ptr().cast()).is_some()
+    }
+}
+
 /// Whether `name` is a program on the PATH.
 #[cfg(windows)]
 fn on_path(name: &str) -> bool {
@@ -553,6 +575,16 @@ mod tests {
             b"\x1bOA",
             "what a full-screen program asks for"
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_says_which_functions_it_has() {
+        assert!(
+            windows_has(c"CreatePseudoConsole"),
+            "every Windows this is tested on is newer than that"
+        );
+        assert!(!windows_has(c"CreateNothingOfTheSort"));
     }
 
     #[test]

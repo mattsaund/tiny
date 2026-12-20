@@ -1,6 +1,6 @@
 [package]
 name = "tiny"
-version = "0.9.3"
+version = "0.9.4"
 edition = "2024"
 # Let-chains, which this uses throughout, landed in 1.88.
 rust-version = "1.88"
@@ -39,10 +39,11 @@ vt100 = "0.18.1"
 filedescriptor = "0.8.3"
 signal-hook = "0.3.18"
 
-# The clipboard (see `clipboard`). Already in the build for other crates;
-# these features add only the few functions it calls.
+# The clipboard (see `clipboard`), and what this Windows can do (see `shell`).
+# Already in the build for other crates; these features add only the few
+# functions they call.
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_System_DataExchange", "Win32_System_Memory", "Win32_System_Ole"] }
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_System_DataExchange", "Win32_System_LibraryLoader", "Win32_System_Memory", "Win32_System_Ole"] }
 
 [dev-dependencies]
 # Reads `cargo metadata` when the third-party notices are written (see
