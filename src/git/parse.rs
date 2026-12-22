@@ -25,7 +25,9 @@ pub fn status(out: &str) -> Status {
             status.branch = branch(head);
             continue;
         }
-        let (codes, path) = record.split_at(record.len().min(2));
+        let Some((codes, path)) = record.split_at_checked(2) else {
+            continue;
+        };
         let path = path.trim_start().to_string();
         let mut chars = codes.chars();
         let (x, y) = (chars.next().unwrap_or(' '), chars.next().unwrap_or(' '));
@@ -87,7 +89,9 @@ pub fn marks(out: &str) -> Vec<(String, Mark)> {
     let mut marks = Vec::new();
     let mut records = out.split('\0').filter(|r| !r.is_empty());
     while let Some(record) = records.next() {
-        let (codes, path) = record.split_at(record.len().min(2));
+        let Some((codes, path)) = record.split_at_checked(2) else {
+            continue;
+        };
         let path = path.trim_start().to_string();
         let mut chars = codes.chars();
         let (x, y) = (chars.next().unwrap_or(' '), chars.next().unwrap_or(' '));
@@ -278,6 +282,17 @@ fn filler() -> DiffLine {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_is_no_record_is_passed_over() {
+        for odd in ["\u{65e5}\u{672c}", "\u{fffd}\0", "M", "\0\0", " \u{e9}"] {
+            assert!(status(odd).staged.is_empty(), "{odd:?}");
+            assert_eq!(
+                marks(&format!("{odd}\0?? a.txt\0")).last().unwrap().0,
+                "a.txt"
+            );
+        }
+    }
 
     #[test]
     fn branches_here_and_on_remotes_and_which_is_checked_out() {

@@ -54,8 +54,10 @@ call before 1.0.
 - **The terminal in a pane.** A program that prints faster than tiny takes it in, as
   `yes` does, froze tiny for as long as it ran and took ever more memory. A long
   paste into a program that does not read froze it as well. Neither holds up
-  anything now. And some emoji in the last column of the bottom line, `⚠️` for one,
-  could crash tiny along with all that was not saved.
+  anything now. Some emoji in the last column of the bottom line, `⚠️` for one,
+  could crash tiny along with all that was not saved. And before Windows 11 a command
+  longer than the pane is wide was drawn over itself, as the shell had missed how
+  large the pane is.
 - **Pipes, devices and huge files.** The browser's cursor coming to a named pipe was
   enough to stop tiny for good, along with all that was not saved, and so was a
   search or a copy with one in the project. tiny says what it is now and leaves it

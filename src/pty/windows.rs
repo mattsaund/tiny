@@ -13,7 +13,9 @@ use std::sync::OnceLock;
 
 use windows_sys::Win32::Foundation::{HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0};
 use windows_sys::Win32::Security::TOKEN_QUERY;
-use windows_sys::Win32::System::Console::{COORD, HPCON, PSEUDOCONSOLE_INHERIT_CURSOR};
+use windows_sys::Win32::System::Console::{
+    COORD, HPCON, PSEUDOCONSOLE_INHERIT_CURSOR, SetConsoleCtrlHandler,
+};
 use windows_sys::Win32::System::Environment::{CreateEnvironmentBlock, DestroyEnvironmentBlock};
 use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 use windows_sys::Win32::System::Threading::{
@@ -238,6 +240,10 @@ fn run(command: &Command, console: HPCON) -> io::Result<OwnedHandle> {
         startup.StartupInfo.hStdOutput = INVALID_HANDLE_VALUE;
         startup.StartupInfo.hStdError = INVALID_HANDLE_VALUE;
         startup.lpAttributeList = list;
+        // Ctrl+C can be turned off for a program, as `start /b` does it, and is off
+        // for all that this one starts, then. In a terminal nobody could stop anything
+        // like that. This turns it on again.
+        SetConsoleCtrlHandler(None, 0);
         let mut started: PROCESS_INFORMATION = std::mem::zeroed();
         let done = UpdateProcThreadAttribute(
             list,

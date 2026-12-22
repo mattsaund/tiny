@@ -39,6 +39,10 @@ use anyhow::{Context, Result, anyhow};
 /// invented segment lengths.
 const MAX_JPEG_SCAN: u64 = 4 * 1024 * 1024;
 
+/// How many segments are looked at on the way there. The most a real file has is a
+/// few hundred, and in a corrupt one there is room for a million.
+const MAX_JPEG_SEGMENTS: usize = 4096;
+
 /// The dimensions of the image in `path`, from its header alone.
 ///
 /// The format is identified by its magic bytes, not by the file's extension,
@@ -126,20 +130,22 @@ fn ico(b: &[u8]) -> Option<(u32, u32)> {
 /// of one gives a confident wrong answer.
 fn jpeg(file: &mut File) -> Result<Option<(u32, u32)>> {
     let mut pos = 2u64;
-    while pos < MAX_JPEG_SCAN {
-        let header = at(file, pos, 4)?;
-        let [lead, mut marker] = [*header.first().unwrap_or(&0), *header.get(1).unwrap_or(&0)];
-        if lead != 0xFF {
+    for _ in 0..MAX_JPEG_SEGMENTS {
+        if pos >= MAX_JPEG_SCAN {
+            break;
+        }
+        // Any number of 0xFF bytes may pad the gap before a marker. They are read a
+        // page at a time, as one off a damaged card can have megabytes of them.
+        let ahead = at(file, pos, 4096)?;
+        let padding = ahead.iter().take_while(|&&byte| byte == 0xFF).count();
+        if padding == ahead.len() && padding > 1 {
+            pos += padding as u64 - 1;
+            continue;
+        }
+        let Some(&marker) = ahead.get(padding).filter(|_| padding > 0) else {
             return Ok(None);
-        }
-        // Any number of 0xFF bytes may pad the gap before a marker.
-        let mut skipped = 0u64;
-        while marker == 0xFF {
-            skipped += 1;
-            let next = at(file, pos + 1 + skipped, 2)?;
-            marker = *next.first().unwrap_or(&0);
-        }
-        pos += 2 + skipped;
+        };
+        pos += padding as u64 + 1;
         match marker {
             // Start of frame, in every one of its flavors.
             0xC0..=0xCF if !matches!(marker, 0xC4 | 0xC8 | 0xCC) => {
@@ -396,6 +402,27 @@ mod tests {
             measure(&td, "exif.jpg", &jpeg_bytes(4032, 3024, 60_000)).unwrap(),
             (4032, 3024)
         );
+    }
+
+    #[test]
+    fn a_jpeg_full_of_nothing_is_soon_over() {
+        let td = tempfile::tempdir().unwrap();
+        let after = |what: &[u8]| {
+            let mut v = vec![0xFF, 0xD8];
+            v.extend_from_slice(what);
+            v.extend_from_slice(&jpeg_bytes(64, 48, 0)[2..]);
+            measure(&td, "a.jpg", &v).ok()
+        };
+        // As a damaged card has it. Padding does no harm to a picture, as far in as is
+        // looked.
+        for length in [1, 2, 4094, 4095, 4096, 4097, 8190, 3 << 20] {
+            assert_eq!(after(&vec![0xFF; length]), Some((64, 48)), "{length}");
+        }
+        assert_eq!(after(&vec![0xFF; 5 << 20]), None);
+        // Nor are empty comments, up to more than anybody has.
+        let comments = |n| [0xFF, 0xFE, 0, 2].repeat(n);
+        assert_eq!(after(&comments(1000)), Some((64, 48)));
+        assert_eq!(after(&comments(1_000_000)), None);
     }
 
     #[test]

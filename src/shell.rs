@@ -108,8 +108,11 @@ pub struct Shell {
     /// What was typed that is not handed over yet, and the thread that does it.
     typed: Arc<Mutex<Vec<u8>>>,
     typist: JoinHandle<()>,
-    /// Rows and columns, as the pseudo-terminal was last told.
+    /// Rows and columns, whether the pseudo-terminal is still to be told of them, and
+    /// how many bytes have come from it, see [`Shell::tell_size`].
     size: (u16, u16),
+    untold: bool,
+    heard: usize,
     /// There was more of what it wrote than there was time for, the last time.
     pub behind: bool,
     /// The shell has exited.
@@ -333,6 +336,8 @@ impl Shell {
                 Answers::default(),
             ),
             size: (rows, cols),
+            untold: false,
+            heard: 0,
             behind: false,
             done: false,
         })
@@ -371,6 +376,8 @@ impl Shell {
             self.taken += piece.len();
             read += piece.len();
         }
+        self.heard = self.heard.saturating_add(read);
+        self.tell_size();
         let mut news = read > 0;
         if over && !news && !self.done {
             self.done = true;
@@ -457,7 +464,20 @@ impl Shell {
         self.parser
             .screen_mut()
             .set_size(nonzero(rows), nonzero(cols));
-        let _ = self.pty.resize(rows, cols);
+        self.untold = true;
+        self.tell_size();
+    }
+
+    /// Tell the pseudo-terminal of a new size, once there is somebody to hear it. A
+    /// ConPTY asks where the cursor is before it lets the shell in, and one from before
+    /// Windows 11 can forget the size it is told until then. The shell went on drawing
+    /// for the one it was started with, and left a letter on a row of its own wherever
+    /// it broke a line.
+    fn tell_size(&mut self) {
+        let heard = cfg!(unix) || self.heard > b"\x1b[6n".len();
+        if heard && std::mem::take(&mut self.untold) {
+            let _ = self.pty.resize(self.size.0, self.size.1);
+        }
     }
 
     /// Scroll back through what has gone off the top, or forward again.

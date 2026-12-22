@@ -994,8 +994,7 @@ fn the_terminal_runs_a_shell_in_the_project() {
     tiny.send("echo ti\"\"ny\"\"shell\r");
     tiny.wait_for("tinyshell");
     // Ctrl+O hands the keyboard back, and the shell stays.
-    tiny.send("\x0f");
-    tiny.wait_until("the keyboard back", |t| !t.text().contains(IN_THE_SHELL));
+    out_of_the_shell(&mut tiny);
     assert!(tiny.text().contains("tinyshell"), "{}", tiny.text());
     tiny.send("\x0f");
     tiny.wait_for(IN_THE_SHELL);
@@ -1010,27 +1009,56 @@ fn quitting_with_the_shell_still_running_takes_it_along() {
     tiny.wait_for("README.md");
     tiny.send("\x0f");
     tiny.wait_for(IN_THE_SHELL);
-    tiny.send("\x0f");
-    tiny.wait_until("the keyboard back", |t| !t.text().contains(IN_THE_SHELL));
+    out_of_the_shell(&mut tiny);
     // Ctrl+Q, and tiny has to be gone, shell and all, within the patience.
     tiny.quit();
 }
 
-/// tiny with the keyboard in a shell, on Unix one that is the same everywhere.
+/// Starts a program with Ctrl+C turned off, as `start /b` does. Not a test, but what
+/// this program does in [`in_a_shell`] when it is given that program and a folder.
+#[cfg(windows)]
+#[test]
+fn starts_without_ctrl_c() {
+    use windows_sys::Win32::System::Console::SetConsoleCtrlHandler;
+
+    let args: Vec<_> = std::env::args_os().collect();
+    let [.., this, program, folder] = args.as_slice() else {
+        return;
+    };
+    if this == "starts_without_ctrl_c" {
+        // SAFETY: it takes whether to ignore Ctrl+C, and nothing to call here.
+        unsafe { SetConsoleCtrlHandler(None, 1) };
+        let ended = Command::new(program).arg(folder).status().unwrap();
+        std::process::exit(ended.code().unwrap_or(1));
+    }
+}
+
+/// tiny with the keyboard in a shell, on Unix one that is the same everywhere. On
+/// Windows it is started with Ctrl+C turned off, which is not to be so in the shell.
 fn in_a_shell() -> Tiny {
     let mut env = vec![
         ("TERM", "xterm-256color"),
         ("LANG", "en_US.UTF-8"),
         ("SHELL", "/bin/sh"),
     ];
+    let mut through = Vec::new();
     if cfg!(windows) {
         env.push(("WT_SESSION", "tests"));
+        let this = std::env::current_exe().unwrap();
+        through.push(this.to_string_lossy().into_owned());
+        through.extend(["--exact", "--nocapture", "starts_without_ctrl_c"].map(String::from));
     }
-    let mut tiny = Tiny::start_in(100, 30, &env);
+    let mut tiny = Tiny::start_through(&through, MODERN, 100, 30, &env);
     tiny.wait_for("README.md");
     tiny.send("\x0f");
     tiny.wait_for(IN_THE_SHELL);
     tiny
+}
+
+/// The keyboard back in tiny, with the shell going on.
+fn out_of_the_shell(tiny: &mut Tiny) {
+    tiny.send("\x0f");
+    tiny.wait_until("the keyboard back", |t| !t.text().contains(IN_THE_SHELL));
 }
 
 /// It was read to the last of it before a key was looked at, and there is none.
@@ -1043,16 +1071,56 @@ fn a_program_that_prints_without_end_does_not_keep_the_keys() {
         "x='without end '; for i in 1 2 3 4 5 6 7 8; do x=$x$x; done; while :; do echo $x; done\r"
     });
     tiny.wait_for("end without end without end");
-    tiny.send("\x0f");
-    tiny.wait_until("the keyboard back", |t| !t.text().contains(IN_THE_SHELL));
+    out_of_the_shell(&mut tiny);
     tiny.send("\x0f");
     tiny.wait_for(IN_THE_SHELL);
-    // Ctrl+C ends it, and what is typed after that is read.
-    tiny.send("\x03");
-    tiny.send("\recho it \"\"is over\r");
-    tiny.wait_for("it is over");
-    tiny.send("\x0f");
-    tiny.wait_until("the keyboard back", |t| !t.text().contains(IN_THE_SHELL));
+    // Ctrl+C ends it, and what is typed after that is read. Systems and shells throw
+    // away what comes before they are done with that, or a part of it, so this is
+    // typed until it has come through.
+    let start = Instant::now();
+    loop {
+        tiny.send("\x03");
+        std::thread::sleep(Duration::from_millis(200));
+        tiny.send("echo it\"\"is\"\"over\r");
+        if tiny.shows_within("itisover", Duration::from_secs(2)) {
+            break;
+        }
+        assert!(start.elapsed() < PATIENCE, "it went on:\n{}", tiny.text());
+    }
+    out_of_the_shell(&mut tiny);
+    tiny.quit();
+}
+
+/// Before Windows 11 it drew for the size it was started with, as the one the pane got
+/// right after that was forgotten. Where it broke a line it left a letter on a row of
+/// its own.
+#[cfg(windows)]
+#[test]
+fn the_shell_knows_how_tall_its_pane_is() {
+    let mut tiny = in_a_shell();
+    tiny.wait_for("PS ");
+    // The pane is the last one that begins in the column behind the browser.
+    let edge = |y| tiny.row(y).chars().nth(15);
+    let top = (0..30).rfind(|&y| edge(y) == Some('\u{250c}')).unwrap();
+    let bottom = (top..30).find(|&y| edge(y) == Some('\u{2514}')).unwrap();
+    let rows = bottom - top - 1;
+    let start = Instant::now();
+    loop {
+        tiny.send("\"it is $([Console]::WindowHeight) tall\"\r");
+        if tiny.shows_within(&format!("it is {rows} tall"), Duration::from_secs(5)) {
+            break;
+        }
+        assert!(start.elapsed() < PATIENCE, "not {rows}:\n{}", tiny.text());
+    }
+    // A line longer than the pane is wide goes on in the row below.
+    tiny.send("'abcdefghij' * 12\r");
+    let line = "abcdefghij".repeat(12);
+    let (first, rest) = line.split_at(100 - 15 - 2);
+    tiny.wait_until("the line and its rest", |t| {
+        let is = |y: u16, text: &str| t.row(y).contains(&format!("\u{2502}{text}"));
+        (top..bottom).any(|y| is(y, first) && is(y + 1, &format!("{rest} ")))
+    });
+    out_of_the_shell(&mut tiny);
     tiny.quit();
 }
 
@@ -1066,8 +1134,7 @@ fn a_long_paste_that_a_program_does_not_read_is_no_trouble() {
     tiny.wait_for("asleep");
     let paste = "some words\n".repeat(30_000);
     tiny.send(format!("\x1b[200~{paste}\x1b[201~"));
-    tiny.send("\x0f");
-    tiny.wait_until("the keyboard back", |t| !t.text().contains(IN_THE_SHELL));
+    out_of_the_shell(&mut tiny);
     tiny.quit();
 }
 
