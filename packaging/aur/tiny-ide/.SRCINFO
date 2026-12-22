@@ -1,6 +1,6 @@
 pkgbase = tiny-ide
 	pkgdesc = An IDE, text editor, and file browser in the terminal
-	pkgver = 0.9.6
+	pkgver = 0.9.7
 	pkgrel = 1
 	url = https://github.com/mattsaund/tiny
 	arch = x86_64
@@ -19,7 +19,7 @@ pkgbase = tiny-ide
 	conflicts = tiny-ide-bin
 	conflicts = tiny
 	options = !lto
-	source = tiny-ide-0.9.6.tar.gz::https://github.com/mattsaund/tiny/archive/refs/tags/v0.9.6.tar.gz
-	sha256sums = 3d4ff4f479eefdd7f0864d0eb8ef329abe221a8bac10b60a78870154fa830c05
+	source = tiny-ide-0.9.7.tar.gz::https://github.com/mattsaund/tiny/archive/refs/tags/v0.9.7.tar.gz
+	sha256sums = 950bca620c85d7112c3ab887dd8edfa5ef8a39ffc4fd99f09d8ecb7fe2a2dbdc
 
 pkgname = tiny-ide
