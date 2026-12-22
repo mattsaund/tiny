@@ -1162,7 +1162,7 @@ fn a_long_paste_that_a_program_does_not_read_is_no_trouble() {
 }
 
 /// On the Hurd nothing of it did, see `AT_ONCE` in src/shell.rs. On NetBSD the end was
-/// missing when the program did not keep up, see `Ours` in src/pty/unix.rs, and the
+/// missing when the program did not keep up, see `WAITS` in src/pty/unix.rs, and the
 /// second one here is for that: what comes before the program has begun to read is a
 /// little more than fits. Redox has no `stty`.
 #[cfg(all(unix, not(target_os = "redox")))]

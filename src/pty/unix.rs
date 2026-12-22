@@ -88,11 +88,15 @@ impl Pty {
     }
 }
 
-/// tiny's side of the terminal, to read from or to write to.
+/// Whether it is tiny that waits until there is something to read or room for more,
+/// and not the system.
 ///
-/// On NetBSD this waits by itself until there is something to read, or room for more.
-/// With the system waiting for room, the end of what was written is lost: up to 100
-/// bytes, which it takes for written as soon as it has begun with them.
+/// Where NetBSD waits for room, the end of what was written is lost: up to 100 bytes,
+/// which it takes for written as soon as it has begun with them. Nowhere else: that
+/// there is nothing yet is what Redox answers when the program is gone.
+const WAITS: bool = cfg!(target_os = "netbsd");
+
+/// tiny's side of the terminal, to read from or to write to.
 pub struct Ours(File);
 
 impl Ours {
@@ -117,7 +121,9 @@ impl Read for Ours {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         loop {
             match self.0.read(buf) {
-                Err(e) if e.kind() == ErrorKind::WouldBlock => self.wait_for(libc::POLLIN)?,
+                Err(e) if WAITS && e.kind() == ErrorKind::WouldBlock => {
+                    self.wait_for(libc::POLLIN)?;
+                }
                 read => return read,
             }
         }
@@ -128,7 +134,9 @@ impl Write for Ours {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
         loop {
             match self.0.write(bytes) {
-                Err(e) if e.kind() == ErrorKind::WouldBlock => self.wait_for(libc::POLLOUT)?,
+                Err(e) if WAITS && e.kind() == ErrorKind::WouldBlock => {
+                    self.wait_for(libc::POLLOUT)?;
+                }
                 written => return written,
             }
         }
@@ -172,9 +180,7 @@ fn open(rows: u16, cols: u16) -> io::Result<(OwnedFd, OwnedFd)> {
         }
     }
     // SAFETY: this takes any numbers, and the first is open.
-    if cfg!(target_os = "netbsd")
-        && unsafe { libc::fcntl(both.0.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK) } == -1
-    {
+    if WAITS && unsafe { libc::fcntl(both.0.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK) } == -1 {
         return Err(io::Error::last_os_error());
     }
     Ok(both)
