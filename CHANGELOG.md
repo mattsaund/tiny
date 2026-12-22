@@ -5,8 +5,9 @@ Each version is a `v` tag, with ready-made binaries on its
 
 ## 0.9.7 - 2026-12-22
 
-Code that can be read on a light terminal, older Windows that updates itself, and a
-last look at every setting and every plugin call before 1.0.
+Code that can be read on a light terminal, older Windows that updates itself, several
+ways to hang or crash tiny gone, and a last look at every setting and every plugin
+call before 1.0.
 [All the settings and keys](docs/settings.md) and
 [all a plugin can do](docs/plugins.md) have a page each now.
 
@@ -50,6 +51,11 @@ last look at every setting and every plugin call before 1.0.
   only 16 colors, text on white is in those that can be read there. Bold text on a
   white Windows console was gray, and after a `color f0` in it tiny was black where
   there was text and white where there was none.
+- **The terminal in a pane.** A program that prints faster than tiny takes it in, as
+  `yes` does, froze tiny for as long as it ran and took ever more memory. A long
+  paste into a program that does not read froze it as well. Neither holds up
+  anything now. And some emoji in the last column of the bottom line, `⚠️` for one,
+  could crash tiny along with all that was not saved.
 - **Pipes, devices and huge files.** The browser's cursor coming to a named pipe was
   enough to stop tiny for good, along with all that was not saved, and so was a
   search or a copy with one in the project. tiny says what it is now and leaves it

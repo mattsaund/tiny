@@ -1016,6 +1016,61 @@ fn quitting_with_the_shell_still_running_takes_it_along() {
     tiny.quit();
 }
 
+/// tiny with the keyboard in a shell, on Unix one that is the same everywhere.
+fn in_a_shell() -> Tiny {
+    let mut env = vec![
+        ("TERM", "xterm-256color"),
+        ("LANG", "en_US.UTF-8"),
+        ("SHELL", "/bin/sh"),
+    ];
+    if cfg!(windows) {
+        env.push(("WT_SESSION", "tests"));
+    }
+    let mut tiny = Tiny::start_in(100, 30, &env);
+    tiny.wait_for("README.md");
+    tiny.send("\x0f");
+    tiny.wait_for(IN_THE_SHELL);
+    tiny
+}
+
+/// It was read to the last of it before a key was looked at, and there is none.
+#[test]
+fn a_program_that_prints_without_end_does_not_keep_the_keys() {
+    let mut tiny = in_a_shell();
+    tiny.send(if cfg!(windows) {
+        "while (1) { 'without end ' * 300 }\r"
+    } else {
+        "x='without end '; for i in 1 2 3 4 5 6 7 8; do x=$x$x; done; while :; do echo $x; done\r"
+    });
+    tiny.wait_for("end without end without end");
+    tiny.send("\x0f");
+    tiny.wait_until("the keyboard back", |t| !t.text().contains(IN_THE_SHELL));
+    tiny.send("\x0f");
+    tiny.wait_for(IN_THE_SHELL);
+    // Ctrl+C ends it, and what is typed after that is read.
+    tiny.send("\x03");
+    tiny.send("\recho it \"\"is over\r");
+    tiny.wait_for("it is over");
+    tiny.send("\x0f");
+    tiny.wait_until("the keyboard back", |t| !t.text().contains(IN_THE_SHELL));
+    tiny.quit();
+}
+
+/// Handing it over was waiting for it to be read. On Windows a paste comes as keys,
+/// and there is always room for those.
+#[cfg(unix)]
+#[test]
+fn a_long_paste_that_a_program_does_not_read_is_no_trouble() {
+    let mut tiny = in_a_shell();
+    tiny.send("echo a\"\"sleep; sleep 300\r");
+    tiny.wait_for("asleep");
+    let paste = "some words\n".repeat(30_000);
+    tiny.send(format!("\x1b[200~{paste}\x1b[201~"));
+    tiny.send("\x0f");
+    tiny.wait_until("the keyboard back", |t| !t.text().contains(IN_THE_SHELL));
+    tiny.quit();
+}
+
 #[test]
 fn the_function_and_control_keys_open_what_they_should() {
     let mut tiny = Tiny::start("xterm-256color", 100, 30);

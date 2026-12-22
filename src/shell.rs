@@ -21,13 +21,23 @@
 //! speak kitty's graphics or iTerm2's escapes to an emulator that knows
 //! neither, so those are taken away, and `TERM` says what this is: an xterm,
 //! more or less.
+//!
+//! # Not waiting for it
+//!
+//! Until 0.9.7 a program that printed faster than the emulator reads, as `yes`
+//! does, was taken in to the last of it before tiny did anything else, and what
+//! was still to come took ever more memory. It waits for tiny now, once it is
+//! [`AHEAD`] of it, and tiny draws and looks at the keys after every [`TURN`]. The
+//! other way around, a long paste into a program that does not read kept tiny
+//! until it did. So there is a thread to hand over what is typed as well.
 
 use std::io::{Read, Write};
 use std::num::NonZeroU16;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::Mutex;
-use std::sync::mpsc::{Receiver, TryRecvError, channel};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEventKind};
@@ -37,6 +47,22 @@ use crate::pty::Pty;
 
 /// How far back the screen is kept, in lines, for the wheel to scroll to.
 const SCROLLBACK: usize = 5000;
+
+/// How many bytes a program can have printed before it has to wait for tiny to take
+/// them in: more than there is time for between two looks at it, or it would be
+/// slower here than it has to be.
+const AHEAD: usize = 1024 * 1024;
+
+/// How long is spent on taking them in before the screen is drawn again: a frame.
+const TURN: Duration = Duration::from_millis(16);
+
+/// How many of them in one turn are worth waiting for more in the same one.
+const A_LOT: usize = 64 * 1024;
+
+/// How many bytes a program can leave unread before its questions are no longer
+/// answered. One that asks without end and never reads would fill the memory with
+/// the answers.
+const UNREAD: usize = 64 * 1024;
 
 /// The variables tiny's own terminal sets that are not true of this one, see
 /// the module docs.
@@ -70,12 +96,22 @@ const OTHER_TERMINALS: &[&str] = &[
 /// One shell, running.
 pub struct Shell {
     pty: Pty,
-    writer: Box<dyn Write + Send>,
     parser: vt100::Parser<Answers>,
-    /// What the shell wrote, from the thread reading it.
-    output: Receiver<Vec<u8>>,
+    /// What the shell wrote, and the thread reading it.
+    written: Arc<Mutex<Vec<u8>>>,
+    reader: JoinHandle<()>,
+    /// What of it is being taken in, how much of that has been, and the last two
+    /// bytes that were.
+    taking: Vec<u8>,
+    taken: usize,
+    before: [u8; 2],
+    /// What was typed that is not handed over yet, and the thread that does it.
+    typed: Arc<Mutex<Vec<u8>>>,
+    typist: JoinHandle<()>,
     /// Rows and columns, as the pseudo-terminal was last told.
     size: (u16, u16),
+    /// There was more of what it wrote than there was time for, the last time.
+    pub behind: bool,
     /// The shell has exited.
     pub done: bool,
 }
@@ -89,6 +125,14 @@ struct Answers {
     title: Option<String>,
     /// What is known of the colors tiny is drawn in.
     shades: Shades,
+}
+
+impl Answers {
+    fn reply(&mut self, answer: &[u8]) {
+        if self.replies.len() < UNREAD {
+            self.replies.extend_from_slice(answer);
+        }
+    }
 }
 
 impl vt100::Callbacks for Answers {
@@ -105,14 +149,13 @@ impl vt100::Callbacks for Answers {
             // Where the cursor is.
             (None, 'n', Some(6)) => {
                 let (row, col) = screen.cursor_position();
-                let reply = format!("\x1b[{};{}R", row + 1, col + 1);
-                self.replies.extend_from_slice(reply.as_bytes());
+                self.reply(format!("\x1b[{};{}R", row + 1, col + 1).as_bytes());
             }
             // Whether all is well.
-            (None, 'n', Some(5)) => self.replies.extend_from_slice(b"\x1b[0n"),
+            (None, 'n', Some(5)) => self.reply(b"\x1b[0n"),
             // What kind of terminal: a VT220 with color, as xterm says.
-            (None, 'c', None | Some(0)) => self.replies.extend_from_slice(b"\x1b[?62;22c"),
-            (Some(b'>'), 'c', _) => self.replies.extend_from_slice(b"\x1b[>0;0;0c"),
+            (None, 'c', None | Some(0)) => self.reply(b"\x1b[?62;22c"),
+            (Some(b'>'), 'c', _) => self.reply(b"\x1b[>0;0;0c"),
             _ => {}
         }
     }
@@ -131,8 +174,91 @@ impl vt100::Callbacks for Answers {
         if let Some(Rgb(r, g, b)) = color {
             // As xterm says it, each part in four digits.
             let color = format!("rgb:{r:02x}{r:02x}/{g:02x}{g:02x}/{b:02x}{b:02x}");
-            let reply = format!("\x1b]{about};{color}\x07");
-            self.replies.extend_from_slice(reply.as_bytes());
+            self.reply(format!("\x1b]{about};{color}\x07").as_bytes());
+        }
+    }
+}
+
+/// Hand `bytes` to the emulator, which was given the two `before` them last.
+///
+/// All as they are, but for one: U+FE0F makes the character before it an emoji, and
+/// some twice as wide by that, `\u{26a0}` for one. If that is in the last column, the
+/// emulator takes it to the next line. Where it has to scroll for that, it leaves
+/// half of it behind, and ends the program once something is drawn over that. So
+/// there it is U+FE0E, by which the character stays as it is. The two differ in the
+/// last of their three bytes.
+fn show(parser: &mut vt100::Parser<Answers>, before: &mut [u8; 2], bytes: &[u8]) {
+    const EMOJI: u8 = 0x8f;
+    const TEXT: u8 = 0x8e;
+    let mut give = |parser: &mut vt100::Parser<Answers>, bytes: &[u8]| {
+        parser.process(bytes);
+        for &byte in &bytes[bytes.len().saturating_sub(2)..] {
+            *before = [before[1], byte];
+        }
+        *before == [0xef, 0xb8]
+    };
+    let mut rest = bytes;
+    while rest.contains(&EMOJI) {
+        let at = rest.iter().position(|&byte| byte == EMOJI).unwrap_or(0);
+        let begun = give(parser, &rest[..at]);
+        let edge = begun && narrow_at_the_edge(parser.screen());
+        give(parser, &[if edge { TEXT } else { EMOJI }]);
+        rest = &rest[at + 1..];
+    }
+    give(parser, rest);
+}
+
+/// Whether the last character was drawn in the last column, and only in that.
+fn narrow_at_the_edge(screen: &vt100::Screen) -> bool {
+    let ((row, col), (_, width)) = (screen.cursor_position(), screen.size());
+    // Scrolled back, the cell there is another one.
+    let wide = screen.scrollback() == 0
+        && screen
+            .cell(row, width.get() - 1)
+            .is_some_and(vt100::Cell::is_wide_continuation);
+    col >= width.get() && !wide
+}
+
+/// What is on its way from one thread to another. One that ended badly while it had
+/// it did it no harm.
+fn lock(bytes: &Mutex<Vec<u8>>) -> MutexGuard<'_, Vec<u8>> {
+    bytes.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Read what a shell writes into `written`, until it is over or nobody has that any
+/// more. With enough in there it is left to the shell, which then has to wait, until
+/// somebody takes it and says so.
+fn read(mut from: impl Read, written: &Weak<Mutex<Vec<u8>>>) {
+    let mut buf = [0u8; 16 * 1024];
+    while let Ok(n @ 1..) = from.read(&mut buf) {
+        loop {
+            let Some(written) = written.upgrade() else {
+                // Windows still has to get rid of the rest, or it never lets go of
+                // the terminal.
+                while cfg!(windows) && from.read(&mut buf).is_ok_and(|n| n > 0) {}
+                return;
+            };
+            let mut written = lock(&written);
+            if written.len() < AHEAD {
+                written.extend_from_slice(&buf[..n]);
+                break;
+            }
+            drop(written);
+            thread::park();
+        }
+    }
+}
+
+/// Hand over what is `typed` to a shell, as it comes, until nobody has that any
+/// more.
+fn hand_over(typed: &Weak<Mutex<Vec<u8>>>, mut to: impl Write) {
+    while let Some(typed) = typed.upgrade() {
+        let bytes = std::mem::take(&mut *lock(&typed));
+        drop(typed);
+        if bytes.is_empty() {
+            thread::park();
+        } else if to.write_all(&bytes).is_err() || to.flush().is_err() {
+            return;
         }
     }
 }
@@ -186,59 +312,72 @@ impl Shell {
         command.env("COLORTERM", "truecolor");
         let pty = Pty::start(command, rows, cols).context("could not start a shell")?;
         drop(starting);
-        let mut reader = pty.reader()?;
-        let writer = Box::new(pty.writer()?);
-        let (send, output) = channel();
-        std::thread::spawn(move || {
-            let mut buf = [0u8; 16 * 1024];
-            loop {
-                match reader.read(&mut buf) {
-                    Ok(0) | Err(_) => break,
-                    Ok(n) => {
-                        if send.send(buf[..n].to_vec()).is_err() {
-                            break;
-                        }
-                    }
-                }
-            }
-        });
+        let (written, typed) = (Arc::default(), Arc::default());
+        let (from, into) = (pty.reader()?, Arc::downgrade(&written));
+        let reader = thread::spawn(move || read(from, &into));
+        let (keys, to) = (Arc::downgrade(&typed), pty.writer()?);
+        let typist = thread::spawn(move || hand_over(&keys, to));
         Ok(Self {
             pty,
-            writer,
+            written,
+            reader,
+            taking: Vec::new(),
+            taken: 0,
+            before: [0; 2],
+            typed,
+            typist,
             parser: vt100::Parser::new_with_callbacks(
                 nonzero(rows),
                 nonzero(cols),
                 SCROLLBACK,
                 Answers::default(),
             ),
-            output,
             size: (rows, cols),
+            behind: false,
             done: false,
         })
     }
 
-    /// Take in whatever the shell has written since last asked, and notice
-    /// it exiting. Returns whether there is anything new to draw. A program
-    /// that wants to know its colors is told of the `shades`.
+    /// Take in what the shell has written since last asked, as much of it as
+    /// there is time for, and notice it exiting. Returns whether there is
+    /// anything new to draw. A program that wants to know its colors is told
+    /// of the `shades`.
     pub fn poll(&mut self, shades: Shades) -> bool {
         self.parser.callbacks_mut().shades = shades;
-        let mut news = false;
-        loop {
-            match self.output.try_recv() {
-                Ok(bytes) => {
-                    self.parser.process(&bytes);
-                    news = true;
-                }
-                Err(TryRecvError::Empty) => break,
-                Err(TryRecvError::Disconnected) => {
-                    news |= !self.done;
-                    self.done = true;
-                    break;
+        let over = self.reader.is_finished();
+        let began = Instant::now();
+        let mut read = 0;
+        self.behind = true;
+        while began.elapsed() < TURN {
+            if self.taken == self.taking.len() {
+                // The thread goes on in the one that is empty now.
+                self.taking.clear();
+                self.taken = 0;
+                std::mem::swap(&mut self.taking, &mut *lock(&self.written));
+                self.reader.thread().unpark();
+                if self.taking.is_empty() {
+                    if read < A_LOT {
+                        self.behind = false;
+                        break;
+                    }
+                    // Who prints that much has more in a moment.
+                    thread::sleep(Duration::from_millis(1));
+                    continue;
                 }
             }
+            let rest = &self.taking[self.taken..];
+            let piece = &rest[..rest.len().min(4096)];
+            show(&mut self.parser, &mut self.before, piece);
+            self.taken += piece.len();
+            read += piece.len();
+        }
+        let mut news = read > 0;
+        if over && !news && !self.done {
+            self.done = true;
+            news = true;
         }
         let replies = std::mem::take(&mut self.parser.callbacks_mut().replies);
-        if !replies.is_empty() {
+        if !replies.is_empty() && lock(&self.typed).len() < UNREAD {
             self.write(&replies);
         }
         // A ConPTY keeps its end open after the shell has gone, so the reader
@@ -304,8 +443,8 @@ impl Shell {
     }
 
     fn write(&mut self, bytes: &[u8]) {
-        let _ = self.writer.write_all(bytes);
-        let _ = self.writer.flush();
+        lock(&self.typed).extend_from_slice(bytes);
+        self.typist.thread().unpark();
     }
 
     /// Make the terminal `rows` by `cols`, when that is not what it is.
@@ -345,6 +484,12 @@ impl Shell {
 impl Drop for Shell {
     /// The shell goes with its pane, and with tiny.
     fn drop(&mut self) {
+        // Both threads end once what they work on is gone. The one that reads has
+        // to hear of it before anything here waits for the terminal to be over.
+        self.written = Arc::default();
+        self.reader.thread().unpark();
+        self.typed = Arc::default();
+        self.typist.thread().unpark();
         let _ = self.pty.kill();
     }
 }
@@ -651,6 +796,34 @@ mod tests {
             spell(M::ButtonMotion, E::Sgr, MouseEventKind::Drag(left)).unwrap(),
             b"\x1b[<32;5;3M"
         );
+    }
+
+    #[test]
+    fn an_emoji_at_the_edge_of_the_last_line_is_no_trouble() {
+        let drawn = |text: &str, at_once: bool| {
+            let mut parser =
+                vt100::Parser::new_with_callbacks(nonzero(3), nonzero(10), 9, Answers::default());
+            let mut before = [0; 2];
+            for piece in text.as_bytes().chunks(if at_once { text.len() } else { 1 }) {
+                show(&mut parser, &mut before, piece);
+            }
+            let rows: Vec<String> = parser.screen().rows(0, 10).collect();
+            rows
+        };
+        for at_once in [true, false] {
+            // Over the half of it that was left behind on the line above.
+            let text = "\x1b[3;1H123456789\u{26a0}\u{fe0f}\x1b[2;10Hx\x1b[1;10Hy\x1b[3;10Hz";
+            assert_eq!(
+                drawn(text, at_once),
+                ["         y", "         x", "123456789z"]
+            );
+            let text = "\x1b[3;1H123456789\u{26a0}\u{fe0f}";
+            assert_eq!(drawn(text, at_once)[2], "123456789\u{26a0}\u{fe0e}");
+            // Anywhere else it is an emoji, and one that is wide already stays it.
+            for text in ["12345678\u{26a0}\u{fe0f}", "12345678\u{26a1}\u{fe0f}"] {
+                assert_eq!(drawn(text, at_once)[0], text);
+            }
+        }
     }
 
     #[test]

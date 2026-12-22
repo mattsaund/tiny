@@ -86,6 +86,12 @@ impl App {
         self.term.is_some()
     }
 
+    /// Whether the shell writes faster than it is taken in, so that there is no
+    /// time to wait for a key.
+    pub fn terminal_behind(&self) -> bool {
+        self.term.as_ref().is_some_and(|shell| shell.behind)
+    }
+
     /// Take in what the shell has written. Returns whether there is anything
     /// new to draw. A shell that has exited takes its pane with it.
     pub fn poll_terminal(&mut self) -> bool {

@@ -387,8 +387,9 @@ fn run(terminal: &mut screen::Terminal, app: &mut App) -> Result<()> {
             // milliseconds away, and the marks beside the line numbers
             // should not wait half a second behind it. Colors still being
             // read in behind a guess are drawn again the moment nothing else
-            // is happening, see `highlight::Resume::behind`.
-            let wait = if app.colors_behind {
+            // is happening, see `highlight::Resume::behind`, and so is a shell
+            // that writes more than was taken in.
+            let wait = if app.colors_behind || app.terminal_behind() {
                 Duration::ZERO
             } else if app.has_terminal() || app.line_marks_coming() {
                 TICK
