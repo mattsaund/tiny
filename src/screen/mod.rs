@@ -297,6 +297,9 @@ pub struct Screen {
     asked: Option<Size>,
     /// Where the cursor was last put.
     cursor: Position,
+    /// What each row has in the last column, for [`and_edges`].
+    #[cfg(windows)]
+    edges: Vec<Cell>,
 }
 
 impl Screen {
@@ -312,6 +315,8 @@ impl Screen {
             plain: None,
             asked,
             cursor: Position::ORIGIN,
+            #[cfg(windows)]
+            edges: Vec::new(),
         }
     }
 
@@ -335,6 +340,8 @@ impl Backend for Screen {
             return cells::draw(content);
         }
         let Some(plain) = self.plain else {
+            #[cfg(windows)]
+            let content = and_edges(content, self.size()?.width, &mut self.edges);
             return self.modern.draw(content);
         };
         let size = self.size()?;
@@ -399,6 +406,8 @@ impl Backend for Screen {
         if cells::taken() {
             return cells::clear();
         }
+        #[cfg(windows)]
+        self.edges.clear();
         self.modern.clear_region(clear_type)
     }
 
@@ -418,6 +427,38 @@ impl Backend for Screen {
     fn flush(&mut self) -> io::Result<()> {
         Backend::flush(&mut self.modern)
     }
+}
+
+/// `content`, and in every row that is drawn right up to the last of `width` columns
+/// that one as well, which `edges` keeps from the frames before.
+///
+/// A terminal that is not Windows' own gets everything by way of Windows' console, and
+/// the one of Windows 10 clears a row to its end where blanks were drawn up to just
+/// before that. So the frame around everything lost its right side.
+#[cfg(any(windows, test))]
+fn and_edges<'a: 'b, 'b>(
+    content: impl Iterator<Item = (u16, u16, &'a Cell)>,
+    width: u16,
+    edges: &'b mut Vec<Cell>,
+) -> impl Iterator<Item = (u16, u16, &'b Cell)> {
+    use unicode_width::UnicodeWidthStr;
+
+    let content: Vec<_> = content.collect();
+    for &(x, y, cell) in &content {
+        let y = usize::from(y);
+        if x + 1 == width {
+            edges.resize(edges.len().max(y + 1), Cell::EMPTY);
+            edges[y] = cell.clone();
+        }
+    }
+    let edges = &*edges;
+    content.into_iter().flat_map(move |(x, y, cell)| {
+        let up_to = x + cell.symbol().width() as u16;
+        let edge = edges.get(usize::from(y)).filter(|_| up_to + 1 == width);
+        [(x, y, cell)]
+            .into_iter()
+            .chain(edge.map(|edge| (width - 1, y, edge)))
+    })
 }
 
 /// A frame written the way a VT100 reads it, and every terminal since.
@@ -652,6 +693,26 @@ mod tests {
         // A terminal can read bytes and have every color all the same.
         let soft = Style::new().fg(Color::Indexed(139)).bg(Color::Rgb(1, 2, 3));
         assert!(written(EMULATOR, 1, "a", soft).contains("\x1b[0;38;5;139;48;2;1;2;3m"));
+    }
+
+    #[test]
+    fn the_edge_is_drawn_again_with_what_is_next_to_it() {
+        let mut buf = Buffer::empty(Rect::new(0, 0, 5, 2));
+        buf.set_string(0, 0, "abcd|", Style::new());
+        buf.set_string(0, 1, "ab\u{65e5}|", Style::new());
+        let mut edges = Vec::new();
+        let mut drawn = |cells: &[(u16, u16)]| {
+            let cells = cells.iter().map(|&(x, y)| (x, y, &buf[(x, y)]));
+            and_edges(cells, 5, &mut edges)
+                .map(|(x, y, cell)| format!("{x},{y}{}", cell.symbol()))
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        assert_eq!(drawn(&[(3, 0)]), "3,0d", "what it is nobody knows yet");
+        assert_eq!(drawn(&[(4, 0), (4, 1)]), "4,0| 4,1|");
+        assert_eq!(drawn(&[(1, 0), (2, 0), (0, 1)]), "1,0b 2,0c 0,1a");
+        assert_eq!(drawn(&[(3, 0), (1, 1)]), "3,0d 4,0| 1,1b");
+        assert_eq!(drawn(&[(2, 1)]), "2,1\u{65e5} 4,1|", "one of two columns");
     }
 
     #[test]

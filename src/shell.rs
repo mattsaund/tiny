@@ -59,6 +59,15 @@ const TURN: Duration = Duration::from_millis(16);
 /// How many of them in one turn are worth waiting for more in the same one.
 const A_LOT: usize = 64 * 1024;
 
+/// How many bytes of what is typed are handed over in one go. A terminal of the Hurd
+/// throws away all that nobody has read yet once that comes to 8 KB, and with it most
+/// of a paste. There it is less at a time, with a moment for the program to read it.
+const AT_ONCE: usize = if cfg!(target_os = "hurd") {
+    4096
+} else {
+    usize::MAX
+};
+
 /// How many bytes a program can leave unread before its questions are no longer
 /// answered. One that asks without end and never reads would fill the memory with
 /// the answers.
@@ -260,8 +269,14 @@ fn hand_over(typed: &Weak<Mutex<Vec<u8>>>, mut to: impl Write) {
         drop(typed);
         if bytes.is_empty() {
             thread::park();
-        } else if to.write_all(&bytes).is_err() || to.flush().is_err() {
-            return;
+        }
+        for some in bytes.chunks(AT_ONCE) {
+            if to.write_all(some).is_err() || to.flush().is_err() {
+                return;
+            }
+            if cfg!(target_os = "hurd") {
+                thread::sleep(Duration::from_millis(1));
+            }
         }
     }
 }

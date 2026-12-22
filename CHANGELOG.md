@@ -50,14 +50,15 @@ call before 1.0.
   also shows italics as if they were selected, so comments were gray blocks. With
   only 16 colors, text on white is in those that can be read there. Bold text on a
   white Windows console was gray, and after a `color f0` in it tiny was black where
-  there was text and white where there was none.
+  there was text and white where there was none. On Windows 10 the right side of the
+  frame could go missing in a terminal other than Windows' own.
 - **The terminal in a pane.** A program that prints faster than tiny takes it in, as
   `yes` does, froze tiny for as long as it ran and took ever more memory. A long
   paste into a program that does not read froze it as well. Neither holds up
   anything now. Some emoji in the last column of the bottom line, `⚠️` for one,
-  could crash tiny along with all that was not saved. And before Windows 11 a command
+  could crash tiny along with all that was not saved. Before Windows 11 a command
   longer than the pane is wide was drawn over itself, as the shell had missed how
-  large the pane is.
+  large the pane is. And on the Hurd most of a long paste never arrived.
 - **Pipes, devices and huge files.** The browser's cursor coming to a named pipe was
   enough to stop tiny for good, along with all that was not saved, and so was a
   search or a copy with one in the project. tiny says what it is now and leaves it

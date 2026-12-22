@@ -466,9 +466,17 @@ impl Tiny {
 
     /// Type `bytes` the way a terminal would send them.
     fn send(&mut self, bytes: impl AsRef<[u8]>) {
-        let mut keys = self.keys.lock().unwrap();
-        keys.write_all(bytes.as_ref()).unwrap();
-        keys.flush().unwrap();
+        // A terminal of the Hurd throws away what nobody has read once that comes to
+        // 8 KB.
+        let hurd = cfg!(target_os = "hurd");
+        for some in bytes.as_ref().chunks(if hurd { 4096 } else { usize::MAX }) {
+            let mut keys = self.keys.lock().unwrap();
+            keys.write_all(some).unwrap();
+            keys.flush().unwrap();
+            if some.len() == 4096 && hurd {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
     }
 
     /// The same a byte at a time, as some systems hand them over. Whether they
@@ -1072,6 +1080,11 @@ fn a_program_that_prints_without_end_does_not_keep_the_keys() {
     });
     tiny.wait_for("end without end without end");
     out_of_the_shell(&mut tiny);
+    if cfg!(target_os = "redox") {
+        // Its terminals tell nobody of Ctrl+C, as of December 2026.
+        tiny.quit();
+        return;
+    }
     tiny.send("\x0f");
     tiny.wait_for(IN_THE_SHELL);
     // Ctrl+C ends it, and what is typed after that is read. Systems and shells throw
@@ -1134,6 +1147,25 @@ fn a_long_paste_that_a_program_does_not_read_is_no_trouble() {
     tiny.wait_for("asleep");
     let paste = "some words\n".repeat(30_000);
     tiny.send(format!("\x1b[200~{paste}\x1b[201~"));
+    out_of_the_shell(&mut tiny);
+    tiny.quit();
+}
+
+/// On the Hurd nothing of it did, see `AT_ONCE` in src/shell.rs. Redox has no `stty`.
+#[cfg(all(unix, not(target_os = "redox")))]
+#[test]
+fn a_long_paste_arrives_whole_in_the_shell() {
+    let mut tiny = in_a_shell();
+    tiny.send("stty raw -echo; echo rea\"\"dy; cat > pasted.txt\r");
+    tiny.wait_for("ready");
+    // For `cat` to begin.
+    std::thread::sleep(Duration::from_millis(500));
+    let paste = "some words\n".repeat(3_000);
+    tiny.send(format!("\x1b[200~{paste}\x1b[201~"));
+    let file = tiny.project.path().join("pasted.txt");
+    let pasted = || std::fs::read_to_string(&file).unwrap_or_default();
+    tiny.wait_until("all of it", |_| pasted().len() >= paste.len());
+    assert!(pasted() == paste.replace('\n', "\r"));
     out_of_the_shell(&mut tiny);
     tiny.quit();
 }

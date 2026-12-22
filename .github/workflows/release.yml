@@ -1046,6 +1046,21 @@ jobs:
           cp "$built/release/tiny" "$machine/"
           cp "$(sed -n 's/.*unittests src.main.rs (\(.*\))/\1/p' build.txt)" "$machine/units"
           cp "$(sed -n 's/.*tests.terminals.rs (\(.*\))/\1/p' build.txt)" "$machine/terminals"
+          # Now and then a program there never gets as far as starting another, which
+          # is nothing it did. It is stopped after a while then, and has two more goes.
+          cat > "$machine/patiently" <<'EOF'
+          for go in 1 2 3; do
+            "$@" &
+            waited=0
+            while kill -0 $! 2> /dev/null && [ $waited -lt $PATIENCE ]; do
+              sleep 1
+              waited=$((waited + 1))
+            done
+            kill -9 $! 2> /dev/null || { wait $!; exit; }
+            echo "stuck: $*"
+          done
+          exit 1
+          EOF
           # How it went is said rather than answered: the machine does not come down
           # by itself after something that went wrong.
           inside() {
@@ -1058,9 +1073,9 @@ jobs:
           # Each in a program of its own, as one that has opened a few terminals gets
           # no more there, and without the one that opens 28. And without those that
           # need git, which it has not got.
-          inside 'bad=0; for test in $(./terminals --list | sed -n "s/: test\$//p" | sed "/^outside_a_/d; /under_every_name/d"); do ./terminals $test --exact || { bad=1; break; }; done; (exit $bad)'
+          inside 'bad=0; for test in $(./terminals --list | sed -n "s/: test\$//p" | sed "/^outside_a_/d; /under_every_name/d"); do PATIENCE=60 sh patiently ./terminals $test --exact || { bad=1; break; }; done; (exit $bad)'
           # By its whole name, as Redox tells a program its name the way it was said.
-          inside '$PWD/units --test-threads=1 --skip app::tests::source --skip app::tests::glyphs --skip git::run --skip through_a_symlink'
+          inside 'PATIENCE=240 sh patiently $PWD/units --test-threads=1 --skip app::tests::source --skip app::tests::glyphs --skip git::run --skip through_a_symlink'
 
       - name: Package
         run: |
