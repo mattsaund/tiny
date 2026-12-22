@@ -223,6 +223,20 @@ impl Bytes {
     }
 }
 
+/// The next of what tiny writes, into `buf`: how much it is, and nothing once that is
+/// over.
+///
+/// NetBSD looks after it has copied the bytes whether there is still a program at the
+/// other side. If that has ended in the meantime it says there was an error, but the
+/// last of what the program wrote is in `buf`, and nowhere else.
+fn read(from: &mut impl Read, buf: &mut [u8]) -> Option<usize> {
+    buf.fill(0);
+    match from.read(buf) {
+        Ok(n) => Some(n).filter(|&n| n > 0),
+        Err(_) => buf.iter().rposition(|&b| b != 0).map(|last| last + 1),
+    }
+}
+
 /// `bytes` without `cut`, wherever it is in them.
 fn without(bytes: &[u8], cut: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(bytes.len());
@@ -398,11 +412,7 @@ impl Tiny {
             let mut buf = [0u8; 16 * 1024];
             let mut bytes = Bytes::default();
             let mut tells = kind.tells;
-            loop {
-                let n = match from_tiny.read(&mut buf) {
-                    Ok(0) | Err(_) => break,
-                    Ok(n) => n,
-                };
+            while let Some(n) = read(&mut from_tiny, &mut buf) {
                 #[cfg(unix)]
                 write_down.lock().unwrap().extend_from_slice(&buf[..n]);
                 let mut shown = buf[..n].to_vec();
@@ -1151,25 +1161,34 @@ fn a_long_paste_that_a_program_does_not_read_is_no_trouble() {
     tiny.quit();
 }
 
-/// On the Hurd nothing of it did, see `AT_ONCE` in src/shell.rs. Redox has no `stty`.
+/// On the Hurd nothing of it did, see `AT_ONCE` in src/shell.rs. On NetBSD the end was
+/// missing when the program did not keep up, see `Ours` in src/pty/unix.rs, and the
+/// second one here is for that: what comes before the program has begun to read is a
+/// little more than fits. Redox has no `stty`.
 #[cfg(all(unix, not(target_os = "redox")))]
 #[test]
 fn a_long_paste_arrives_whole_in_the_shell() {
-    let mut tiny = in_a_shell();
-    tiny.send("stty raw -echo; echo rea\"\"dy; cat > pasted.txt\r");
-    tiny.wait_for("ready");
-    // For `cat` to begin.
-    std::thread::sleep(Duration::from_millis(500));
-    let paste = "some words\n".repeat(3_000);
-    tiny.send(format!("\x1b[200~{paste}\x1b[201~"));
-    let file = tiny.project.path().join("pasted.txt");
-    let pasted = || std::fs::read_to_string(&file).unwrap_or_default();
-    // What the shell had asked the terminal may come first, as BusyBox's asks at every
-    // prompt.
-    let paste = paste.replace('\n', "\r");
-    tiny.wait_until("all of it", |_| pasted().ends_with(&paste));
-    out_of_the_shell(&mut tiny);
-    tiny.quit();
+    for (first, lines) in [("", 3_000), ("sleep 2; ", 97)] {
+        let mut tiny = in_a_shell();
+        tiny.send(format!(
+            "stty raw -echo; echo rea\"\"dy; {first}cat > pasted.txt\r"
+        ));
+        tiny.wait_for("ready");
+        if first.is_empty() {
+            // For `cat` to begin.
+            std::thread::sleep(Duration::from_millis(500));
+        }
+        let paste = "some words\n".repeat(lines);
+        tiny.send(format!("\x1b[200~{paste}\x1b[201~"));
+        let file = tiny.project.path().join("pasted.txt");
+        let pasted = || std::fs::read_to_string(&file).unwrap_or_default();
+        // What the shell had asked the terminal may come first, as BusyBox's asks at
+        // every prompt.
+        let paste = paste.replace('\n', "\r");
+        tiny.wait_until("all of it", |_| pasted().ends_with(&paste));
+        out_of_the_shell(&mut tiny);
+        tiny.quit();
+    }
 }
 
 #[test]

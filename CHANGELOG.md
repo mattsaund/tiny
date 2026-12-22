@@ -58,7 +58,8 @@ call before 1.0.
   anything now. Some emoji in the last column of the bottom line, `⚠️` for one,
   could crash tiny along with all that was not saved. Before Windows 11 a command
   longer than the pane is wide was drawn over itself, as the shell had missed how
-  large the pane is. And on the Hurd most of a long paste never arrived.
+  large the pane is. And of a long paste most never arrived on the Hurd, and the end
+  could be missing on NetBSD.
 - **Pipes, devices and huge files.** The browser's cursor coming to a named pipe was
   enough to stop tiny for good, along with all that was not saved, and so was a
   search or a copy with one in the project. tiny says what it is now and leaves it

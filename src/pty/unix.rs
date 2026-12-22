@@ -1,7 +1,7 @@
 //! The terminal where there is a C library to ask for one, see [`super`].
 
 use std::fs::File;
-use std::io;
+use std::io::{self, ErrorKind, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::process::CommandExt;
 use std::process::{Child, Command, ExitStatus};
@@ -44,13 +44,13 @@ impl Pty {
 
     /// What the program writes, until it is over. How that is said differs: it
     /// may be the end, or an error.
-    pub fn reader(&self) -> io::Result<File> {
-        self.ours.try_clone()
+    pub fn reader(&self) -> io::Result<Ours> {
+        self.ours.try_clone().map(Ours)
     }
 
     /// The keyboard.
-    pub fn writer(&self) -> io::Result<File> {
-        self.ours.try_clone()
+    pub fn writer(&self) -> io::Result<Ours> {
+        self.ours.try_clone().map(Ours)
     }
 
     /// Make it `rows` by `cols`, which the program is told of.
@@ -88,6 +88,57 @@ impl Pty {
     }
 }
 
+/// tiny's side of the terminal, to read from or to write to.
+///
+/// On NetBSD this waits by itself until there is something to read, or room for more.
+/// With the system waiting for room, the end of what was written is lost: up to 100
+/// bytes, which it takes for written as soon as it has begun with them.
+pub struct Ours(File);
+
+impl Ours {
+    fn wait_for(&self, event: libc::c_short) -> io::Result<()> {
+        let mut side = libc::pollfd {
+            fd: self.0.as_raw_fd(),
+            events: event,
+            revents: 0,
+        };
+        // SAFETY: it is told that there is one of these, and to take as long as it takes.
+        if unsafe { libc::poll(&mut side, 1, -1) } == -1 {
+            let error = io::Error::last_os_error();
+            if error.kind() != ErrorKind::Interrupted {
+                return Err(error);
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Read for Ours {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        loop {
+            match self.0.read(buf) {
+                Err(e) if e.kind() == ErrorKind::WouldBlock => self.wait_for(libc::POLLIN)?,
+                read => return read,
+            }
+        }
+    }
+}
+
+impl Write for Ours {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        loop {
+            match self.0.write(bytes) {
+                Err(e) if e.kind() == ErrorKind::WouldBlock => self.wait_for(libc::POLLOUT)?,
+                written => return written,
+            }
+        }
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.0.flush()
+    }
+}
+
 fn measure(rows: u16, cols: u16) -> libc::winsize {
     libc::winsize {
         ws_row: rows,
@@ -119,6 +170,12 @@ fn open(rows: u16, cols: u16) -> io::Result<(OwnedFd, OwnedFd)> {
         if unsafe { libc::fcntl(side.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC) } == -1 {
             return Err(io::Error::last_os_error());
         }
+    }
+    // SAFETY: this takes any numbers, and the first is open.
+    if cfg!(target_os = "netbsd")
+        && unsafe { libc::fcntl(both.0.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK) } == -1
+    {
+        return Err(io::Error::last_os_error());
     }
     Ok(both)
 }
