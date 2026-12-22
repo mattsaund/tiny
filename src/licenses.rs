@@ -34,19 +34,10 @@
 //! has to be in the notices, so a new dependency fails the suite until it is
 //! listed and the notices are written again.
 //!
-//! To rebuild the list after changing dependencies, take every target a
-//! release is built for (see `release.yml`), since Windows compiles in
-//! crates the others do not:
-//!
-//! ```text
-//! for t in aarch64-apple-darwin x86_64-apple-darwin x86_64-unknown-linux-gnu \
-//!          aarch64-unknown-linux-gnu x86_64-pc-windows-msvc \
-//!          aarch64-pc-windows-msvc; do
-//!   cargo tree -e normal,build --prefix none --no-dedupe --target $t
-//! done | awk 'NF{print $1}' | sort -u
-//! ```
-//!
-//! and take each crate's `license` field from `cargo metadata`.
+//! Writing them checks the list against what cargo compiles for every target
+//! `release.yml` names, as each system has crates that the others do not, and says
+//! what is missing from it and what has gone. A crate's `license` field in `cargo
+//! metadata` is what goes beside its name.
 
 /// tiny's own terms, everything it is compiled with, and the grammars it
 /// bundles: the whole of what `tiny --licenses` prints.
@@ -83,7 +74,6 @@ const CRATES: &[(&str, &str)] = &[
     ("castaway", "MIT"),
     ("cc", "MIT OR Apache-2.0"),
     ("cfg-if", "MIT OR Apache-2.0"),
-    ("cfg_aliases", "MIT"),
     ("compact_str", "MIT"),
     ("convert_case", "MIT"),
     ("crc32fast", "MIT OR Apache-2.0"),
@@ -109,13 +99,11 @@ const CRATES: &[(&str, &str)] = &[
     ("hashbrown", "MIT OR Apache-2.0"),
     ("heck", "MIT OR Apache-2.0"),
     ("ident_case", "MIT/Apache-2.0"),
-    ("indexmap", "Apache-2.0 OR MIT"),
     ("indoc", "MIT OR Apache-2.0"),
     ("instability", "MIT"),
     ("itertools", "MIT OR Apache-2.0"),
     ("itoa", "MIT OR Apache-2.0"),
     ("kasuari", "MIT OR Apache-2.0"),
-    ("lazy_static", "MIT OR Apache-2.0"),
     ("libc", "MIT OR Apache-2.0"),
     ("line-clipping", "MIT OR Apache-2.0"),
     (
@@ -128,12 +116,12 @@ const CRATES: &[(&str, &str)] = &[
     ("lru", "MIT"),
     ("lua-src", "MIT"),
     ("luajit-src", "MIT"),
+    ("maybe-dangling", "Zlib OR MIT OR Apache-2.0"),
     ("memchr", "Unlicense OR MIT"),
     ("miniz_oxide", "MIT OR Zlib OR Apache-2.0"),
     ("mio", "MIT"),
     ("mlua", "MIT"),
     ("mlua-sys", "MIT"),
-    ("nix", "MIT"),
     ("num-conv", "MIT OR Apache-2.0"),
     ("num-traits", "MIT OR Apache-2.0"),
     ("num_threads", "MIT OR Apache-2.0"),
@@ -150,6 +138,7 @@ const CRATES: &[(&str, &str)] = &[
     ("ratatui-crossterm", "MIT"),
     ("ratatui-macros", "MIT"),
     ("ratatui-widgets", "MIT"),
+    ("redox_syscall", "MIT"),
     ("regex", "MIT OR Apache-2.0"),
     ("regex-automata", "MIT OR Apache-2.0"),
     ("regex-syntax", "MIT OR Apache-2.0"),
@@ -167,7 +156,6 @@ const CRATES: &[(&str, &str)] = &[
     ("serde", "MIT OR Apache-2.0"),
     ("serde_core", "MIT OR Apache-2.0"),
     ("serde_derive", "MIT OR Apache-2.0"),
-    ("serde_json", "MIT OR Apache-2.0"),
     ("serde_spanned", "MIT OR Apache-2.0"),
     ("shlex", "MIT OR Apache-2.0"),
     ("signal-hook", "Apache-2.0/MIT"),
@@ -188,7 +176,6 @@ const CRATES: &[(&str, &str)] = &[
     ("toml", "MIT OR Apache-2.0"),
     ("toml_datetime", "MIT OR Apache-2.0"),
     ("toml_parser", "MIT OR Apache-2.0"),
-    ("toml_writer", "MIT OR Apache-2.0"),
     ("two-face", "MIT OR Apache-2.0"),
     ("unicase", "MIT OR Apache-2.0"),
     ("unicode-ident", "(MIT OR Apache-2.0) AND Unicode-3.0"),
@@ -204,7 +191,6 @@ const CRATES: &[(&str, &str)] = &[
     ("windows-link", "MIT OR Apache-2.0"),
     ("windows-sys", "MIT OR Apache-2.0"),
     ("winnow", "MIT"),
-    ("zmij", "MIT"),
 ];
 
 #[cfg(test)]
@@ -505,6 +491,37 @@ mod tests {
         format!("{fence}text\n{}\n{fence}\n\n", text.trim_end())
     }
 
+    /// Every crate there is in a tiny for any of the systems it is released
+    /// for, with its version. What compiles one counts as well: some of those
+    /// leave code of their own in it.
+    fn compiled_in() -> std::collections::BTreeSet<(String, String)> {
+        let lines = |program: &str, args: &[&str]| -> Vec<String> {
+            let out = std::process::Command::new(program)
+                .args(args)
+                .current_dir(env!("CARGO_MANIFEST_DIR"))
+                .output()
+                .unwrap_or_else(|e| panic!("{program}: {e}"));
+            assert!(out.status.success(), "{program} {args:?}");
+            let text = String::from_utf8(out.stdout).unwrap();
+            text.lines().map(str::to_string).collect()
+        };
+        let released = include_str!("../.github/workflows/release.yml");
+        lines("rustc", &["--print", "target-list"])
+            .iter()
+            .filter(|target| released.contains(target.as_str()))
+            .flat_map(|target| {
+                let tree = ["tree", "--locked", "--prefix", "none", "--no-dedupe"];
+                let about = ["-e", "normal,build", "--target", target];
+                lines(env!("CARGO"), &[&tree[..], &about].concat())
+            })
+            .filter_map(|line| {
+                let (name, rest) = line.split_once(" v")?;
+                let version = rest.split_whitespace().next()?;
+                (name != "tiny").then(|| (name.to_string(), version.to_string()))
+            })
+            .collect()
+    }
+
     /// Rebuild `THIRD-PARTY-NOTICES.md` from the crates' own license files.
     ///
     /// Skipped unless asked for, because it reads cargo's copy of every
@@ -526,6 +543,13 @@ mod tests {
             serde_json::from_slice(&out.stdout).expect("cargo metadata speaks JSON");
         let packages = meta["packages"].as_array().expect("a list of packages");
 
+        let compiled = compiled_in();
+        let missing: Vec<_> = compiled
+            .iter()
+            .filter(|(name, _)| !CRATES.iter().any(|(listed, _)| listed == name))
+            .collect();
+        assert!(missing.is_empty(), "not in `CRATES`: {missing:?}");
+
         // tiny's own LICENSE, from the permission on: the MIT text, once, for
         // every crate taken under MIT.
         let own = include_str!("../LICENSE");
@@ -536,9 +560,14 @@ mod tests {
         let mut texts: BTreeMap<String, Vec<(String, Vec<String>)>> = BTreeMap::new();
         let mut body = String::new();
         for (name, declared) in CRATES {
-            let found: Vec<&serde_json::Value> =
-                packages.iter().filter(|p| p["name"] == *name).collect();
-            assert!(!found.is_empty(), "{name} is not in cargo metadata");
+            let found: Vec<&serde_json::Value> = packages
+                .iter()
+                .filter(|p| {
+                    let version = p["version"].as_str().unwrap_or_default();
+                    p["name"] == *name && compiled.contains(&(name.to_string(), version.into()))
+                })
+                .collect();
+            assert!(!found.is_empty(), "{name} is in no tiny any more");
             let mut versions: Vec<&str> =
                 found.iter().filter_map(|p| p["version"].as_str()).collect();
             versions.sort();

@@ -18,9 +18,13 @@ use crossterm::event::{
     Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
 
-use crate::config::{Console, Host};
+use crate::config::{Console, Host, Rgb, Shades};
 
 pub(super) const ESC: u8 = 0x1b;
+
+/// What Konsole says its dark gray is, whatever it is. It looks in a table of its
+/// own, and not at the colors it draws with, so that is no answer.
+const KONSOLES: Rgb = Rgb(0x68, 0x68, 0x68);
 
 /// What a terminal puts round a paste, when it is asked to.
 pub(super) const PASTE: &[u8] = b"\x1b[200~";
@@ -33,6 +37,17 @@ pub(super) enum Said {
     /// Where the cursor is, its column and its row counted from 0: the answer
     /// to a question.
     Cursor(u16, u16),
+    /// One of its colors, or more: the answer to another.
+    Shades(Shades),
+    /// It is GNU screen, and whether that passes on what it is asked about them.
+    Screen {
+        passes_on: bool,
+    },
+    /// What kind of terminal it is, which nobody wants to know. It is asked
+    /// last, so everything before it has been answered or never will be.
+    Kind,
+    /// The terminal has other colors than it had.
+    Repainted,
     /// Something whole that is nothing to tiny: a key it has no name for, or an
     /// answer to a question somebody else asked.
     Nothing,
@@ -74,8 +89,8 @@ pub(super) fn unfinished(bytes: &[u8], host: &Host) -> (Said, usize) {
         // Pressed twice, or before something that did come.
         [ESC] | [ESC, ESC, ..] => (key(KeyCode::Esc, KeyModifiers::NONE), 1),
         // Alt and the key, after all.
-        [ESC, next @ (b'[' | b'O')] => (with_alt(typed(char::from(next))), 2),
-        [ESC, b'[' | b'O', ..] => (Said::Nothing, bytes.len()),
+        [ESC, next @ (b'[' | b'O' | b']')] => (with_alt(typed(char::from(next))), 2),
+        [ESC, b'[' | b'O' | b']', ..] => (Said::Nothing, bytes.len()),
         [ESC, next, ..] => (with_alt(alone(next, host)), 2),
         [first, ..] => (alone(first, host), 1),
         [] => (Said::Nothing, 0),
@@ -155,6 +170,7 @@ fn escape(bytes: &[u8], host: &Host) -> Option<(Said, usize)> {
     match *bytes.get(1)? {
         b'[' => sequence(bytes, host),
         b'O' => short_sequence(bytes),
+        b']' => string(bytes),
         // Shift+Tab, on Linux's console. Alt+Tab anywhere that has one.
         b'\t' if host.console == Some(Console::Linux) => {
             Some((key(KeyCode::BackTab, KeyModifiers::SHIFT), 2))
@@ -203,6 +219,34 @@ fn short_sequence(bytes: &[u8]) -> Option<(Said, usize)> {
         c => letter(c, none),
     };
     Some((said, 3))
+}
+
+/// `Esc ]`, the number of what it is about, and what there is to say about it,
+/// up to a BEL or `Esc \`. Only a terminal says so much, and only when it has
+/// been asked.
+fn string(bytes: &[u8]) -> Option<(Said, usize)> {
+    if !bytes.get(2)?.is_ascii_digit() {
+        return Some((with_alt(typed(']')), 2));
+    }
+    // Something else that does not belong there cuts it short, and counts.
+    let end = 2 + bytes[2..].iter().position(|b| *b < b' ' || *b == 0x9c)?;
+    let len = match bytes[end] {
+        0x07 | 0x9c => end + 1,
+        ESC if *bytes.get(end + 1)? == b'\\' => end + 2,
+        _ => return Some((Said::Nothing, end)),
+    };
+    let said = std::str::from_utf8(&bytes[2..end]).unwrap_or("");
+    let about = |number: &str| Rgb::said(said.strip_prefix(number)?);
+    let shades = Shades {
+        background: about("11;"),
+        dark_gray: about("4;8;").filter(|gray| *gray != KONSOLES),
+        ..Shades::default()
+    };
+    let said = match shades == Shades::default() {
+        true => Said::Nothing,
+        false => Said::Shades(shades),
+    };
+    Some((said, len))
 }
 
 /// `Esc [`, some numbers, and the letter that says what they are about.
@@ -256,8 +300,25 @@ fn numbers(between: &str, about: u8) -> Said {
             _ => Said::Nothing,
         };
     }
-    // An answer, to something tiny did not ask.
-    if between.starts_with(['?', '>', '=']) {
+    // An answer, and nearly always to something tiny did not ask.
+    if let Some(answer) = between.strip_prefix('?') {
+        return match about {
+            b'c' => Said::Kind,
+            b'n' if answer.starts_with("997;") => Said::Repainted,
+            _ => Said::Nothing,
+        };
+    }
+    // What kind it is, said more exactly. 83 is the S of GNU screen, and what comes
+    // after it the version, 4.7 as 40700.
+    if about == b'c'
+        && let Some(more) = between.strip_prefix(">83;")
+    {
+        let version = more.split(';').next().and_then(|n| n.parse::<u32>().ok());
+        return Said::Screen {
+            passes_on: version.is_none_or(|n| n >= 40700),
+        };
+    }
+    if between.starts_with(['>', '=']) {
         return Said::Nothing;
     }
     // Each number may have others after it, a colon before each.
@@ -586,6 +647,73 @@ mod tests {
     }
 
     #[test]
+    fn an_answer_is_heard_whole_and_never_typed() {
+        let white = Said::Shades(Shades {
+            background: Some(Rgb(255, 255, 255)),
+            ..Shades::default()
+        });
+        let gray = Said::Shades(Shades {
+            dark_gray: Some(Rgb(102, 102, 102)),
+            ..Shades::default()
+        });
+        let [screen, apples] = [true, false].map(|passes_on| Said::Screen { passes_on });
+        for (bytes, said) in [
+            // GNU screen, the one every Mac has, and tmux.
+            (&b"\x1b[>83;40900;0c"[..], &screen),
+            (b"\x1b[>83;50001;0c", &screen),
+            (b"\x1b[>83;40003;0c", &apples),
+            (b"\x1b[>84;0;0c", &Said::Nothing),
+            // As it was asked, and as everything is ended by the book.
+            (b"\x1b]11;rgb:ffff/ffff/ffff\x07", &white),
+            (b"\x1b]11;rgb:ffff/ffff/ffff\x1b\\", &white),
+            (b"\x1b]11;rgb:ffff/ffff/ffff\x9c", &white),
+            (b"\x1b]11;#ffffff\x07", &white),
+            (b"\x1b]4;8;rgb:6666/6666/6666\x07", &gray),
+            // Konsole's, which it says of any.
+            (b"\x1b]4;8;rgb:6868/6868/6868\x07", &Said::Nothing),
+            // About something else, or in no way anybody knows.
+            (b"\x1b]10;rgb:0000/0000/0000\x07", &Said::Nothing),
+            (b"\x1b]11;white\x07", &Said::Nothing),
+            (b"\x1b]4;0;rgb:0000/0000/0000\x1b\\", &Said::Nothing),
+            (b"\x1b[?62;22c", &Said::Kind),
+            (b"\x1b[?6c", &Said::Kind),
+            (b"\x1b[?997;2n", &Said::Repainted),
+            (b"\x1b[?15;1n", &Said::Nothing),
+            (b"\x1b[>41;354;0c", &Said::Nothing),
+        ] {
+            let host = Host::default();
+            let shown = String::from_utf8_lossy(bytes);
+            assert_eq!(
+                decode(bytes, &host),
+                Some((said.clone(), bytes.len())),
+                "{shown:?}"
+            );
+            for n in 1..bytes.len() {
+                assert_eq!(decode(&bytes[..n], &host), None, "{n} of {shown:?}");
+            }
+            // And the key after it is a key.
+            let then = [bytes, b"x"].concat();
+            let x = key(KeyCode::Char('x'), NONE);
+            assert_eq!(read(&then, &host), [said.clone(), x], "{shown:?}");
+        }
+        // One without an end is given up on, with what came of it, and what
+        // cuts one short is still what it is.
+        let host = Host::default();
+        assert_eq!(read(b"\x1b]11;rgb:ff", &host), [Said::Nothing]);
+        let up = key(KeyCode::Up, NONE);
+        assert_eq!(read(b"\x1b]11;rgb:ff\x1b[A", &host), [Said::Nothing, up]);
+    }
+
+    #[test]
+    fn alt_and_a_bracket_is_a_key_and_no_answer() {
+        let host = Host::default();
+        let bracket = key(KeyCode::Char(']'), ALT);
+        let a = key(KeyCode::Char('a'), NONE);
+        assert_eq!(read(b"\x1b]a", &host), [bracket.clone(), a]);
+        assert_eq!(read(b"\x1b]", &host), [bracket]);
+    }
+
+    #[test]
     fn what_is_held_down_is_told_however_it_is_said() {
         for (spellings, code, held) in [
             (
@@ -802,7 +930,6 @@ mod tests {
         // What a terminal is and can do, asked by whoever had it before, and
         // keys that are none of tiny's.
         for nothing in [
-            "\x1b[?62;22c",
             "\x1b[>41;380;0c",
             "\x1b[?1u",
             "\x1b[?2026;2$y",

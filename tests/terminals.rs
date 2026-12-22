@@ -48,9 +48,64 @@ struct Kind {
     second_screen: bool,
     /// It answers what it is asked.
     answers: bool,
+    /// What it says is behind the text, if it knows that question. An older one
+    /// does not, and answers the ones after it.
+    background: &'static str,
+    /// And what it says its dark gray is.
+    dark_gray: &'static str,
+    /// Which GNU screen it is, if it is one, 4.9 as 40900. It has the colors of the
+    /// terminal around it, and those are what `background` and `dark_gray` are.
+    screen: u32,
+    /// Whether it says that its colors have changed as soon as somebody wants to
+    /// know when they do, as tmux does the first time.
+    tells: bool,
     /// The system knows how big it is, as it does of a window and does not of
     /// whatever is at the other end of a serial line.
     known_size: bool,
+}
+
+impl Kind {
+    /// What it says to what `asked` has in it about its colors and about what it
+    /// is itself, which every one of them can say.
+    fn answers_to(&self, asked: &[u8]) -> String {
+        let mut answers = String::new();
+        if find(asked, b"\x1b]11;?").is_some() && !self.background.is_empty() {
+            answers += &format!("\x1b]11;{}\x07", self.background);
+        }
+        if find(asked, b"\x1b]4;8;?").is_some() && !self.dark_gray.is_empty() {
+            answers += &format!("\x1b]4;8;{}\x07", self.dark_gray);
+        }
+        if find(asked, b"\x1b[c").is_some() {
+            answers += "\x1b[?62;22c";
+        }
+        answers
+    }
+}
+
+fn find(bytes: &[u8], what: &[u8]) -> Option<usize> {
+    bytes.windows(what.len()).position(|w| w == what)
+}
+
+/// Take what GNU screen hands to the terminal around it out of what it is `said`:
+/// what is wrapped up for that one, and since 4.7 what is asked of its background.
+/// About any other color it knows nothing.
+fn handed_on(said: &mut Vec<u8>, version: u32) -> Vec<u8> {
+    let mut on = Vec::new();
+    if let (Some(from), Some(to)) = (find(said, b"\x1bP"), find(said, b"\x1b\\")) {
+        on.extend(said.drain(from..to + 2));
+    }
+    for (question, since) in [
+        (&b"\x1b]11;?\x07"[..], 40700),
+        (b"\x1b]4;8;?\x07", u32::MAX),
+    ] {
+        if let Some(from) = find(said, question) {
+            let question = said.drain(from..from + question.len());
+            if version >= since {
+                on.extend(question);
+            }
+        }
+    }
+    on
 }
 
 /// Any of the ones on a desktop.
@@ -58,7 +113,50 @@ const MODERN: Kind = Kind {
     utf8: true,
     second_screen: true,
     answers: true,
+    background: "",
+    dark_gray: "",
+    screen: 0,
+    tells: false,
     known_size: true,
+};
+
+/// Black on white, and one in the colors of the night.
+#[cfg(unix)]
+const LIGHT: Kind = Kind {
+    background: "rgb:ffff/ffff/ffff",
+    ..MODERN
+};
+#[cfg(unix)]
+const DARK: Kind = Kind {
+    background: "rgb:1e1e/1e1e/2e2e",
+    dark_gray: "rgb:5858/5b5b/7070",
+    ..MODERN
+};
+
+/// Solarized, whose dark gray is what is behind the text.
+#[cfg(unix)]
+const SOLARIZED: Kind = Kind {
+    background: "rgb:0000/2b2b/3636",
+    dark_gray: "rgb:0000/2b2b/3636",
+    ..MODERN
+};
+
+/// The two that are a terminal in another.
+#[cfg(unix)]
+const TMUX: Kind = Kind {
+    tells: true,
+    ..DARK
+};
+#[cfg(unix)]
+const SCREEN: Kind = Kind {
+    screen: 40900,
+    ..DARK
+};
+/// The one every Mac has, which is from 2006.
+#[cfg(unix)]
+const APPLES_SCREEN: Kind = Kind {
+    screen: 40003,
+    ..DARK
 };
 
 /// OpenBSD's console and NetBSD's, found to be so on the real ones.
@@ -190,6 +288,7 @@ const TERMINAL_VARIABLES: &[&str] = &[
     "ZED_TERM",
     "TERMINAL_EMULATOR",
     "ConEmuANSI",
+    "COLORFGBG",
 ];
 
 impl Tiny {
@@ -298,6 +397,7 @@ impl Tiny {
         let reader = std::thread::spawn(move || {
             let mut buf = [0u8; 16 * 1024];
             let mut bytes = Bytes::default();
+            let mut tells = kind.tells;
             loop {
                 let n = match from_tiny.read(&mut buf) {
                     Ok(0) | Err(_) => break,
@@ -314,11 +414,38 @@ impl Tiny {
                 }
                 let mut parser = into.lock().unwrap();
                 parser.process(&shown);
-                // Where the cursor is, when asked. Windows' ConPTY asks
-                // before it shows anything at all, and waits for the answer.
-                if kind.answers && buf[..n].windows(4).any(|w| w == b"\x1b[6n") {
+                if !kind.answers {
+                    continue;
+                }
+                let mut said = buf[..n].to_vec();
+                let around = match kind.screen {
+                    0 => Vec::new(),
+                    version => handed_on(&mut said, version),
+                };
+                let asked = |what: &[u8]| find(&said, what).is_some();
+                let mut reply = String::new();
+                // Where the cursor is. Windows' ConPTY asks before it shows
+                // anything at all, and waits for the answer.
+                if asked(b"\x1b[6n") {
                     let (row, col) = parser.screen().cursor_position();
-                    let reply = format!("\x1b[{};{}R", row + 1, col + 1);
+                    reply += &format!("\x1b[{};{}R", row + 1, col + 1);
+                }
+                if asked(b"\x1b[>c") && kind.screen > 0 {
+                    reply += &format!("\x1b[>83;{};0c", kind.screen);
+                }
+                reply += &kind.answers_to(&said);
+                let later = kind.answers_to(&around);
+                if !later.is_empty() {
+                    let answer = Arc::clone(&answer);
+                    std::thread::spawn(move || {
+                        std::thread::sleep(Duration::from_millis(100));
+                        let _ = answer.lock().unwrap().write_all(later.as_bytes());
+                    });
+                }
+                if asked(b"\x1b[?2031h") && std::mem::take(&mut tells) {
+                    reply += "\x1b[?997;1n";
+                }
+                if !reply.is_empty() {
                     let mut keys = answer.lock().unwrap();
                     let _ = keys.write_all(reply.as_bytes());
                     let _ = keys.flush();
@@ -790,11 +917,13 @@ fn the_wheel_scrolls_code_at_once_with_the_keyboard_in_the_browser() {
     }
     tiny.mouse(64, over, true);
     tiny.wait_until("a notch back", |t| shows(t, 3));
-    // A flick of it, all in a frame or two.
-    for _ in 0..40 {
+    // A flick of it, all in a frame or two. The console between here and tiny on
+    // Windows Server 2022 reads 256 bytes at a time, and loses what is cut in two
+    // there. A notch is twelve of them.
+    for _ in 0..19 {
         tiny.mouse(65, over, true);
     }
-    tiny.wait_until("every notch of a flick", |t| shows(t, 43));
+    tiny.wait_until("every notch of a flick", |t| shows(t, 22));
     assert!(tiny.text().contains("VIEW"), "the keyboard never moved");
     tiny.quit();
 }
@@ -1023,11 +1152,10 @@ fn it_draws_with_the_characters_the_terminal_has() {
     }
 }
 
-/// Every color on screen, foreground and background, once code is shown in
-/// its syntax colors.
+/// A tiny that shows code in its syntax colors, beside the browser.
 #[cfg(unix)]
-fn colors_of_code(env: &[(&str, &str)]) -> Vec<vt100::Color> {
-    let mut tiny = Tiny::start_in(100, 30, env);
+fn with_code(kind: Kind, env: &[(&str, &str)]) -> Tiny {
+    let mut tiny = Tiny::start_on(kind, 100, 30, env);
     tiny.wait_for("README.md");
     while tiny.on() != "src" {
         tiny.move_off("\x1b[B");
@@ -1037,51 +1165,188 @@ fn colors_of_code(env: &[(&str, &str)]) -> Vec<vt100::Color> {
         tiny.move_off("\x1b[B");
     }
     tiny.wait_for("println");
-    let colors = {
-        let parser = tiny.screen.lock().unwrap();
-        let screen = parser.screen();
-        let mut all = Vec::new();
-        for row in 0..30 {
-            for col in 0..100 {
-                if let Some(cell) = screen.cell(row, col) {
-                    all.push(cell.fgcolor());
-                    all.push(cell.bgcolor());
-                }
-            }
-        }
-        all
-    };
+    tiny
+}
+
+/// Every color on screen, of the text or behind it.
+#[cfg(unix)]
+fn colors_of(tiny: &Tiny, color: fn(&vt100::Cell) -> vt100::Color) -> Vec<vt100::Color> {
+    let parser = tiny.screen.lock().unwrap();
+    let cells = (0..30).flat_map(|row| (0..100).map(move |col| (row, col)));
+    cells
+        .filter_map(|(row, col)| parser.screen().cell(row, col).map(color))
+        .collect()
+}
+
+/// Both of them, once code is shown in its syntax colors.
+#[cfg(unix)]
+fn colors_of_code(kind: Kind, env: &[(&str, &str)]) -> Vec<vt100::Color> {
+    let tiny = with_code(kind, env);
+    let mut colors = colors_of(&tiny, vt100::Cell::fgcolor);
+    colors.extend(colors_of(&tiny, vt100::Cell::bgcolor));
     tiny.quit();
     colors
+}
+
+/// How bright the brightest text is, from 0 to 765, of what is in a color that is
+/// the same in every terminal.
+#[cfg(unix)]
+fn brightest(tiny: &Tiny) -> u32 {
+    let sum = |color| match color {
+        vt100::Color::Rgb(r, g, b) => Some(u32::from(r) + u32::from(g) + u32::from(b)),
+        vt100::Color::Idx(n @ 16..=231) => {
+            let level = |n: u8| [0, 95, 135, 175, 215, 255][usize::from(n % 6)];
+            Some(level((n - 16) / 36) + level((n - 16) / 6) + level(n - 16))
+        }
+        vt100::Color::Idx(n @ 232..) => Some(3 * (8 + 10 * u32::from(n - 232))),
+        _ => None,
+    };
+    let colors = colors_of(tiny, vt100::Cell::fgcolor).into_iter();
+    colors.filter_map(sum).max().expect("code in color")
 }
 
 #[cfg(unix)]
 #[test]
 fn colors_come_down_to_what_the_terminal_shows() {
     use vt100::Color;
-    let truecolor = colors_of_code(&[("TERM", "xterm-256color"), ("COLORTERM", "truecolor")]);
+    let truecolor = colors_of_code(
+        MODERN,
+        &[("TERM", "xterm-256color"), ("COLORTERM", "truecolor")],
+    );
     assert!(
         truecolor.iter().any(|c| matches!(c, Color::Rgb(..))),
         "code in 24-bit color where the terminal has it"
     );
-    let xterm = colors_of_code(&[("TERM", "xterm-256color")]);
+    let xterm = colors_of_code(MODERN, &[("TERM", "xterm-256color")]);
     assert!(
         xterm.iter().all(|c| !matches!(c, Color::Rgb(..))),
         "the 256 of xterm's palette where it does not"
     );
     assert!(xterm.iter().any(|c| matches!(c, Color::Idx(n) if *n >= 16)));
-    let console = colors_of_code(&[("TERM", "linux")]);
+    let console = colors_of_code(MODERN, &[("TERM", "linux")]);
     assert!(
         console
             .iter()
             .all(|c| matches!(c, Color::Default) || matches!(c, Color::Idx(n) if *n < 16)),
         "the sixteen on a console"
     );
-    let asked = colors_of_code(&[("TERM", "xterm-256color"), ("NO_COLOR", "1")]);
+    let asked = colors_of_code(MODERN, &[("TERM", "xterm-256color"), ("NO_COLOR", "1")]);
     assert!(
         asked.iter().all(|c| matches!(c, Color::Default)),
         "none at all when NO_COLOR asks"
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn code_is_dark_on_a_light_terminal() {
+    let brightest = |kind, env: &[(&str, &str)]| {
+        let tiny = with_code(kind, env);
+        let found = brightest(&tiny);
+        tiny.quit();
+        found
+    };
+    let kitty = ("TERM", "xterm-kitty");
+    assert!(brightest(LIGHT, &[kitty]) < 400);
+    assert!(brightest(DARK, &[kitty]) > 550);
+    // One that says nothing is taken for a dark one, but for what it has told
+    // everybody by a variable.
+    assert!(brightest(MODERN, &[kitty]) > 550);
+    assert!(brightest(MODERN, &[kitty, ("COLORFGBG", "0;15")]) < 400);
+    assert!(brightest(DARK, &[kitty, ("COLORFGBG", "0;15")]) > 550);
+}
+
+#[cfg(unix)]
+#[test]
+fn what_is_around_gnu_screen_is_asked_by_way_of_it() {
+    // Of the one every Mac has as well, which is from before it passed on what it
+    // was asked.
+    for kind in [SCREEN, APPLES_SCREEN] {
+        let kind = Kind {
+            background: LIGHT.background,
+            ..kind
+        };
+        let tiny = with_code(kind, &[("TERM", "screen.xterm-256color")]);
+        tiny.wait_until("dark code on white", |t| brightest(t) < 450);
+        tiny.quit();
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn nothing_is_drawn_in_a_dark_gray_that_nobody_can_see() {
+    let kitty = &[("TERM", "xterm-kitty")];
+    let dark_gray = vt100::Color::Idx(8);
+    assert!(colors_of_code(DARK, kitty).contains(&dark_gray));
+    assert!(!colors_of_code(SOLARIZED, kitty).contains(&dark_gray));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_question_is_out_of_the_way_before_anything_is_drawn() {
+    let tiny = Tiny::start_on(LIGHT, 100, 30, &[("TERM", "xterm-kitty")]);
+    let written = Arc::clone(&tiny.written);
+    // Gone as soon as it is there, with the answer hardly in.
+    tiny.wait_for("BROWSER");
+    tiny.quit();
+    let written = String::from_utf8_lossy(&written.lock().unwrap()).into_owned();
+    let at = |what: &str| written.find(what).unwrap_or_else(|| panic!("no {what:?}"));
+    assert!(
+        at("\x1b]11;?") < at("\x1b[2J"),
+        "cleared off one that shows it"
+    );
+    assert!(at("\x1b[?2031h") < at("\x1b[?2031l"), "and called off");
+}
+
+#[cfg(unix)]
+#[test]
+fn no_answer_is_left_for_the_shell() {
+    // tiny is left before it is there, by a key typed ahead, and the first thing
+    // that is typed for the shell then is what somebody types. Redox has no `stty`,
+    // without which no key gets there ahead of tiny.
+    if !installed("stty") {
+        eprintln!("stty is not installed here, so this is not tested");
+        return;
+    }
+    let shell = "stty -ixon -icanon -echo min 1 time 0; printf ready
+        dd bs=1 count=1 >/dev/null 2>&1; \"$0\" \"$@\"; printf ' gone'
+        printf ', then [%s]' \"$(dd bs=1000 count=1 2>/dev/null | cat -v)\"";
+    let shell = ["sh", "-c", shell].map(String::from);
+    for (kind, term) in [
+        (DARK, "xterm-256color"),
+        (TMUX, "tmux-256color"),
+        (TMUX, "screen-256color"),
+        (SCREEN, "screen"),
+        (SCREEN, "screen.xterm-256color"),
+        (APPLES_SCREEN, "screen"),
+        (APPLES_SCREEN, "screen.xterm-256color"),
+        // Here it is only the last question that has an answer.
+        (MODERN, "xterm-256color"),
+    ] {
+        let env = [("TERM", term), ("LANG", "en_US.UTF-8")];
+        let mut tiny = Tiny::start_through(&shell, kind, 100, 30, &env);
+        tiny.wait_for("ready");
+        tiny.send(".\x11");
+        tiny.wait_for("gone");
+        std::thread::sleep(Duration::from_millis(300));
+        tiny.send("!");
+        tiny.wait_for("then [");
+        tiny.wait_for("then [!]");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn gnu_screen_is_sent_no_color_it_cannot_keep() {
+    // It has what the terminal around it says of itself. At the far end of ssh
+    // nothing tells it from tmux but its answer, and in tmux it is all true.
+    let env = &[("TERM", "screen-256color"), ("COLORTERM", "truecolor")];
+    let any = |kind| {
+        let colors = colors_of_code(kind, env);
+        colors.iter().any(|c| matches!(c, vt100::Color::Rgb(..)))
+    };
+    assert!(any(TMUX));
+    assert!(!any(SCREEN));
 }
 
 // ---- consoles, old terminals and serial lines ---------------------------------
@@ -1326,7 +1591,7 @@ fn a_console_is_sent_no_color_it_would_read_as_something_else() {
     // `38;5;1` is red to a modern terminal and bold to OpenBSD's console. What
     // is sent is looked at here, rather than what comes of it: the emulator
     // these tests read through knows both spellings.
-    let colors = colors_of_code(&[("TERM", "linux")]);
+    let colors = colors_of_code(MODERN, &[("TERM", "linux")]);
     assert!(
         colors
             .iter()

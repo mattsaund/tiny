@@ -6,17 +6,19 @@
 //! are carried out here, once the plugin has returned. See that module's docs
 //! for why a plugin never reaches into `App` directly.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use anyhow::anyhow;
 
 use crate::files::media;
-use crate::plugins::{Effect, Plugins, Snapshot};
+use crate::plugins::{Edit, Effect, Plugins, Snapshot};
+use crate::text::editor::Editor;
 
 use super::App;
 use super::mode::Focus;
 use super::parts::plural;
 use super::preview::Preview;
+use super::sentence::{self, Sentence};
 
 impl App {
     /// Load every plugin in the plugins folder, replacing any loaded before.
@@ -28,7 +30,14 @@ impl App {
         let Some(dir) = self.plugins_dir.clone() else {
             return;
         };
-        self.plugins = Plugins::load(&dir, self.root());
+        self.plugins = Plugins::load(&dir, self.root(), &self.config);
+        for name in self.plugins.commands() {
+            // It would never run, as what tiny knows comes first.
+            if !matches!(sentence::parse(&name), Sentence::Other { .. }) {
+                self.plugins
+                    .refuse(&name, "means something in tiny already");
+            }
+        }
         let asked = std::mem::take(&mut self.plugins.startup);
         self.apply_plugin_effects(asked, None);
         if let Some(first) = self.plugins.errors.first() {
@@ -60,8 +69,10 @@ impl App {
         Snapshot {
             root: self.root().to_string_lossy().into_owned(),
             path: path.map(|p| p.to_string_lossy().into_owned()),
-            text: editing.map(|ed| ed.to_text()),
-            cursor: editing.map(|ed| (ed.cursor_line + 1, ed.cursor_col + 1)),
+            file: editing.map(Editor::draft),
+            config: self.config.clone(),
+            event: about.is_some(),
+            elsewhere: false,
         }
     }
 
@@ -109,58 +120,69 @@ impl App {
         }
     }
 
+    /// Tell the plugins that `path` was saved. What they make of it is what was
+    /// meant to be saved, so it is written once more, without a word to them.
+    pub(super) fn tell_plugins_of_a_save(&mut self, path: &Path) {
+        self.plugin_event("save", path);
+        let Some(ed) = self.buffers.get_mut(path).filter(|ed| ed.dirty) else {
+            return;
+        };
+        match ed.save() {
+            Ok(()) => self.note_file(path),
+            Err(e) => self.status = format!("save failed: {e}"),
+        }
+    }
+
     /// Carry out what a plugin asked for, in the order it asked, to the file
-    /// it was shown: `about`, or the one in the right pane.
+    /// it was shown: `about`, or the one in the right pane until it opens
+    /// another.
     ///
-    /// The edits go through the editor's own methods, so each is one step of
-    /// undo and marks the file unsaved like any other change: a plugin can
-    /// change a file, but never write one behind your back.
+    /// The edits go through the editor's own methods, so they are undone and
+    /// mark the file unsaved like any other change: a plugin can change a file,
+    /// but never write one behind your back. All of what it does to a file at
+    /// once is one step of undo.
     fn apply_plugin_effects(&mut self, effects: Vec<Effect>, about: Option<&Path>) {
+        let mut file = match about {
+            Some(path) => Some(path.to_path_buf()),
+            None => self.active_buffer().map(|ed| ed.path.clone()),
+        };
+        // What is still to be done to that file.
+        let mut edits = Vec::new();
         for effect in effects {
-            let buffer = match about {
-                Some(path) => self.buffers.get_mut(path),
-                None => self.active_buffer_mut(),
-            };
             match effect {
-                Effect::Status(message) => self.status = message,
-                Effect::SetText(text) => {
-                    // A formatter with nothing to change hands the text back
-                    // as it was, and that is not an edit to save.
-                    if let Some(ed) = buffer.filter(|ed| ed.to_text() != text) {
-                        ed.replace_all(&text);
-                    }
+                Effect::Status(message) => {
+                    self.status = message.replace(char::is_control, " ");
                 }
-                Effect::Insert(text) => {
-                    if let Some(ed) = buffer {
-                        ed.insert_text(&text);
-                    }
-                }
-                Effect::Go(line, col) => {
-                    if let Some(ed) = buffer {
-                        ed.goto(line - 1, col - 1);
-                    }
-                }
+                Effect::Edit(edit) => edits.push(edit),
                 Effect::Open(path) => {
-                    let path = PathBuf::from(path);
-                    let path = if path.is_absolute() {
-                        path
-                    } else {
-                        self.root().join(path)
-                    };
-                    self.open_path(&path);
+                    self.edit_as_a_plugin(file.as_deref(), std::mem::take(&mut edits));
+                    // From the project folder, unless it says all of where.
+                    let path = self.root().join(path);
+                    let opened = self.open_path(&path);
+                    // With nothing opened, what was meant for it is not for
+                    // the file that was there before.
+                    if about.is_none() {
+                        file = opened.then_some(path);
+                    }
                 }
                 // Already checked against a spare config when the plugin
                 // asked, so this does not fail in practice; if it ever did,
                 // the reason goes on the status line rather than nowhere.
-                Effect::Set(name, value) => match self.config.set(&name, &value) {
-                    Ok(()) => {
-                        if let Some(warning) = self.apply_config() {
-                            self.status = format!("plugin: {warning}");
-                        }
+                Effect::Set(name, value) => {
+                    if let Err(e) = self.change_setting(&name, &value) {
+                        self.status = format!("plugin: {e}");
                     }
-                    Err(e) => self.status = format!("plugin: {e}"),
-                },
+                }
             }
+        }
+        self.edit_as_a_plugin(file.as_deref(), edits);
+    }
+
+    /// Make `edits` to `file`, if it is one that can be edited, as one step.
+    fn edit_as_a_plugin(&mut self, file: Option<&Path>, edits: Vec<Edit>) {
+        let buffer = file.and_then(|path| self.buffers.get_mut(path));
+        if let Some(ed) = buffer.filter(|_| !edits.is_empty()) {
+            ed.as_one_step(|ed| edits.iter().for_each(|edit| edit.apply(ed)));
         }
     }
 

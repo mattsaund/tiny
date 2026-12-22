@@ -958,6 +958,10 @@ jobs:
       - name: Build
         env:
           STD: -Zbuild-std=std,panic_abort,panic_unwind,test
+          # For the 32-bit Hurd clang leaves the stack wherever it comes to be. Rust
+          # counts on a multiple of 16, also in what Lua calls of it, and a plugin
+          # that adds a command ended tiny there.
+          C_FLAGS: -mstack-alignment=16
         run: |
           lib="$RUNNER_TEMP/system/usr/lib"
           gcc=$(ls -d "$lib"/gcc/*/14)

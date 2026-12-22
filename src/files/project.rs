@@ -35,7 +35,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 
-use crate::config::{self, Config};
+use crate::config;
 
 /// What to open: a directory for the tree, and optionally a file to land on.
 #[derive(Debug, Clone, PartialEq)]
@@ -67,11 +67,12 @@ pub struct Target {
 /// program can compare paths with `==` and use `strip_prefix` against the root
 /// without worrying about `./`, symlinks, or relative segments. `tree` and
 /// `search` both rely on that being true.
-pub fn resolve(arg: Option<&str>, cfg: &Config) -> Result<Target> {
+pub fn resolve(arg: Option<&str>) -> Result<Target> {
     let (mut root, file, created) = match arg {
         None => {
-            let cwd = std::env::current_dir().unwrap_or_else(|_| cfg.default_root.clone());
-            (cwd, None, false)
+            // Home, should the folder it was started in be gone.
+            let here = std::env::current_dir().ok().or_else(config::home_dir);
+            (here.unwrap_or_else(|| PathBuf::from(".")), None, false)
         }
         Some(a) => {
             let path = expand(a);
@@ -222,10 +223,6 @@ fn strip_verbatim(s: &str) -> Option<&str> {
 mod tests {
     use super::*;
 
-    fn cfg() -> Config {
-        Config::default()
-    }
-
     /// Every visible and hidden name directly inside `dir`.
     fn listing(dir: &Path) -> Vec<String> {
         let mut names: Vec<String> = fs::read_dir(dir)
@@ -241,7 +238,7 @@ mod tests {
     fn a_missing_path_becomes_a_new_folder_with_nothing_in_it() {
         let td = tempfile::tempdir().unwrap();
         let path = td.path().join("project1");
-        let t = resolve(Some(path.to_str().unwrap()), &cfg()).unwrap();
+        let t = resolve(Some(path.to_str().unwrap())).unwrap();
 
         assert!(t.created);
         assert!(t.root.is_dir(), "the folder is made");
@@ -259,7 +256,7 @@ mod tests {
         fs::create_dir(&root).unwrap();
         fs::write(root.join("thesis.txt"), "words").unwrap();
 
-        let t = resolve(Some(root.to_str().unwrap()), &cfg()).unwrap();
+        let t = resolve(Some(root.to_str().unwrap())).unwrap();
         assert_eq!(
             listing(&t.root),
             ["thesis.txt"],
@@ -274,7 +271,7 @@ mod tests {
         let root = td.path().join("fresh-clone");
         fs::create_dir_all(root.join(".git")).unwrap();
 
-        let t = resolve(Some(root.to_str().unwrap()), &cfg()).unwrap();
+        let t = resolve(Some(root.to_str().unwrap())).unwrap();
         assert!(!t.created, "the folder was already there");
         assert_eq!(listing(&t.root), [".git"], "and is untouched");
     }
@@ -283,10 +280,10 @@ mod tests {
     fn opening_the_same_new_folder_twice_writes_nothing_either_time() {
         let td = tempfile::tempdir().unwrap();
         let root = td.path().join("twice");
-        resolve(Some(root.to_str().unwrap()), &cfg()).unwrap();
+        resolve(Some(root.to_str().unwrap())).unwrap();
         fs::write(root.join("mine.md"), "# mine\n").unwrap();
 
-        let t = resolve(Some(root.to_str().unwrap()), &cfg()).unwrap();
+        let t = resolve(Some(root.to_str().unwrap())).unwrap();
         assert!(!t.created, "it is not new the second time");
         assert_eq!(
             listing(&t.root),
@@ -302,7 +299,7 @@ mod tests {
         fs::create_dir_all(&deep).unwrap();
         fs::write(deep.join("main.py"), "print(1)").unwrap();
 
-        let t = resolve(Some(deep.to_str().unwrap()), &cfg()).unwrap();
+        let t = resolve(Some(deep.to_str().unwrap())).unwrap();
         assert_eq!(t.root, canonical(&deep).unwrap());
     }
 
@@ -314,7 +311,7 @@ mod tests {
         let file = root.join("main.py");
         fs::write(&file, "print(1)").unwrap();
 
-        let t = resolve(Some(file.to_str().unwrap()), &cfg()).unwrap();
+        let t = resolve(Some(file.to_str().unwrap())).unwrap();
         assert_eq!(t.root, canonical(&root).unwrap());
         assert_eq!(t.file, Some(canonical(&file).unwrap()));
         assert_eq!(listing(&t.root), ["main.py"], "opening it wrote nothing");
@@ -327,7 +324,7 @@ mod tests {
         fs::create_dir(&root).unwrap();
         let file = root.join("todo.txt");
 
-        let t = resolve(Some(file.to_str().unwrap()), &cfg()).unwrap();
+        let t = resolve(Some(file.to_str().unwrap())).unwrap();
         assert!(file.is_file(), "the file is created, not a folder");
         assert_eq!(fs::read_to_string(&file).unwrap(), "");
         assert_eq!(t.root, canonical(&root).unwrap());
@@ -344,7 +341,7 @@ mod tests {
         let td = tempfile::tempdir().unwrap();
         let file = td.path().join("a").join("b").join("notes.md");
 
-        let t = resolve(Some(file.to_str().unwrap()), &cfg()).unwrap();
+        let t = resolve(Some(file.to_str().unwrap())).unwrap();
         assert!(file.is_file());
         assert_eq!(t.root, canonical(file.parent().unwrap()).unwrap());
         assert_eq!(listing(&t.root), ["notes.md"]);

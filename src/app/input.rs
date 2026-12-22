@@ -313,7 +313,7 @@ impl App {
             Action::Left => self.move_git_button(-1),
             Action::Right => self.move_git_button(1),
             Action::Open => self.activate_git(),
-            Action::SourceOpen => self.open_from_git(),
+            Action::Edit => self.open_from_git(),
             Action::Refresh => {
                 self.refresh_git();
                 self.status = "refreshed git".into();
@@ -453,7 +453,7 @@ impl App {
             Action::Open => self.toggle_or_open(),
             Action::Right => self.activate(),
             Action::Left => self.collapse_or_parent(),
-            Action::TreeHidden => self.toggle_hidden(),
+            Action::HiddenFiles => self.toggle_hidden(),
             Action::Copy => self.copy_selection(),
             Action::Paste => self.paste_clipboard(),
             Action::Narrower => self.resize_tree_pane(-1),

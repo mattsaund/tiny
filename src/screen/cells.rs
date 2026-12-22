@@ -21,18 +21,23 @@ use ratatui::buffer::Cell;
 use ratatui::layout::Position;
 use unicode_width::UnicodeWidthStr;
 use windows_sys::Wdk::System::SystemServices::RtlGetVersion;
-use windows_sys::Win32::Foundation::{GENERIC_READ, GENERIC_WRITE, INVALID_HANDLE_VALUE};
+use windows_sys::Win32::Foundation::{
+    CloseHandle, GENERIC_READ, GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE,
+};
 use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_READ, FILE_SHARE_WRITE};
 use windows_sys::Win32::System::Console::{
     CHAR_INFO, CHAR_INFO_0, COMMON_LVB_LEADING_BYTE, COMMON_LVB_TRAILING_BYTE, CONSOLE_CURSOR_INFO,
-    CONSOLE_SCREEN_BUFFER_INFO, CONSOLE_TEXTMODE_BUFFER, COORD, CreateConsoleScreenBuffer,
-    ENABLE_VIRTUAL_TERMINAL_PROCESSING, FillConsoleOutputAttribute, FillConsoleOutputCharacterW,
-    GetConsoleCursorInfo, GetConsoleMode, GetConsoleOutputCP, GetConsoleScreenBufferInfo,
-    GetStdHandle, SMALL_RECT, STD_OUTPUT_HANDLE, SetConsoleActiveScreenBuffer,
-    SetConsoleCursorInfo, SetConsoleCursorPosition, SetConsoleMode, SetConsoleWindowInfo,
-    WriteConsoleOutputW,
+    CONSOLE_SCREEN_BUFFER_INFO, CONSOLE_SCREEN_BUFFER_INFOEX, CONSOLE_TEXTMODE_BUFFER, COORD,
+    CreateConsoleScreenBuffer, ENABLE_PROCESSED_OUTPUT, ENABLE_VIRTUAL_TERMINAL_PROCESSING,
+    FillConsoleOutputAttribute, FillConsoleOutputCharacterW, GetConsoleCursorInfo, GetConsoleMode,
+    GetConsoleOutputCP, GetConsoleScreenBufferInfo, GetConsoleScreenBufferInfoEx, GetStdHandle,
+    SMALL_RECT, STD_OUTPUT_HANDLE, SetConsoleActiveScreenBuffer, SetConsoleCursorInfo,
+    SetConsoleCursorPosition, SetConsoleMode, SetConsoleWindowInfo, WriteConsoleOutputW,
+    WriteConsoleW,
 };
 use windows_sys::Win32::System::SystemInformation::OSVERSIONINFOW;
+
+use crate::config::{Rgb, Shades};
 
 /// tiny's table, once it has one.
 static TABLE: AtomicPtr<c_void> = AtomicPtr::new(null_mut());
@@ -53,6 +58,59 @@ pub fn reads_escapes() -> bool {
     }
 }
 
+/// The colors of a console of Windows' own: which of its sixteen tiny's screen has
+/// behind the text, and its dark gray. Each of them can be set to any there is.
+///
+/// One that is drawn on through its table keeps the color it has at the moment.
+/// One that is written `escapes` goes back to the one in its settings for "no
+/// color", and that is another after a `color f0`, which turns the shell white
+/// and nothing else. Which it is is seen on a screen that nobody else sees.
+pub fn shades(escapes: bool) -> Option<Shades> {
+    // SAFETY: the texts are as long as it is told, and so is the room for the
+    // answer. A screen that is made here is closed here.
+    unsafe {
+        let shown = GetStdHandle(STD_OUTPUT_HANDLE);
+        let mut screen = shown;
+        if escapes {
+            screen = new_screen()?;
+            let mode = ENABLE_PROCESSED_OUTPUT | ENABLE_VIRTUAL_TERMINAL_PROCESSING;
+            SetConsoleMode(screen, mode);
+            let plain = windows_sys::w!("\x1b[m");
+            WriteConsoleW(screen, plain, 3, null_mut(), null());
+        }
+        let mut found: CONSOLE_SCREEN_BUFFER_INFOEX = zeroed();
+        found.cbSize = size_of::<CONSOLE_SCREEN_BUFFER_INFOEX>() as u32;
+        let known = GetConsoleScreenBufferInfoEx(screen, &mut found) != 0;
+        if screen != shown {
+            CloseHandle(screen);
+        }
+        let color = |n: u16| {
+            let [r, g, b, _] = found.ColorTable[usize::from(n & 0xf)].to_le_bytes();
+            Some(Rgb(r, g, b))
+        };
+        known.then(|| Shades {
+            background: color(found.wAttributes >> 4),
+            dark_gray: color(8),
+            ..Shades::default()
+        })
+    }
+}
+
+/// Another screen for the console, which it does not show until it is told to.
+fn new_screen() -> Option<HANDLE> {
+    // SAFETY: it takes no more than it is given here.
+    let screen = unsafe {
+        CreateConsoleScreenBuffer(
+            GENERIC_READ | GENERIC_WRITE,
+            FILE_SHARE_READ | FILE_SHARE_WRITE,
+            null(),
+            CONSOLE_TEXTMODE_BUFFER,
+            null(),
+        )
+    };
+    (screen != INVALID_HANDLE_VALUE).then_some(screen)
+}
+
 /// Whether Windows is from before its console had more than sixteen colors,
 /// which came with the release of April 2017.
 pub fn has_sixteen_colors() -> bool {
@@ -71,16 +129,7 @@ pub fn take() -> io::Result<()> {
     unsafe {
         let before = measure(GetStdHandle(STD_OUTPUT_HANDLE))?;
         USUAL.store(before.wAttributes & 0xff, Ordering::Relaxed);
-        let table = CreateConsoleScreenBuffer(
-            GENERIC_READ | GENERIC_WRITE,
-            FILE_SHARE_READ | FILE_SHARE_WRITE,
-            null(),
-            CONSOLE_TEXTMODE_BUFFER,
-            null(),
-        );
-        if table == INVALID_HANDLE_VALUE {
-            return Err(io::Error::last_os_error());
-        }
+        let table = new_screen().ok_or_else(io::Error::last_os_error)?;
         done(SetConsoleActiveScreenBuffer(table))?;
         TABLE.store(table, Ordering::Relaxed);
     }

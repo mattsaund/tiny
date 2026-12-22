@@ -197,8 +197,10 @@ pub(super) fn highlight_row_in(
     } else {
         // An unfocused pane still shows where the cursor is, but quietly: the
         // row in its own colors on a dim bar. Dim text alone would read as
-        // the gray of a file git ignores.
-        let bar = pal.dim.fg.unwrap_or(ratatui::style::Color::DarkGray);
+        // the gray of a file git ignores. The name of one of those is the bar's
+        // own color, and is not to be lost on it.
+        let bar = pal.quiet_bar;
+        let tint = tint.filter(|tint| tint.fg != Some(bar));
         pal.text.patch(tint.unwrap_or_default()).bg(bar)
     };
     for s in spans.iter_mut() {

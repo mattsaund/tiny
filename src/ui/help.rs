@@ -101,7 +101,7 @@ const KEYS: &[KeyRow] = &[
     Heading("FILES"),
     Bound(&[Action::Save], "save"),
     Bound(&[Action::Copy, Action::Paste], "copy, paste"),
-    Bound(&[Action::TreeHidden], "dotfiles"),
+    Bound(&[Action::HiddenFiles], "dotfiles"),
     Blank,
     Heading("WINDOWS"),
     Bound(&[Action::Bar], "search, *command"),
@@ -119,7 +119,7 @@ const KEYS: &[KeyRow] = &[
     Bound(&[Action::Quit], "quit"),
     Blank,
     Heading("GIT"),
-    Bound(&[Action::SourceOpen], "edit the file"),
+    Bound(&[Action::Edit], "edit the file"),
     Bound(&[Action::Refresh], "refresh"),
     Merged(
         &[

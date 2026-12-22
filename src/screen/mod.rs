@@ -31,6 +31,10 @@
 //! bytes. Sent as far down and to the right as it will go, it is in the last
 //! corner, which is the size of a terminal on a serial line: the system has no
 //! way to know that one, and says it is nothing by nothing.
+//!
+//! What its colors are is asked as well, before anything else is, so that what
+//! would show the question is cleared of it. The answer is `input`'s to hear,
+//! whenever it comes.
 
 use std::io::{self, IsTerminal, Stdout, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -39,6 +43,7 @@ use crossterm::cursor::{MoveTo, SetCursorStyle, Show};
 use crossterm::event::{
     DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
 };
+use crossterm::style::{Attribute, SetAttribute};
 use crossterm::terminal::{Clear, EnterAlternateScreen, LeaveAlternateScreen};
 use crossterm::{execute, queue};
 use ratatui::backend::{Backend, ClearType, CrosstermBackend, WindowSize};
@@ -46,7 +51,7 @@ use ratatui::buffer::Cell;
 use ratatui::layout::{Position, Size};
 use ratatui::style::{Color, Modifier};
 
-use crate::config::{Colors, Console, Host};
+use crate::config::{Colors, Console, Host, Question};
 use crate::input;
 use crate::text::ascii;
 
@@ -54,7 +59,7 @@ use crate::text::ascii;
 mod cells;
 
 #[cfg(windows)]
-pub use cells::{has_sixteen_colors, reads_escapes};
+pub use cells::{has_sixteen_colors, reads_escapes, shades};
 
 /// The terminal, as `main` draws on it.
 pub type Terminal = ratatui::Terminal<Screen>;
@@ -99,14 +104,21 @@ pub fn take(host: &Host) -> io::Result<Terminal> {
         // Asked of the system, as it is on every Windows.
         let _ = execute!(io::stdout(), EnableMouseCapture);
     }
-    begin().inspect_err(|_| hand_back())
+    begin(host).inspect_err(|_| hand_back())
 }
 
 /// The rest of [`take`], any of which may fail with the terminal half taken.
-fn begin() -> io::Result<Terminal> {
+fn begin(host: &Host) -> io::Result<Terminal> {
     let mut out = io::stdout();
+    if host.question != Question::Nothing {
+        TELLING.store(cfg!(unix), Ordering::Relaxed);
+        input::ask_shades(host.question);
+    }
     if asking() {
-        execute!(out, EnterAlternateScreen)?;
+        // Cleared in the terminal's own color, not one the shell was left in:
+        // after a `color f0` in Windows' console that was white, with everything
+        // tiny writes on black. The shell's is its own again on its own screen.
+        execute!(out, EnterAlternateScreen, SetAttribute(Attribute::Reset))?;
     }
     let mut terminal = ratatui::Terminal::new(Screen::new())?;
     terminal.clear()?;
@@ -123,6 +135,10 @@ fn begin() -> io::Result<Terminal> {
     let _ = execute!(out, EnableBracketedPaste);
     Ok(terminal)
 }
+
+/// Whether the terminal has been asked to say when its colors change, see
+/// `input`.
+static TELLING: AtomicBool = AtomicBool::new(false);
 
 /// Whether the cursor has been given a shape that has to be taken back.
 static SHAPED: AtomicBool = AtomicBool::new(false);
@@ -165,6 +181,9 @@ pub fn hand_back() {
     }
     if asking() {
         let _ = queue!(out, DisableBracketedPaste, DisableMouseCapture);
+    }
+    if TELLING.swap(false, Ordering::Relaxed) {
+        let _ = out.write_all(b"\x1b[?2031l");
     }
     // Cleared before the shell's screen is asked for, not after: where there is
     // one, this clears tiny's, and where there is not, it clears the only one.
@@ -523,16 +542,23 @@ fn attribute(cell: &Cell, usual: u16) -> u16 {
         Some((n, bright)) => (n & 1) << 2 | (n & 2) | n >> 2 | u16::from(bright) << 3,
         None => usual,
     };
-    // Neither of its blues can be read on black. Its dark cyan can, and is next
-    // to them. The text's usual color is whatever somebody has set it to.
+    let mut behind = number(cell.bg, usual >> 4 & 15);
+    // Neither of its blues can be read on black, as they can on white. Its dark
+    // cyan can, and is next to them. The text's usual color is whatever somebody
+    // has set it to.
+    let light = matches!(behind, 7 | 10 | 11 | 14 | 15);
     let mut text = match (number(cell.fg, usual & 15), cell.fg) {
-        (1 | 9, color) if color != Color::Reset => 3,
+        (1 | 9, color) if color != Color::Reset && !light => 3,
         (n, _) => n,
     };
-    let mut behind = number(cell.bg, usual >> 4 & 15);
     // Bold is bright there, as on every console with one font.
     if cell.modifier.contains(Modifier::BOLD) {
         text |= 8;
+    }
+    // Somebody may have the colors in another order, and the text's own where
+    // gray is. A bar of that behind it would hide it.
+    if text == behind && cell.fg == Color::Reset && cell.bg != Color::Reset {
+        text ^= 8;
     }
     if cell.modifier.contains(Modifier::REVERSED) {
         std::mem::swap(&mut text, &mut behind);
@@ -700,7 +726,7 @@ mod tests {
             let text = attribute(&cell(Style::new().fg(color)), command);
             assert_eq!(text, number, "{color:?}");
             let behind = attribute(&cell(Style::new().bg(color)), command);
-            assert_eq!(behind, number * 16 + 7, "{color:?}");
+            assert_eq!(behind >> 4, number, "{color:?}");
         }
         // Text in either blue is cyan, to be read, but for what it is by itself.
         for (blue, number) in [(Color::Blue, 1), (Color::LightBlue, 9)] {
@@ -708,10 +734,18 @@ mod tests {
             assert_eq!(attribute(&both, command), number * 16 + 3, "{blue:?}");
         }
         assert_eq!(attribute(&plain, 0x71), 0x71);
+        // On white they can be read as they are.
+        let blue = cell(Style::new().fg(Color::Blue));
+        assert_eq!(attribute(&blue, command), 0x03);
+        assert_eq!(attribute(&blue, 0xf0), 0xf1);
         let bold = Style::new().add_modifier(Modifier::BOLD);
         assert_eq!(attribute(&cell(bold), command), 0x0f);
         let reversed = Style::new().add_modifier(Modifier::REVERSED);
         assert_eq!(attribute(&cell(reversed), command), 0x70);
+        // And no text is lost on a bar of its own color.
+        let bar = Style::new().bg(Color::Gray);
+        assert_eq!(attribute(&cell(bar), command), 0x7f);
+        assert_eq!(attribute(&cell(bar), 0xf0), 0x70);
     }
 
     #[test]

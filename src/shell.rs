@@ -10,8 +10,9 @@
 //!
 //! A program can ask its terminal things, and some wait for the answer
 //! before going on: where the cursor is (Windows' ConPTY asks that before
-//! it draws anything at all), and what kind of terminal this is. The
-//! emulator does not answer for itself, so [`Answers`] does.
+//! it draws anything at all), what kind of terminal this is, and what is
+//! behind the text, which is whatever is behind tiny's. The emulator does not
+//! answer for itself, so [`Answers`] does.
 //!
 //! # Saying it is somewhere else
 //!
@@ -31,7 +32,7 @@ use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use anyhow::{Context, Result};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEventKind};
 
-use crate::config;
+use crate::config::{self, Rgb, Shades};
 use crate::pty::Pty;
 
 /// How far back the screen is kept, in lines, for the wheel to scroll to.
@@ -86,6 +87,8 @@ struct Answers {
     replies: Vec<u8>,
     /// The title the shell gave its window, which names the pane.
     title: Option<String>,
+    /// What is known of the colors tiny is drawn in.
+    shades: Shades,
 }
 
 impl vt100::Callbacks for Answers {
@@ -117,6 +120,20 @@ impl vt100::Callbacks for Answers {
     fn set_window_title(&mut self, _: &mut vt100::Screen, title: &[u8]) {
         let title = String::from_utf8_lossy(title).trim().to_string();
         self.title = (!title.is_empty()).then_some(title);
+    }
+
+    fn unhandled_osc(&mut self, _: &mut vt100::Screen, params: &[&[u8]]) {
+        let (about, color) = match params {
+            [b"11", b"?"] => ("11", self.shades.background),
+            [b"4", b"8", b"?"] => ("4;8", self.shades.dark_gray),
+            _ => return,
+        };
+        if let Some(Rgb(r, g, b)) = color {
+            // As xterm says it, each part in four digits.
+            let color = format!("rgb:{r:02x}{r:02x}/{g:02x}{g:02x}/{b:02x}{b:02x}");
+            let reply = format!("\x1b]{about};{color}\x07");
+            self.replies.extend_from_slice(reply.as_bytes());
+        }
     }
 }
 
@@ -201,8 +218,10 @@ impl Shell {
     }
 
     /// Take in whatever the shell has written since last asked, and notice
-    /// it exiting. Returns whether there is anything new to draw.
-    pub fn poll(&mut self) -> bool {
+    /// it exiting. Returns whether there is anything new to draw. A program
+    /// that wants to know its colors is told of the `shades`.
+    pub fn poll(&mut self, shades: Shades) -> bool {
+        self.parser.callbacks_mut().shades = shades;
         let mut news = false;
         loop {
             match self.output.try_recv() {
@@ -642,5 +661,26 @@ mod tests {
         let answers = parser.callbacks();
         assert_eq!(answers.replies, b"\x1b[1;4R\x1b[?62;22c");
         assert_eq!(answers.title.as_deref(), Some("~/notes"));
+    }
+
+    #[test]
+    fn a_program_that_asks_what_is_behind_it_gets_what_is_behind_tiny() {
+        let mut parser =
+            vt100::Parser::new_with_callbacks(nonzero(10), nonzero(40), 0, Answers::default());
+        parser.process(b"\x1b]11;?\x07");
+        assert!(parser.callbacks().replies.is_empty(), "nobody knows");
+        parser.callbacks_mut().shades = Shades {
+            background: Some(Rgb(253, 246, 227)),
+            dark_gray: Some(Rgb(0, 43, 54)),
+            ..Shades::default()
+        };
+        parser.process(b"\x1b]4;8;?\x07\x1b]4;1;?\x07");
+        let gray = std::mem::take(&mut parser.callbacks_mut().replies);
+        assert_eq!(gray, b"\x1b]4;8;rgb:0000/2b2b/3636\x07");
+        parser.process(b"\x1b]11;?\x07\x1b]10;?\x07");
+        let said = String::from_utf8(parser.callbacks().replies.clone()).unwrap();
+        assert_eq!(said, "\x1b]11;rgb:fdfd/f6f6/e3e3\x07");
+        let color = said.trim_start_matches("\x1b]11;").trim_end_matches('\x07');
+        assert_eq!(Rgb::said(color), Some(Rgb(253, 246, 227)));
     }
 }

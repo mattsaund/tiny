@@ -1,6 +1,6 @@
 [package]
 name = "tiny"
-version = "0.9.6"
+version = "0.9.7"
 edition = "2024"
 # Let-chains, which this uses throughout, landed in 1.88.
 rust-version = "1.88"
@@ -17,29 +17,32 @@ crossterm = "0.29.0"
 # Plugins. Lua 5.4 is compiled into the binary from source, so a plugin needs
 # nothing installed to run (see `plugins`). By whom depends on the system, see
 # below.
-mlua = { version = "0.12.1", default-features = false, features = ["lua54"] }
+mlua = { version = "0.12.3", default-features = false, features = ["lua54"] }
 pulldown-cmark = { version = "0.13.4", default-features = false }
 ratatui = "0.30.2"
 # Patterns in search and replace (see `search`). Already in the build for
 # syntect, with these same features.
 regex = "1.13.1"
-serde = { version = "1.0.229", features = ["derive"] }
 syntect = { version = "5.3.0", default-features = false, features = ["parsing", "default-themes", "dump-load", "regex-fancy"] }
-toml = "1.1.4"
+# Reading `tiny.conf`, and only that: what is wrong with a line, and where, which
+# is told by its parser and lost by serde.
+toml = { version = "1.1.4", default-features = false, features = ["std", "parse"] }
 two-face = { version = "0.5.3", default-features = false, features = ["syntect-fancy"] }
 unicode-segmentation = "1.13.3"
-unicode-width = "0.2.2"
+# Not 0.2.3, which gives Japanese's halfwidth sound marks the cell they take.
+# ratatui 0.30.2 still adds that cell itself, and would leave a gap after each.
+unicode-width = ">=0.2.2, <0.2.3"
 # The terminal in a pane (see `shell`): the emulator that keeps the screen its
 # programs draw. The terminal itself tiny opens by itself (see `pty`).
 vt100 = "0.18.1"
 
 # The compiling of Lua knows most systems, and for those this is all it takes.
 [target.'cfg(not(any(target_os = "cygwin", target_os = "haiku", target_os = "hurd", target_os = "redox")))'.dependencies]
-mlua = { version = "0.12.1", default-features = false, features = ["vendored"] }
+mlua = { version = "0.12.3", default-features = false, features = ["vendored"] }
 
 # For the others `build.rs` has it done, and adds it to the program.
 [target.'cfg(any(target_os = "cygwin", target_os = "haiku", target_os = "hurd", target_os = "redox"))'.dependencies]
-mlua-sys = { version = "0.12.0", default-features = false, features = ["external"] }
+mlua-sys = { version = "0.14.0", default-features = false, features = ["external"] }
 
 # How keys are waited for (see `input`), and the C library for a terminal to run
 # a shell in (see `pty`). All already in the build for other crates.
@@ -56,23 +59,28 @@ signal-hook = "0.3.18"
 [target.'cfg(all(target_os = "linux", any(target_arch = "sparc64", target_arch = "mips")))'.dependencies]
 crossterm = { version = "0.29.0", features = ["libc"] }
 
-# The clipboard (see `clipboard`), a terminal for the shell (see `pty`), and the
-# consoles of older Windows (see `screen`).
+# The clipboard (see `clipboard`), a terminal for the shell (see `pty`), the
+# consoles of older Windows (see `screen`), and asking GitHub on those (see
+# `update`).
 # Already in the build for other crates; these features add only the few
 # functions they call.
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61.2", features = ["Wdk_System_SystemServices", "Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_DataExchange", "Win32_System_Environment", "Win32_System_LibraryLoader", "Win32_System_Memory", "Win32_System_Ole", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_UI_Input_KeyboardAndMouse"] }
+windows-sys = { version = "0.61.2", features = ["Wdk_System_SystemServices", "Win32_Foundation", "Win32_Networking_WinHttp", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_DataExchange", "Win32_System_Environment", "Win32_System_LibraryLoader", "Win32_System_Memory", "Win32_System_Ole", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_UI_Input_KeyboardAndMouse"] }
 
 # Only used for the systems it does not know, see `build.rs`, but compiled for
 # every one of them anyway: it is what compiles Lua.
 [build-dependencies]
-lua-src = "551.0.2"
+lua-src = "551.1.1"
 
 [dev-dependencies]
 # Reads `cargo metadata` when the third-party notices are written (see
 # `licenses`). Already in the build for other crates; never in the binary.
 serde_json = "1.0.151"
 tempfile = "3.27.0"
+
+# One more of its functions, for `tests/console.rs`.
+[target.'cfg(windows)'.dev-dependencies]
+windows-sys = { version = "0.61.2", features = ["Win32_UI_WindowsAndMessaging"] }
 
 # Release is what people install. `install.sh` downloads it ready-made, so
 # what this profile costs in build time is paid once, by the release
@@ -108,8 +116,6 @@ opt-level = "s"
 [profile.release.package.toml_parser]
 opt-level = "s"
 [profile.release.package.toml_datetime]
-opt-level = "s"
-[profile.release.package.toml_writer]
 opt-level = "s"
 [profile.release.package.serde_spanned]
 opt-level = "s"

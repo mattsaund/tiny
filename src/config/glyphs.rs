@@ -38,11 +38,9 @@
 //! not cover.
 
 use ratatui::symbols::border;
-use serde::{Deserialize, Serialize};
 
 /// The `glyphs` setting: which characters tiny draws its structure with.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum GlyphSet {
     /// Whichever suits the terminal tiny is running in, see
     /// [`Host`](super::host::Host).
@@ -53,7 +51,6 @@ pub enum GlyphSet {
     /// `arrows` is what tiny called this before it covered more than the
     /// browser's markers, in a setting called `markers`. Both old spellings
     /// are still read, so an old config keeps its look.
-    #[serde(alias = "arrows")]
     Unicode,
     /// Box drawing, arrows and bullets from the characters every console
     /// font has, for a console that draws from one font.
@@ -116,7 +113,7 @@ impl GlyphSet {
 ///
 /// Anything a file or a name contains is drawn as it is: these are only the
 /// lines, markers and marks tiny adds around it.
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 pub struct Glyphs {
     /// The border around every pane and overlay.
     pub border: border::Set<'static>,

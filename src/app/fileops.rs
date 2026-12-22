@@ -297,7 +297,7 @@ impl App {
                 // Our own write, stamped as ours, so the disk watcher does not
                 // take it for someone else's.
                 self.note_file(&path);
-                self.plugin_event("save", &path);
+                self.tell_plugins_of_a_save(&path);
                 self.recolor();
             }
             Err(e) => self.status = format!("save failed: {e}"),
@@ -375,7 +375,7 @@ impl App {
                 Some(Ok(())) => {
                     saved += 1;
                     self.note_file(path);
-                    self.plugin_event("save", path);
+                    self.tell_plugins_of_a_save(path);
                 }
                 Some(Err(e)) => failed.push(format!("{}: {e}", display_name(path))),
                 None => {}

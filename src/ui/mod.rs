@@ -209,7 +209,7 @@ fn draw_main(f: &mut Frame, app: &mut App, main: ratatui::layout::Rect) {
         let side_w = ((main.width as f32) * app.config.browser_width).round() as u16;
         let side_w = side_w.clamp(14, main.width.saturating_sub(12).max(14));
 
-        let (left, right) = match app.config.tree_side {
+        let (left, right) = match app.config.browser_side {
             Side::Left => (Constraint::Length(side_w), Constraint::Min(10)),
             Side::Right => (Constraint::Min(10), Constraint::Length(side_w)),
         };
@@ -217,7 +217,7 @@ fn draw_main(f: &mut Frame, app: &mut App, main: ratatui::layout::Rect) {
             .direction(Direction::Horizontal)
             .constraints([left, right])
             .split(main);
-        let right = app.config.tree_side == Side::Right;
+        let right = app.config.browser_side == Side::Right;
         let (side, rest) = if right {
             (panes[1], panes[0])
         } else {

@@ -60,6 +60,8 @@ mod app;
 mod clipboard;
 mod config;
 mod desktop;
+#[cfg(test)]
+mod docs;
 mod files;
 mod git;
 mod input;
@@ -167,8 +169,7 @@ fn main() {
 ///
 /// 1. Handle the options that never touch the disk (`--help`, `--version`,
 ///    `--config`) and return early.
-/// 2. Load the config, which [`files::project::resolve`] needs for
-///    `default_root` before it can decide what to do with the argument.
+/// 2. Load the config.
 /// 3. Resolve the argument into a [`files::project::Target`], creating the
 ///    project if it does not exist.
 /// 4. Write out the defaults on first run.
@@ -230,7 +231,7 @@ fn real_main() -> Result<()> {
     }
 
     let (cfg, warn_config) = Config::load();
-    let target = files::project::resolve(args.first().map(String::as_str), &cfg)?;
+    let target = files::project::resolve(args.first().map(String::as_str))?;
 
     // First run: write the defaults out so there is a file to edit. Done here
     // rather than in `load` so `--help` never touches the disk.
@@ -286,6 +287,7 @@ fn real_main() -> Result<()> {
     // not always, the way everything else does.
     input::read_as(app.host);
     let result = run(&mut terminal, &mut app);
+    input::hear_out();
     screen::hand_back();
     result?;
 
@@ -351,6 +353,13 @@ fn run(terminal: &mut screen::Terminal, app: &mut App) -> Result<()> {
     // drawing, a change in between was lost, and the frame stayed the old size
     // until something else happened.
     let _ = input::poll(Duration::ZERO);
+    // The terminal says what its colors are when it gets to it, which is now if
+    // it is quick.
+    let repainted = |app: &mut App| {
+        let said = input::shades();
+        said.is_some_and(|shades| app.set_shades(shades))
+    };
+    repainted(app);
     // Whether the next frame is drawn only for colors still to read.
     let mut reading = false;
     // What the cursor was last set to, so it is only said again when a
@@ -387,6 +396,9 @@ fn run(terminal: &mut screen::Terminal, app: &mut App) -> Result<()> {
                 IDLE
             };
             if !input::poll(wait)? {
+                if repainted(app) {
+                    break;
+                }
                 let shell = app.poll_terminal();
                 let marks = app.poll_line_marks();
                 reading = app.colors_behind;

@@ -26,8 +26,8 @@ fn set_changes_a_setting_and_it_takes_effect() {
 #[test]
 fn set_with_no_value_reports_the_current_one() {
     let (_td, mut app) = fixture();
-    command(&mut app, "set tree_side");
-    assert_eq!(app.status, "tree_side = left");
+    command(&mut app, "set browser_side");
+    assert_eq!(app.status, "browser_side = left");
 }
 
 #[test]

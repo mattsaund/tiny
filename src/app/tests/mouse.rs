@@ -410,7 +410,7 @@ fn every_divider_stays_sane_in_a_tiny_window() {
     // within the window.
     for side in [Side::Left, Side::Right] {
         let (_td, mut app) = fixture();
-        app.config.tree_side = side;
+        app.config.browser_side = side;
         editing_main(&mut app);
         app.on_key(ctrl('w'));
         for w in 1..40u16 {

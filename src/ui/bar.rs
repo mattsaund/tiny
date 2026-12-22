@@ -323,7 +323,7 @@ fn hints(app: &App) -> Vec<String> {
             GitFocus::List => vec![
                 on(app.git.on_the_buttons(), fixed("left/right", "pick")),
                 key(Action::Open, app.git.enter_does()),
-                on(app.git.current().is_some(), key(Action::SourceOpen, "open")),
+                on(app.git.current().is_some(), key(Action::Edit, "open")),
                 key(Action::Refresh, "refresh"),
                 key(Action::Back, "out"),
             ],

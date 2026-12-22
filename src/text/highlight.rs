@@ -88,6 +88,8 @@ use syntect::highlighting::{
 };
 use syntect::parsing::{ParseState, Scope, ScopeStack, ScopeStackOp, SyntaxReference, SyntaxSet};
 
+use crate::config::{Rgb, SyntaxTheme};
+
 /// A single highlighted run of text within a line.
 ///
 /// A line is a `Vec<Piece>`; the whole window is a `Vec<Vec<Piece>>`. The text
@@ -106,9 +108,9 @@ pub type Piece = (Style, String);
 pub struct Highlighter {
     syntaxes: SyntaxSet,
     theme: Theme,
-    /// The name the theme was asked for by, so asking again for the same one
-    /// is known to change nothing.
-    theme_name: String,
+    /// Which one it is and what it is drawn on, so asking again for the same is
+    /// known to change nothing.
+    made_for: (SyntaxTheme, Option<Rgb>),
 }
 
 /// The longest line, in bytes, that is parsed for color. A longer one is
@@ -352,12 +354,11 @@ impl Resume {
 }
 
 impl Highlighter {
-    /// A highlighter with the default theme, discarding the warning that
-    /// cannot happen for a name syntect is known to ship. The program always
-    /// names its theme, from the config; this is for tests.
+    /// A highlighter with the default theme. The program always says which, from
+    /// the config; this is for tests.
     #[cfg(test)]
     pub fn new() -> Self {
-        Self::with_theme("base16-ocean.dark").0
+        Self::with_theme(SyntaxTheme::default(), None)
     }
 
     /// The grammars alone, unpacked afresh and shared with nothing: for
@@ -367,40 +368,36 @@ impl Highlighter {
         Self {
             syntaxes: two_face::syntax::extra_newlines(),
             theme: Theme::default(),
-            theme_name: String::new(),
+            made_for: Default::default(),
         }
     }
 
-    /// Build with a named syntect theme. Returns a warning alongside when the
-    /// name is not one syntect ships, so a typo in `tiny.conf` is visible
-    /// rather than silently ignored.
-    pub fn with_theme(name: &str) -> (Self, Option<String>) {
-        let (theme, warning) = load_theme(name);
-        (
-            Self {
-                syntaxes: two_face::syntax::extra_newlines(),
-                theme,
-                theme_name: name.to_string(),
-            },
-            warning,
-        )
+    /// Build with one of the themes, for a terminal with this `background`.
+    pub fn with_theme(theme: SyntaxTheme, background: Option<Rgb>) -> Self {
+        Self {
+            syntaxes: two_face::syntax::extra_newlines(),
+            theme: load_theme(theme, background),
+            made_for: (theme, background),
+        }
     }
 
-    /// The name of the theme in use, as it was asked for.
-    pub fn theme_name(&self) -> &str {
-        &self.theme_name
-    }
-
-    /// Swap the theme in place, keeping the syntax set.
+    /// Swap the theme in place, keeping the syntax set, and say whether that
+    /// made any difference.
     ///
-    /// This is what `*set syntax_theme` calls. Rebuilding the `Highlighter`
+    /// This is what `*set syntax_theme` comes to. Rebuilding the `Highlighter`
     /// would re-unpack every grammar to change a palette, which is the whole
     /// startup cost paid again for nothing.
-    pub fn set_theme(&mut self, name: &str) -> Option<String> {
-        let (theme, warning) = load_theme(name);
+    pub fn set_theme(&mut self, theme: SyntaxTheme, background: Option<Rgb>) -> bool {
+        let (before, on) = self.made_for;
+        // Only `auto` goes by what is behind it.
+        if theme == before && (theme != SyntaxTheme::Auto || background == on) {
+            return false;
+        }
+        self.made_for = (theme, background);
+        let theme = load_theme(theme, background);
+        let other = theme != self.theme;
         self.theme = theme;
-        self.theme_name = name.to_string();
-        warning
+        other
     }
 
     /// The no-op syntax, used for unknown file types and unlabeled fences.
@@ -1179,45 +1176,36 @@ fn opens_block(line: &str) -> bool {
     line.ends_with(['{', '(', '[', ':']) && !line.starts_with('#') && !label
 }
 
-/// Look up a named theme, falling back with a warning when it is not one we
-/// ship. Shared by [`Highlighter::with_theme`] and [`Highlighter::set_theme`]
-/// so a typo reports the same way whether it came from the config file or from
-/// `*set`.
-fn load_theme(name: &str) -> (Theme, Option<String>) {
-    let themes = ThemeSet::load_defaults();
-    match themes.themes.get(name) {
-        Some(t) => (t.clone(), None),
-        None => {
-            let fallback = themes
-                .themes
-                .get("base16-ocean.dark")
-                .or_else(|| themes.themes.values().next())
-                .cloned()
-                .expect("syntect ships with default themes");
-            (fallback, Some(unknown_theme(name, &themes)))
+/// How well every color of a theme that nobody has chosen is to read, on a light
+/// background and on a dark one, see [`Rgb::contrast`].
+///
+/// The light one is the measure there is for text. On a dark one comments are
+/// faint because they are meant to be, and most people's are darker than that by
+/// far, so there it only sees to it that nothing goes under.
+const READABLE: (f32, f32) = (4.5, 3.0);
+
+/// One of the themes, for a terminal with this `background`.
+///
+/// `auto` is a dark one or a light one by it, and has its colors moved until
+/// they read. A chosen one is what it is.
+fn load_theme(theme: SyntaxTheme, background: Option<Rgb>) -> Theme {
+    let light = background.is_some_and(Rgb::is_light);
+    let mut found = ThemeSet::load_defaults()
+        .themes
+        .remove(theme.in_syntect(light))
+        .expect("every theme that has a name is there, which a test checks");
+    if theme == SyntaxTheme::Auto
+        && let Some(background) = background
+    {
+        let enough = if light { READABLE.0 } else { READABLE.1 };
+        let scopes = found.scopes.iter_mut();
+        let colors = scopes.filter_map(|scope| scope.style.foreground.as_mut());
+        for color in found.settings.foreground.iter_mut().chain(colors) {
+            let Rgb(r, g, b) = Rgb(color.r, color.g, color.b).readable_on(background, enough);
+            (color.r, color.g, color.b) = (r, g, b);
         }
     }
-}
-
-/// Whether a theme by this name ships, and if not, the warning a typo in the
-/// config file gets: for a setting typed in tiny to be refused with, rather
-/// than taken and then complained about.
-pub fn check_theme(name: &str) -> Result<(), String> {
-    let themes = ThemeSet::load_defaults();
-    if themes.themes.contains_key(name) {
-        Ok(())
-    } else {
-        Err(unknown_theme(name, &themes))
-    }
-}
-
-/// What is said about a theme name that does not ship.
-fn unknown_theme(name: &str, themes: &ThemeSet) -> String {
-    let available: Vec<&str> = themes.themes.keys().map(String::as_str).collect();
-    format!(
-        "unknown syntax_theme `{name}`, try one of: {}",
-        available.join(", ")
-    )
+    found
 }
 
 /// Licenses for the bundled grammars, for `tiny --licenses`.
@@ -1279,21 +1267,60 @@ mod tests {
         assert!(out[1].len() > 1, "still colored: {:?}", out[1]);
     }
 
-    #[test]
-    fn a_known_theme_loads_without_complaint() {
-        let (_, warning) = Highlighter::with_theme("base16-ocean.dark");
-        assert!(warning.is_none());
+    /// Every color a line of code can be drawn in.
+    fn colors_of(theme: &Theme) -> Vec<Rgb> {
+        let scopes = theme.scopes.iter().filter_map(|s| s.style.foreground);
+        let all = theme.settings.foreground.into_iter().chain(scopes);
+        all.map(|c| Rgb(c.r, c.g, c.b)).collect()
     }
 
     #[test]
-    fn an_unknown_theme_falls_back_and_lists_the_real_ones() {
-        let (_, warning) = Highlighter::with_theme("not-a-theme");
-        let w = warning.expect("should warn");
-        assert!(w.contains("not-a-theme"));
-        assert!(
-            w.contains("base16-ocean.dark"),
-            "names a working option: {w}"
-        );
+    fn code_can_be_read_whatever_is_behind_it() {
+        for background in [
+            Rgb(255, 255, 255),
+            Rgb(253, 246, 227),
+            Rgb(223, 219, 195),
+            Rgb(0, 0, 0),
+            Rgb(0, 43, 54),
+            Rgb(59, 66, 82),
+            Rgb(48, 10, 36),
+        ] {
+            let enough = if background.is_light() { 4.5 } else { 3.0 };
+            let theme = load_theme(SyntaxTheme::Auto, Some(background));
+            for color in colors_of(&theme) {
+                let read = color.contrast(background);
+                assert!(read >= enough, "{color:?} on {background:?} is {read}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_theme_somebody_chose_is_left_as_it_is_and_so_is_one_on_who_knows_what() {
+        let white = Some(Rgb(255, 255, 255));
+        let shipped = load_theme(SyntaxTheme::OceanDark, None);
+        let chosen = load_theme(SyntaxTheme::OceanDark, white);
+        assert_eq!(colors_of(&chosen), colors_of(&shipped));
+        let unknown = load_theme(SyntaxTheme::Auto, None);
+        assert_eq!(colors_of(&unknown), colors_of(&shipped));
+        // Nor is one moved that reads already.
+        let black = Rgb(0, 0, 0);
+        let on_black = load_theme(SyntaxTheme::Auto, Some(black));
+        for (is, was) in colors_of(&on_black).into_iter().zip(colors_of(&shipped)) {
+            assert!(is == was || was.contrast(black) < 3.0, "{was:?} is {is:?}");
+        }
+        let light = load_theme(SyntaxTheme::Auto, white);
+        assert_ne!(colors_of(&light), colors_of(&shipped));
+    }
+
+    #[test]
+    fn a_theme_is_swapped_only_for_another() {
+        let white = Some(Rgb(255, 255, 255));
+        let mut h = Highlighter::new();
+        assert!(!h.set_theme(SyntaxTheme::Auto, None));
+        assert!(h.set_theme(SyntaxTheme::Auto, white));
+        assert!(!h.set_theme(SyntaxTheme::Auto, white));
+        assert!(h.set_theme(SyntaxTheme::MochaDark, white));
+        assert!(!h.set_theme(SyntaxTheme::MochaDark, None));
     }
 
     #[test]

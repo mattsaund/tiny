@@ -7,22 +7,27 @@
 //! on the screen back out, all through Windows.
 //!
 //! What it opens is the console that the Windows it runs on has: the one of
-//! Windows 7 or 8 there, and on a newer one whichever it is set to have.
+//! Windows 7 or 8 there, and on a newer one whichever it is set to have. On the
+//! newest that can be Windows Terminal, see [`is_windows_own`].
 #![cfg(windows)]
 
 use std::fs::File;
 use std::io::Write;
 use std::os::windows::io::AsRawHandle;
 use std::os::windows::process::CommandExt;
+use std::path::Path;
 use std::process::{Child, Command};
 use std::time::{Duration, Instant};
 
+use tempfile::TempDir;
 use windows_sys::Win32::System::Console::{
-    CONSOLE_SCREEN_BUFFER_INFO, COORD, FROM_LEFT_1ST_BUTTON_PRESSED, GetConsoleScreenBufferInfo,
-    INPUT_RECORD, INPUT_RECORD_0, KEY_EVENT, KEY_EVENT_RECORD, KEY_EVENT_RECORD_0,
-    LEFT_CTRL_PRESSED, MOUSE_EVENT, MOUSE_EVENT_RECORD, ReadConsoleOutputAttribute,
-    ReadConsoleOutputCharacterW, WriteConsoleInputW,
+    CONSOLE_SCREEN_BUFFER_INFO, CONSOLE_SCREEN_BUFFER_INFOEX, COORD, FROM_LEFT_1ST_BUTTON_PRESSED,
+    GetConsoleScreenBufferInfo, GetConsoleScreenBufferInfoEx, GetConsoleWindow, INPUT_RECORD,
+    INPUT_RECORD_0, KEY_EVENT, KEY_EVENT_RECORD, KEY_EVENT_RECORD_0, LEFT_CTRL_PRESSED,
+    MOUSE_EVENT, MOUSE_EVENT_RECORD, ReadConsoleOutputAttribute, ReadConsoleOutputCharacterW,
+    SetConsoleScreenBufferInfoEx, SetConsoleTextAttribute, WriteConsoleInputW,
 };
+use windows_sys::Win32::UI::WindowsAndMessaging::GetClassNameW;
 
 /// How long anything may take to appear.
 const PATIENCE: Duration = Duration::from_secs(30);
@@ -33,15 +38,13 @@ const INSIDE: &str = "TINY_TEST_CONSOLE";
 /// What the shell had on its screen.
 const BEFORE: &str = "what was here before";
 
-/// The test is another copy of this program, started in a console of its own, as
-/// the one it is started from may have none, or somebody's.
-#[test]
-fn it_is_drawn_and_typed_into_in_windows_own_console() {
+/// Run the test called `name` in a console of its own, as the one it is started
+/// from may have none, or somebody's: another copy of this program does it.
+fn in_a_console(name: &str, inside: fn()) {
     if std::env::var_os(INSIDE).is_some() {
         return inside();
     }
     const CREATE_NEW_CONSOLE: u32 = 0x10;
-    let name = "it_is_drawn_and_typed_into_in_windows_own_console";
     let done = Command::new(std::env::current_exe().unwrap())
         .args(["--exact", name, "--nocapture"])
         .env(INSIDE, "1")
@@ -57,15 +60,32 @@ fn it_is_drawn_and_typed_into_in_windows_own_console() {
     print!("{said}");
 }
 
-fn inside() {
-    let mut screen = open("CONOUT$");
-    write!(screen, "{BEFORE}").unwrap();
+/// Whether what shows this console is the console's own window. Windows 11 can
+/// have Windows Terminal show every new one, and what that has for colors nobody
+/// can set or read from here.
+fn is_windows_own() -> bool {
+    let mut name = [0u16; 64];
+    // SAFETY: there is room for as many as it is told.
+    let len = unsafe { GetClassNameW(GetConsoleWindow(), name.as_mut_ptr(), name.len() as i32) };
+    String::from_utf16_lossy(&name[..len.max(0) as usize]) == "ConsoleWindowClass"
+}
 
-    let project = tempfile::tempdir().unwrap();
-    let p = project.path();
-    std::fs::write(p.join("a.txt"), "the first line\nthe second line\n").unwrap();
-    std::fs::write(p.join("notes.md"), "# Notes\n\nsome words\n").unwrap();
-    std::fs::write(p.join("wide.txt"), "\u{65e5}\u{672c}\u{8a9e}\n".repeat(5)).unwrap();
+/// tiny, in this console. It goes when the test does: one that is left behind
+/// keeps hold of what the test says with, and nobody hears why it failed.
+struct Tiny {
+    program: Child,
+    _config: TempDir,
+}
+
+impl Drop for Tiny {
+    fn drop(&mut self) {
+        let _ = self.program.kill();
+        let _ = self.program.wait();
+    }
+}
+
+/// Start tiny on `path`, in this console.
+fn tiny_on(path: &Path) -> Tiny {
     let config = tempfile::tempdir().unwrap();
     std::fs::create_dir(config.path().join("tiny")).unwrap();
     std::fs::write(
@@ -77,7 +97,7 @@ fn inside() {
     let built = || env!("CARGO_BIN_EXE_tiny").into();
     let mut command = Command::new(std::env::var_os("TINY_TO_TEST").unwrap_or_else(built));
     command
-        .arg(p)
+        .arg(path)
         .env("XDG_CONFIG_HOME", config.path())
         .stdin(open("CONIN$"))
         .stdout(open("CONOUT$"))
@@ -92,11 +112,35 @@ fn inside() {
     ] {
         command.env_remove(var);
     }
-    let mut tiny = command.spawn().unwrap();
+    Tiny {
+        program: command.spawn().unwrap(),
+        _config: config,
+    }
+}
+
+#[test]
+fn it_is_drawn_and_typed_into_in_windows_own_console() {
+    in_a_console(
+        "it_is_drawn_and_typed_into_in_windows_own_console",
+        drawn_and_typed_into,
+    );
+}
+
+fn drawn_and_typed_into() {
+    let mut screen = open("CONOUT$");
+    write!(screen, "{BEFORE}").unwrap();
+
+    let project = tempfile::tempdir().unwrap();
+    let p = project.path();
+    std::fs::write(p.join("a.txt"), "the first line\nthe second line\n").unwrap();
+    std::fs::write(p.join("notes.md"), "# Notes\n\nsome words\n").unwrap();
+    std::fs::write(p.join("wide.txt"), "\u{65e5}\u{672c}\u{8a9e}\n".repeat(5)).unwrap();
+    let mut tiny = tiny_on(p);
 
     wait_for("BROWSER");
     wait_for("notes.md");
-    let (top, colors) = (row(0), colors(0));
+    let (top, mut colors) = (row(0), colors(0));
+    colors.dedup();
     assert!(top.starts_with('\u{250c}'), "a frame, in lines: {top}");
     assert!(
         top.trim_end().ends_with('\u{2510}'),
@@ -160,6 +204,97 @@ fn inside() {
     );
 }
 
+/// Code is dark on a white console, and what stands out does not do so by being
+/// paler than the rest.
+#[test]
+fn on_a_white_console_everything_can_be_read() {
+    in_a_console("on_a_white_console_everything_can_be_read", read_on_white);
+}
+
+fn read_on_white() {
+    if !is_windows_own() {
+        println!("skipped, as something else shows this console");
+        return;
+    }
+    let screen = open("CONOUT$");
+    // Made white by what its colors are, which is how a theme for one does it. The
+    // first is behind the text as it comes, and the eighth is the text's.
+    // SAFETY: it is told how much room there is, and only fills that in.
+    unsafe {
+        let mut info: CONSOLE_SCREEN_BUFFER_INFOEX = std::mem::zeroed();
+        info.cbSize = size_of::<CONSOLE_SCREEN_BUFFER_INFOEX>() as u32;
+        let console = screen.as_raw_handle();
+        assert_ne!(GetConsoleScreenBufferInfoEx(console, &mut info), 0);
+        info.ColorTable[0] = 0x00f2_f2f2;
+        info.ColorTable[7] = 0;
+        // It says which are the last column and row, and is told which come after.
+        info.srWindow.Right += 1;
+        info.srWindow.Bottom += 1;
+        assert_ne!(SetConsoleScreenBufferInfoEx(console, &info), 0);
+    }
+    let project = tempfile::tempdir().unwrap();
+    let file = project.path().join("main.rs");
+    std::fs::write(&file, "fn main() {\n    let size = \"big\";\n}\n").unwrap();
+    let mut tiny = tiny_on(&file);
+
+    wait_for("let size = \"big\"");
+    let color = |what: &str| {
+        let (x, y) = find(what).unwrap_or_else(|| panic!("no {what} on:\n{}", text()));
+        colors(y)[usize::from(x.unsigned_abs())] & 15
+    };
+    // Blue, or the dark cyan that an old console has in its place. On black it is
+    // a light green, which a new one calls gray.
+    let string = color("big");
+    assert!(matches!(string, 1 | 3), "{string} in:\n{}", text());
+    // Bold is the color eight further on, and that is white here.
+    let name = color("main.rs");
+    assert_eq!(name, 7, "the name of the file in:\n{}", text());
+
+    key(0x51, '\x11', LEFT_CTRL_PRESSED);
+    assert!(ended(&mut tiny), "tiny did not end well:\n{}", text());
+}
+
+/// `color f0` makes a shell white, and a newer console goes on having black for its
+/// own color. tiny is all on the one or all on the other, and the shell is white
+/// again after it.
+#[test]
+fn after_a_color_f0_there_is_one_color_behind_everything() {
+    in_a_console(
+        "after_a_color_f0_there_is_one_color_behind_everything",
+        behind_everything,
+    );
+}
+
+fn behind_everything() {
+    let mut screen = open("CONOUT$");
+    // SAFETY: it takes any number.
+    unsafe { SetConsoleTextAttribute(screen.as_raw_handle(), 0xf0) };
+    write!(screen, "{BEFORE}").unwrap();
+    let project = tempfile::tempdir().unwrap();
+    let file = project.path().join("a.txt");
+    std::fs::write(&file, "the first line\nthe second line\n").unwrap();
+    let mut tiny = tiny_on(&file);
+
+    wait_for("the second line");
+    let (_, y) = find("the first line").expect("it is above that");
+    for n in y..y + 6 {
+        let mut behind: Vec<u16> = colors(n).iter().map(|color| color >> 4).collect();
+        behind.dedup();
+        assert_eq!(behind.len(), 1, "{behind:x?} in row {n} of:\n{}", text());
+    }
+
+    key(0x51, '\x11', LEFT_CTRL_PRESSED);
+    assert!(ended(&mut tiny), "tiny did not end well:\n{}", text());
+    wait_for(BEFORE);
+    let (x, y) = find(BEFORE).expect("it is there again");
+    assert_eq!(colors(y)[usize::from(x.unsigned_abs())], 0xf0);
+    // And so is what the shell writes next.
+    writeln!(screen, "\nand after").unwrap();
+    wait_for("and after");
+    let (x, y) = find("and after").unwrap();
+    assert_eq!(colors(y)[usize::from(x.unsigned_abs())], 0xf0);
+}
+
 /// One side of the console this has: `CONIN$`, or `CONOUT$`, which is what it
 /// shows at the moment.
 fn open(name: &str) -> File {
@@ -204,7 +339,8 @@ fn row(n: i16) -> String {
     String::from_utf16_lossy(&units[..read as usize])
 }
 
-/// The colors of one row, each that there is once, in the order they come in.
+/// The colors of one row, of every column: the text's, and sixteen times what is
+/// behind it.
 fn colors(n: i16) -> Vec<u16> {
     let screen = open("CONOUT$");
     let (left, top, width, _) = window(&screen);
@@ -225,7 +361,6 @@ fn colors(n: i16) -> Vec<u16> {
         );
     }
     found.truncate(read as usize);
-    found.dedup();
     found
 }
 
@@ -319,16 +454,13 @@ fn click((column, row): (i16, i16)) {
 }
 
 /// Wait for tiny to end. Whether it did, and well.
-fn ended(tiny: &mut Child) -> bool {
+fn ended(tiny: &mut Tiny) -> bool {
     let start = Instant::now();
-    loop {
-        if let Some(status) = tiny.try_wait().unwrap() {
+    while start.elapsed() < PATIENCE {
+        if let Some(status) = tiny.program.try_wait().unwrap() {
             return status.success();
-        }
-        if start.elapsed() > PATIENCE {
-            let _ = tiny.kill();
-            return false;
         }
         std::thread::sleep(Duration::from_millis(20));
     }
+    false
 }

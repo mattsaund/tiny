@@ -123,10 +123,14 @@
 //!
 //! [`Action::defaults`] is the shipped keyboard, written out in one table. The
 //! config file holds *only* what differs from it, so an untouched `tiny.conf`
-//! has no `[keys]` section at all and a new default reaches everyone who has
-//! not overridden that action. Resetting is therefore just dropping the
-//! overrides. Names that have changed are carried over by [`migrate`], so a
-//! config written by an older tiny keeps meaning what it meant.
+//! says nothing about keys and a new default reaches everyone who has not
+//! overridden that action. Resetting is therefore just dropping the overrides.
+//! Names that have changed are in [`RENAMED`], so a config written by an older
+//! tiny keeps meaning what it meant.
+//!
+//! A key somebody has chosen is theirs: whatever shipped with it and would
+//! answer to it in the same pane lets go of it. So `editor.undo = "ctrl+u"` is
+//! all it takes, though `Ctrl+U` was a screen up in a file until then.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -241,7 +245,7 @@ pub enum Action {
     Narrower,
     Wider,
     // The browser alone
-    TreeHidden,
+    HiddenFiles,
     Copy,
     Paste,
     // A file being edited
@@ -264,7 +268,7 @@ pub enum Action {
     MacroRecord,
     MacroPlay,
     // Source control
-    SourceOpen,
+    Edit,
     BranchNew,
     BranchDelete,
     BranchRename,
@@ -436,9 +440,9 @@ const TABLE: &[Row] = &[
         ">",
     ),
     (
-        Action::TreeHidden,
+        Action::HiddenFiles,
         &[Context::Tree],
-        "tree.hidden",
+        "hidden_files",
         "dotfiles",
         ".",
     ),
@@ -583,13 +587,7 @@ const TABLE: &[Row] = &[
         "what was recorded",
         "ctrl+p",
     ),
-    (
-        Action::SourceOpen,
-        &[Context::Source],
-        "source.open",
-        "edit the file",
-        "tab",
-    ),
+    (Action::Edit, &[Context::Source], "edit", "the file", "tab"),
     // The branch list's own keys: lazygit's letters, so a hand that knows
     // them knows these. Each that cannot be undone asks first.
     (
@@ -634,6 +632,9 @@ const RENAMED: &[(&str, &str)] = &[
     ("map.open", "open"),
     ("source.stage", "open"),
     ("split", "next_pane"),
+    // Until 0.9.7.
+    ("tree.hidden", "hidden_files"),
+    ("source.open", "edit"),
 ];
 
 /// Names an older tiny wrote for actions that are gone. Each was a second way
@@ -650,7 +651,6 @@ const RETIRED: &[&str] = &[
     "map.links",
     "map.calls",
     "map.references",
-    "command",
     "window_main",
     "jump_up",
     "jump_down",
@@ -660,19 +660,17 @@ const RETIRED: &[&str] = &[
     "pane_right",
 ];
 
-/// Bring a `[keys]` section written by an older tiny up to date, in place.
-///
-/// A renamed action keeps its override under the new name, unless the new
-/// name has one of its own, which is the more recent choice and wins. A retired
-/// one is dropped. Anything else is left alone, including names nobody
-/// answers to: those are typos, and [`Keymap::new`] says so.
-pub fn migrate(keys: &mut BTreeMap<String, String>) {
-    for (old, new) in RENAMED {
-        if let Some(spec) = keys.remove(*old) {
-            keys.entry((*new).to_string()).or_insert(spec);
-        }
-    }
-    keys.retain(|name, _| !RETIRED.contains(&name.as_str()));
+/// What the action called `name` is called now.
+pub(super) fn current_name(name: &str) -> &str {
+    RENAMED
+        .iter()
+        .find(|(old, _)| *old == name)
+        .map_or(name, |(_, new)| new)
+}
+
+/// Whether `name` is of an action there is no more.
+pub(super) fn is_retired(name: &str) -> bool {
+    RETIRED.contains(&name)
 }
 
 impl Action {
@@ -753,38 +751,53 @@ pub struct Keymap {
 
 impl Default for Keymap {
     fn default() -> Self {
-        Self::new(&BTreeMap::new(), Keyboard::default()).0
+        Self::new(&BTreeMap::new(), Keyboard::default())
+    }
+}
+
+/// Every key in `spec`. A word that is none is left out: a config file is
+/// read by `config::file`, which has said so.
+fn keys_in(spec: &str) -> impl Iterator<Item = Key> {
+    spec.split_whitespace().filter_map(Key::parse)
+}
+
+/// Whether `key` would reach both of these: they share a pane, or one of them
+/// answers in all of them.
+///
+/// Sharing only a key is how Tab finishes a word in a file and opens one from
+/// the git window. And a character is typed into a file, so there one that
+/// answers everywhere else lets it by.
+fn meet(a: Action, b: Action, key: &Key) -> bool {
+    let (a, b) = (a.contexts(), b.contexts());
+    let everywhere = |panes: &[Context]| panes.contains(&Context::Global);
+    match (everywhere(a), everywhere(b)) {
+        (true, false) => !(key.is_typing() && b == [Context::Editor]),
+        (false, true) => !(key.is_typing() && a == [Context::Editor]),
+        _ => a.iter().any(|pane| b.contains(pane)),
     }
 }
 
 impl Keymap {
-    /// Build the live keymap. Returns anything worth telling the user about a
-    /// line in their config that could not be read.
-    pub fn new(overrides: &BTreeMap<String, String>, keyboard: Keyboard) -> (Self, Option<String>) {
-        let mut warning = None;
-        let mut binds = Vec::with_capacity(TABLE.len());
-        for (action, _, name, _, _) in TABLE {
-            let shipped = keyboard.defaults(*action);
-            let spec = overrides.get(*name).map(String::as_str).unwrap_or(shipped);
-            let mut keys = Vec::new();
-            for word in spec.split_whitespace() {
-                match Key::parse(word) {
-                    Some(k) => keys.push(k),
-                    None => {
-                        warning
-                            .get_or_insert_with(|| format!("keys: `{word}` is not a key ({name})"));
-                    }
-                }
-            }
-            binds.push(keys);
-        }
-        // A name nobody answers to is almost always a typo, and silently doing
-        // nothing about it is how someone spends ten minutes wondering why
-        // their config has no effect.
-        if let Some(unknown) = overrides.keys().find(|n| Action::from_name(n).is_none()) {
-            warning.get_or_insert_with(|| format!("keys: nothing is called `{unknown}`"));
-        }
-        (Self { binds, keyboard }, warning)
+    /// Build the live keymap: what somebody has chosen, and what ships for the
+    /// rest, without the keys that have been given to something else.
+    pub fn new(chosen: &BTreeMap<String, String>, keyboard: Keyboard) -> Self {
+        let taken: Vec<(Action, Key)> = Action::all()
+            .filter_map(|action| Some((action, chosen.get(action.name())?)))
+            .flat_map(|(action, spec)| keys_in(spec).map(move |key| (action, key)))
+            .collect();
+        let binds = Action::all()
+            .map(|action| match chosen.get(action.name()) {
+                Some(spec) => keys_in(spec).collect(),
+                None => keys_in(keyboard.defaults(action))
+                    .filter(|key| {
+                        !taken
+                            .iter()
+                            .any(|(by, theirs)| theirs == key && meet(*by, action, key))
+                    })
+                    .collect(),
+            })
+            .collect();
+        Self { binds, keyboard }
     }
 
     /// The keys `action` ships with on the keyboard this map was built for.
@@ -857,19 +870,12 @@ impl Keymap {
     }
 
     /// Every other action already using `key`, so a rebinding can say what it
-    /// is about to shadow.
-    ///
-    /// Two actions clash when they share a key *and* a pane. Sharing only a
-    /// key is how Tab finishes a word in a file and opens one from the git
-    /// window.
+    /// is about to take it from, see [`meet`].
     pub fn clashes(&self, action: Action, key: &Key) -> Vec<Action> {
-        let contexts = action.contexts();
         TABLE
             .iter()
             .zip(&self.binds)
-            .filter(|((a, cs, ..), keys)| {
-                *a != action && cs.iter().any(|c| contexts.contains(c)) && keys.contains(key)
-            })
+            .filter(|((a, ..), keys)| *a != action && keys.contains(key) && meet(action, *a, key))
             .map(|((a, ..), _)| *a)
             .collect()
     }
@@ -919,7 +925,7 @@ mod tests {
     #[test]
     fn no_two_actions_in_one_context_ship_with_the_same_key() {
         for keyboard in [Keyboard::Standard, Keyboard::Windows] {
-            let map = Keymap::new(&BTreeMap::new(), keyboard).0;
+            let map = Keymap::new(&BTreeMap::new(), keyboard);
             for action in Action::all() {
                 for key in map.keys(action) {
                     let clash = map.clashes(action, key);
@@ -1027,7 +1033,7 @@ mod tests {
 
     #[test]
     fn windows_pastes_on_a_key_its_terminal_lets_through() {
-        let windows = Keymap::new(&BTreeMap::new(), Keyboard::Windows).0;
+        let windows = Keymap::new(&BTreeMap::new(), Keyboard::Windows);
         let standard = Keymap::default();
         assert_eq!(standard.spec(Action::Paste), "ctrl+v");
         assert_eq!(windows.spec(Action::Paste), "ctrl+p");
@@ -1063,8 +1069,7 @@ mod tests {
         let mut over = BTreeMap::new();
         over.insert("paste".to_string(), "ctrl+o".to_string());
         for keyboard in [Keyboard::Standard, Keyboard::Windows] {
-            let (map, warning) = Keymap::new(&over, keyboard);
-            assert!(warning.is_none());
+            let map = Keymap::new(&over, keyboard);
             assert_eq!(map.spec(Action::Paste), "ctrl+o", "{keyboard:?}");
             // What it would go back to still depends on the terminal, which is
             // what `shipped` is for.
@@ -1078,79 +1083,55 @@ mod tests {
     }
 
     #[test]
-    fn an_older_config_keeps_meaning_what_it_meant() {
-        let mut keys = BTreeMap::new();
-        keys.insert("bar".to_string(), "ctrl+o".to_string());
-        keys.insert("window_source".to_string(), "ctrl+w".to_string());
-        keys.insert("tree.open".to_string(), "o".to_string());
-        keys.insert("jump_up".to_string(), "ctrl+up".to_string());
-        keys.insert("editor.undo".to_string(), "ctrl+u".to_string());
-        migrate(&mut keys);
-
-        assert_eq!(keys.get("search").map(String::as_str), Some("ctrl+o"));
-        assert_eq!(keys.get("git").map(String::as_str), Some("ctrl+w"));
-        assert_eq!(keys.get("open").map(String::as_str), Some("o"));
-        assert_eq!(keys.get("editor.undo").map(String::as_str), Some("ctrl+u"));
-        assert!(!keys.contains_key("jump_up"), "a retired action is dropped");
-        assert!(!keys.contains_key("bar"), "the old name is gone");
-
-        let (map, warning) = Keymap::new(&keys, Keyboard::Standard);
-        assert!(warning.is_none(), "nothing left to complain about");
-        assert_eq!(
-            map.resolve(
-                Context::Tree,
-                &ev(KeyCode::Char('w'), KeyModifiers::CONTROL)
-            ),
-            Some(Action::WindowSource)
-        );
-    }
-
-    #[test]
-    fn the_maps_keys_are_let_go_of_without_a_word() {
-        // What a tiny.conf from before 0.9.0 may hold for the map.
-        let mut keys = BTreeMap::new();
-        for (name, spec) in [
-            ("map", "ctrl+l"),
-            ("window_map", "ctrl+y"),
-            ("map.next", "tab"),
-            ("map.previous", "shift+tab"),
-            ("map.wikilinks", "1"),
-            ("map.links", "2"),
-            ("map.calls", "c"),
-            ("map.references", "4"),
-            ("editor.undo", "ctrl+u"),
-        ] {
-            keys.insert(name.to_string(), spec.to_string());
+    fn a_name_from_before_is_not_one_there_is_now() {
+        for action in Action::all() {
+            let name = action.name();
+            assert!(!is_retired(name), "`{name}` could not be set");
+            assert_eq!(current_name(name), name, "nor could this");
         }
-        migrate(&mut keys);
-        assert_eq!(
-            keys.keys().map(String::as_str).collect::<Vec<_>>(),
-            ["editor.undo"],
-            "only what still means something is left"
-        );
-        let (_, warning) = Keymap::new(&keys, Keyboard::Standard);
-        assert!(warning.is_none(), "and nothing is complained about");
+        for (old, new) in RENAMED {
+            assert!(Action::from_name(new).is_some(), "{old} is {new}, which is");
+        }
     }
 
     #[test]
-    fn the_pane_keys_of_0_5_are_carried_over_or_dropped() {
-        let mut keys = BTreeMap::new();
-        keys.insert("split".to_string(), "ctrl+o".to_string());
-        keys.insert("pane_left".to_string(), "alt+left".to_string());
-        keys.insert("pane_right".to_string(), "alt+right".to_string());
-        migrate(&mut keys);
-        assert_eq!(keys.get("next_pane").map(String::as_str), Some("ctrl+o"));
-        assert_eq!(keys.len(), 1, "moving left and right is Ctrl+W now");
-    }
+    fn a_chosen_key_is_let_go_of_by_whatever_shipped_with_it() {
+        let map = |keys: &[(&str, &str)]| {
+            let keys = keys
+                .iter()
+                .map(|(name, spec)| (name.to_string(), spec.to_string()))
+                .collect();
+            Keymap::new(&keys, Keyboard::Standard)
+        };
+        let ctrl = |c| ev(KeyCode::Char(c), KeyModifiers::CONTROL);
 
-    #[test]
-    fn a_new_name_written_alongside_an_old_one_wins() {
-        let mut keys = BTreeMap::new();
-        keys.insert("search".to_string(), "ctrl+o".to_string());
-        keys.insert("bar".to_string(), "ctrl+n".to_string());
-        migrate(&mut keys);
-        assert_eq!(keys.get("search").map(String::as_str), Some("ctrl+o"));
-        assert_eq!(keys.len(), 1);
+        // What the README has for an example, which shares its key with one
+        // that comes first in the table.
+        let undo = map(&[("editor.undo", "ctrl+u")]);
+        let found = undo.resolve_while_typing(Context::Editor, &ctrl('u'));
+        assert_eq!(found, Some(Action::EditorUndo));
+        assert_eq!(undo.spec(Action::PageUp), "pageup");
+
+        // One that answers everywhere is asked first, so it lets go too.
+        let undo = map(&[("editor.undo", "ctrl+s")]);
+        let found = undo.resolve_while_typing(Context::Editor, &ctrl('s'));
+        assert_eq!(found, Some(Action::EditorUndo));
+        assert_eq!(undo.spec(Action::Save), "");
+        let help = map(&[("help", "k")]);
+        assert_eq!(help.spec(Action::Down), "down", "and the other way around");
+
+        // Where the two never meet, both keep it.
+        let edit = map(&[("edit", "ctrl+z")]);
+        assert_eq!(edit.spec(Action::EditorUndo), "ctrl+z");
+        let start = map(&[("editor.start", "/")]);
+        assert_eq!(start.spec(Action::Bar), "/ ctrl+f");
+
+        // Chosen for both, it is both's, which the file's reader says.
+        let both = map(&[("editor.undo", "ctrl+u"), ("page_up", "ctrl+u")]);
+        assert_eq!(both.spec(Action::PageUp), "ctrl+u");
+        assert_eq!(both.spec(Action::EditorUndo), "ctrl+u");
+        let key = Key::parse("ctrl+u").unwrap();
+        assert_eq!(both.clashes(Action::PageUp, &key), [Action::EditorUndo]);
     }
 
     #[test]
@@ -1188,7 +1169,7 @@ mod tests {
         // platform; the shipped binding used to want it without.
         let mut over = BTreeMap::new();
         over.insert("help".to_string(), "shift+tab".to_string());
-        let (map, _) = Keymap::new(&over, Keyboard::Standard);
+        let map = Keymap::new(&over, Keyboard::Standard);
         assert_eq!(
             map.resolve(Context::Tree, &ev(KeyCode::BackTab, KeyModifiers::SHIFT)),
             Some(Action::Help)
@@ -1227,6 +1208,24 @@ mod tests {
         assert!(!chord.matches(&ev(KeyCode::Char('s'), KeyModifiers::NONE)));
         let bare = Key::parse("s").unwrap();
         assert!(!bare.matches(&ev(KeyCode::Char('s'), KeyModifiers::CONTROL)));
+    }
+
+    #[test]
+    fn a_chord_can_be_written_the_way_people_write_it() {
+        let ctrl_s = ev(KeyCode::Char('s'), KeyModifiers::CONTROL);
+        for spec in ["ctrl+s", "Ctrl+S", "CTRL+s"] {
+            let key = Key::parse(spec).unwrap();
+            assert!(key.matches(&ctrl_s), "{spec}");
+            assert_eq!(key.to_string(), "ctrl+s");
+        }
+        // As the Windows consoles tell it with Caps Lock on.
+        let caps = ev(KeyCode::Char('S'), KeyModifiers::CONTROL);
+        assert!(Key::parse("ctrl+s").unwrap().matches(&caps));
+        assert_eq!(spec_of(&caps).as_deref(), Some("ctrl+s"));
+        // A letter without Ctrl is the one that is typed.
+        let alt = |c| ev(KeyCode::Char(c), KeyModifiers::ALT);
+        assert!(!Key::parse("alt+N").unwrap().matches(&alt('n')));
+        assert!(Key::parse("Alt+n").unwrap().matches(&alt('n')));
     }
 
     #[test]
@@ -1321,8 +1320,7 @@ mod tests {
         // So rebinding it is one line, not four.
         let mut over = BTreeMap::new();
         over.insert("down".to_string(), "n".to_string());
-        let (map, warning) = Keymap::new(&over, Keyboard::default());
-        assert!(warning.is_none());
+        let map = Keymap::new(&over, Keyboard::default());
         let n = ev(KeyCode::Char('n'), KeyModifiers::NONE);
         for ctx in [Context::Tree, Context::Source] {
             assert_eq!(map.resolve(ctx, &n), Some(Action::Down), "{ctx:?}");
@@ -1342,8 +1340,7 @@ mod tests {
     fn an_override_replaces_the_shipped_keys_for_that_action_only() {
         let mut over = BTreeMap::new();
         over.insert("down".to_string(), "n".to_string());
-        let (map, warning) = Keymap::new(&over, Keyboard::default());
-        assert!(warning.is_none());
+        let map = Keymap::new(&over, Keyboard::default());
         assert_eq!(
             map.resolve(Context::Tree, &ev(KeyCode::Char('n'), KeyModifiers::NONE)),
             Some(Action::Down)
@@ -1357,24 +1354,10 @@ mod tests {
     }
 
     #[test]
-    fn an_action_that_does_not_exist_warns() {
-        let mut over = BTreeMap::new();
-        over.insert("dowm".to_string(), "n".to_string());
-        let (map, warning) = Keymap::new(&over, Keyboard::default());
-        assert!(warning.is_some_and(|w| w.contains("dowm")), "it says so");
-        assert_eq!(
-            map.spec(Action::Down),
-            "down k",
-            "and the real binding is untouched"
-        );
-    }
-
-    #[test]
-    fn a_line_that_is_not_a_key_warns_and_keeps_the_rest() {
+    fn a_word_that_is_not_a_key_leaves_the_rest() {
         let mut over = BTreeMap::new();
         over.insert("down".to_string(), "wibble k".to_string());
-        let (map, warning) = Keymap::new(&over, Keyboard::default());
-        assert!(warning.is_some_and(|w| w.contains("wibble")), "it says so");
+        let map = Keymap::new(&over, Keyboard::default());
         assert_eq!(
             map.resolve(Context::Tree, &ev(KeyCode::Char('k'), KeyModifiers::NONE)),
             Some(Action::Down),

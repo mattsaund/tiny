@@ -19,15 +19,18 @@
 //! ```lua
 //! tiny.command("words", function(args) end) -- `*words` runs it
 //! tiny.on("save", function(path) end)       -- and "open"
-//! tiny.status("hello")                      -- the status line
+//! tiny.status("hello")                      -- the status line, as `print`
 //! tiny.text()   tiny.set_text(s)            -- the file being edited
 //! tiny.insert(s)                            -- at the cursor
 //! tiny.cursor() tiny.go(line, col)          -- counted from 1
 //! tiny.path()   tiny.root()                 -- the file, the project
 //! tiny.open(path)                           -- a file, in tiny
-//! tiny.set("glyphs", "ascii")               -- any setting, as *set
+//! tiny.get(name) tiny.set(name, value)      -- any setting, as *set
 //! tiny.version
 //! ```
+//!
+//! `docs/plugins.md` is the same for the people who write them, and a test sees
+//! to it that nothing is missing there.
 //!
 //! What a plugin asks for while it loads (at the top of its file, outside any
 //! function) is carried out once every plugin has loaded. That is where a
@@ -44,6 +47,11 @@
 //! for, in order; `App` carries them out once the plugin has returned. A plugin
 //! never sees tiny half way through something, and never leaves it that way.
 //!
+//! What it reads after it has asked for something is as though that had been
+//! done: the snapshot has a draft of the file in it, and the same edits are made
+//! there. Of several that listen for one event, each gets the draft as the one
+//! before it left it, so two that tidy a file on every save both do.
+//!
 //! # A plugin cannot hang tiny
 //!
 //! Lua runs on tiny's own thread, so a plugin stuck in a loop would freeze the
@@ -58,7 +66,10 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use mlua::{Function, HookTriggers, Lua, VmState};
+use mlua::{Function, HookTriggers, Lua, Value, VmState};
+
+use crate::config::{Config, Kind};
+use crate::text::editor::Editor;
 
 /// How long one call into a plugin may run before it is stopped.
 pub const PATIENCE: Duration = Duration::from_secs(2);
@@ -66,30 +77,74 @@ pub const PATIENCE: Duration = Duration::from_secs(2);
 /// What a plugin can ask to be told about.
 const EVENTS: &[&str] = &["open", "save"];
 
-/// What a plugin can read during a call: the state of tiny as it was when the
-/// plugin was called.
-#[derive(Debug, Clone, Default)]
+/// What a plugin can read during a call: tiny as it was when the plugin was
+/// called, with what it has asked for since.
+#[derive(Debug, Default)]
 pub struct Snapshot {
     /// The project folder.
     pub root: String,
-    /// What the cursor is on, if anything.
+    /// What the cursor is on, if anything, or the file an event is about.
     pub path: Option<String>,
-    /// The file being edited, if one is open.
-    pub text: Option<String>,
-    /// Its cursor, as line and column counted from 1.
-    pub cursor: Option<(usize, usize)>,
+    /// A draft of the file being edited, if one is open.
+    pub file: Option<Editor>,
+    pub config: Config,
+    /// Whether this is about one file, whatever else the plugin opens: the one
+    /// that was saved or opened.
+    pub event: bool,
+    /// Whether it has opened another file, which edits from then on are for.
+    /// What is in that one it cannot read before it has returned.
+    pub elsewhere: bool,
+}
+
+impl Clone for Snapshot {
+    fn clone(&self) -> Self {
+        Self {
+            root: self.root.clone(),
+            path: self.path.clone(),
+            file: self.file.as_ref().map(Editor::draft),
+            config: self.config.clone(),
+            ..*self
+        }
+    }
+}
+
+impl Snapshot {
+    /// What can be read of the draft.
+    fn read<T>(&self, read: impl FnOnce(&Editor) -> T) -> Option<T> {
+        self.file.as_ref().filter(|_| !self.elsewhere).map(read)
+    }
+}
+
+/// Something a plugin did to a file, done to the draft at once and to the file
+/// once it has returned.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Edit {
+    /// Replace the whole of it.
+    SetText(String),
+    /// Put text in at the cursor.
+    Insert(String),
+    /// Move the cursor to a line and column, counted from 1.
+    Go(usize, usize),
+}
+
+impl Edit {
+    pub fn apply(&self, ed: &mut Editor) {
+        match self {
+            // A formatter with nothing to change hands the text back as it was,
+            // and that is not an edit to save.
+            Edit::SetText(text) if ed.to_text() == *text => {}
+            Edit::SetText(text) => ed.replace_all(text),
+            Edit::Insert(text) => ed.insert_text(text),
+            Edit::Go(line, col) => ed.goto(line - 1, col - 1),
+        }
+    }
 }
 
 /// Something a plugin asked for, carried out once it has returned.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Effect {
     Status(String),
-    /// Replace the whole file being edited.
-    SetText(String),
-    /// Put text in at the cursor.
-    Insert(String),
-    /// Move the cursor to a line and column, counted from 1.
-    Go(usize, usize),
+    Edit(Edit),
     /// Open a file: a path from the project folder, or an absolute one.
     Open(String),
     /// Change a setting, the way `*set` does: for this run, and written to
@@ -106,10 +161,26 @@ struct Shared {
     commands: BTreeMap<String, (String, Function)>,
     /// Event, plugin, function, in the order they were registered.
     hooks: Vec<(String, String, Function)>,
+    /// Plugin, and why it did not get a command it asked for.
+    refused: Vec<(String, String)>,
     snapshot: Snapshot,
     effects: Vec<Effect>,
     /// When the running call has to stop.
     deadline: Option<Instant>,
+}
+
+impl Shared {
+    /// Make an edit in the draft and ask for it in the file, or say that there
+    /// is nothing to edit.
+    fn edit(&mut self, edit: Edit) -> mlua::Result<()> {
+        match &mut self.snapshot.file {
+            _ if self.snapshot.elsewhere => {}
+            Some(draft) => edit.apply(draft),
+            None => return Err(error("no file is open to edit")),
+        }
+        self.effects.push(Effect::Edit(edit));
+        Ok(())
+    }
 }
 
 /// Every plugin, loaded.
@@ -129,10 +200,10 @@ pub struct Plugins {
 }
 
 impl Plugins {
-    /// Load every plugin in `dir`, for the project at `root`. A folder that
-    /// is not there is no plugins, which is the ordinary case and not an
-    /// error.
-    pub fn load(dir: &Path, root: &Path) -> Self {
+    /// Load every plugin in `dir`, for the project at `root` and with the
+    /// settings as they are. A folder that is not there is no plugins, which is
+    /// the ordinary case and not an error.
+    pub fn load(dir: &Path, root: &Path, config: &Config) -> Self {
         let mut plugins = Plugins::default();
         let found = Self::find(dir);
         if found.is_empty() {
@@ -147,6 +218,7 @@ impl Plugins {
         // open yet.
         plugins.shared.borrow_mut().snapshot = Snapshot {
             root: root.to_string_lossy().into_owned(),
+            config: config.clone(),
             ..Snapshot::default()
         };
         for (name, file) in found {
@@ -177,6 +249,7 @@ impl Plugins {
                     // back the half it got through: its commands and hooks
                     // were registered for a plugin that is not there.
                     let mut s = plugins.shared.borrow_mut();
+                    s.refused.retain(|(owner, _)| *owner != name);
                     s.commands.retain(|_, (owner, _)| *owner != name);
                     s.hooks.retain(|(_, owner, _)| *owner != name);
                     drop(s);
@@ -184,6 +257,9 @@ impl Plugins {
                 }
             }
         }
+        let refused = std::mem::take(&mut plugins.shared.borrow_mut().refused);
+        let said = |(owner, why): (String, String)| format!("{owner}: {why}");
+        plugins.errors.extend(refused.into_iter().map(said));
         plugins.lua = Some(lua);
         plugins
     }
@@ -223,9 +299,21 @@ impl Plugins {
         tiny.set(
             "command",
             lua.create_function(move |_, (name, f): (String, Function)| {
+                // As it is typed, and in small letters, as tiny's own are read
+                // in any.
+                let name = name.strip_prefix('*').unwrap_or(&name).to_lowercase();
+                if name.is_empty() || name.contains(char::is_whitespace) {
+                    return Err(error(format!("a command is one word, not `{name}`")));
+                }
                 let mut s = shared.borrow_mut();
                 let owner = s.loading.clone();
-                s.commands.insert(name, (owner, f));
+                match s.commands.get(&name) {
+                    Some((other, _)) if *other != owner => {
+                        let why = format!("*{name} is a command of {other}'s already");
+                        s.refused.push((owner, why));
+                    }
+                    _ => _ = s.commands.insert(name, (owner, f)),
+                }
                 Ok(())
             })?,
         )?;
@@ -235,10 +323,9 @@ impl Plugins {
             "on",
             lua.create_function(move |_, (event, f): (String, Function)| {
                 if !EVENTS.contains(&event.as_str()) {
-                    return Err(mlua::Error::RuntimeError(format!(
-                        "there is no event called `{event}`; there is {}",
-                        EVENTS.join(" and ")
-                    )));
+                    let events = EVENTS.join(" and ");
+                    let why = format!("there is no event called `{event}`; there is {events}");
+                    return Err(error(why));
                 }
                 let mut s = shared.borrow_mut();
                 let owner = s.loading.clone();
@@ -260,14 +347,14 @@ impl Plugins {
         let shared = self.shared.clone();
         tiny.set(
             "text",
-            lua.create_function(move |_, ()| Ok(shared.borrow().snapshot.text.clone()))?,
+            lua.create_function(move |_, ()| Ok(shared.borrow().snapshot.read(Editor::to_text)))?,
         )?;
         let shared = self.shared.clone();
         tiny.set(
             "cursor",
             lua.create_function(move |_, ()| {
-                let cursor = shared.borrow().snapshot.cursor;
-                Ok((cursor.map(|c| c.0), cursor.map(|c| c.1)))
+                let at = shared.borrow().snapshot.read(Editor::pos);
+                Ok((at.map(|at| at.line + 1), at.map(|at| at.col + 1)))
             })?,
         )?;
 
@@ -279,76 +366,99 @@ impl Plugins {
                 Ok(())
             })?,
         )?;
+        // What anybody tries first. Lua's own would write over the screen.
+        let shared = self.shared.clone();
+        lua.globals().set(
+            "print",
+            lua.create_function(move |_, values: mlua::Variadic<Value>| {
+                let said: Vec<String> = values
+                    .iter()
+                    .map(Value::to_string)
+                    .collect::<mlua::Result<_>>()?;
+                shared
+                    .borrow_mut()
+                    .effects
+                    .push(Effect::Status(said.join(" ")));
+                Ok(())
+            })?,
+        )?;
         let shared = self.shared.clone();
         tiny.set(
             "set_text",
             lua.create_function(move |_, text: String| {
-                let mut s = shared.borrow_mut();
-                if s.snapshot.text.is_none() {
-                    return Err(no_file());
-                }
-                // What `tiny.text()` says from here on, in this same call.
-                s.snapshot.text = Some(text.clone());
-                s.effects.push(Effect::SetText(text));
-                Ok(())
+                shared.borrow_mut().edit(Edit::SetText(text))
             })?,
         )?;
         let shared = self.shared.clone();
         tiny.set(
             "insert",
             lua.create_function(move |_, text: String| {
-                let mut s = shared.borrow_mut();
-                if s.snapshot.text.is_none() {
-                    return Err(no_file());
-                }
-                s.effects.push(Effect::Insert(text));
-                Ok(())
+                shared.borrow_mut().edit(Edit::Insert(text))
             })?,
         )?;
         let shared = self.shared.clone();
         tiny.set(
             "go",
-            lua.create_function(move |_, (line, col): (usize, Option<usize>)| {
-                let mut s = shared.borrow_mut();
-                if s.snapshot.text.is_none() {
-                    return Err(no_file());
-                }
-                s.effects
-                    .push(Effect::Go(line.max(1), col.unwrap_or(1).max(1)));
-                Ok(())
+            lua.create_function(move |_, (line, col): (i64, Option<i64>)| {
+                // Counted from 1, and one from before the start is the start.
+                let from_one = |n: i64| usize::try_from(n).unwrap_or(1).max(1);
+                let (line, col) = (from_one(line), from_one(col.unwrap_or(1)));
+                shared.borrow_mut().edit(Edit::Go(line, col))
             })?,
         )?;
         let shared = self.shared.clone();
         tiny.set(
             "open",
             lua.create_function(move |_, path: String| {
-                shared.borrow_mut().effects.push(Effect::Open(path));
+                let mut s = shared.borrow_mut();
+                if !s.snapshot.event {
+                    let whole = Path::new(&s.snapshot.root).join(&path);
+                    s.snapshot.path = Some(whole.to_string_lossy().into_owned());
+                    s.snapshot.elsewhere = true;
+                }
+                s.effects.push(Effect::Open(path));
                 Ok(())
             })?,
         )?;
         let shared = self.shared.clone();
         tiny.set(
+            "get",
+            lua.create_function(move |lua, name: String| {
+                let said = shared.borrow().snapshot.config.get(&name);
+                let said = said.ok_or_else(|| error(format!("unknown setting `{name}`")))?;
+                Ok(match Config::kind_of(&name) {
+                    Kind::Switch => Value::Boolean(said == "true"),
+                    Kind::Number => match said.parse() {
+                        Ok(whole) => Value::Integer(whole),
+                        Err(_) => Value::Number(said.parse().unwrap_or_default()),
+                    },
+                    Kind::List | Kind::Text => Value::String(lua.create_string(said)?),
+                })
+            })?,
+        )?;
+        let shared = self.shared.clone();
+        tiny.set(
             "set",
-            lua.create_function(move |_, (name, value): (String, mlua::Value)| {
+            lua.create_function(move |_, (name, value): (String, Value)| {
                 let value = match value {
-                    mlua::Value::String(s) => s.to_str()?.to_string(),
-                    mlua::Value::Integer(n) => n.to_string(),
-                    mlua::Value::Number(n) => n.to_string(),
-                    mlua::Value::Boolean(b) => b.to_string(),
+                    Value::String(s) => s.to_str()?.to_string(),
+                    Value::Integer(n) => n.to_string(),
+                    Value::Number(n) => n.to_string(),
+                    Value::Boolean(b) => b.to_string(),
                     other => {
-                        return Err(mlua::Error::RuntimeError(format!(
-                            "a setting is text, a number or true or false, not a {}",
-                            other.type_name()
-                        )));
+                        let kind = other.type_name();
+                        let why =
+                            format!("a setting is text, a number or true or false, not a {kind}");
+                        return Err(error(why));
                     }
                 };
-                // Tried against a spare config first, so a misspelled name or
-                // a value that will not parse is an error at the line of Lua
-                // that wrote it, rather than a status message later.
-                crate::config::Config::default()
-                    .set(&name, &value)
-                    .map_err(|e| mlua::Error::RuntimeError(e.to_string()))?;
-                shared.borrow_mut().effects.push(Effect::Set(name, value));
+                // Tried here first, so a misspelled name or a value that will
+                // not parse is an error at the line of Lua that wrote it, rather
+                // than a status message later.
+                let mut s = shared.borrow_mut();
+                let tried = s.snapshot.config.set(&name, &value);
+                tried.map_err(|e| error(e.to_string()))?;
+                s.effects.push(Effect::Set(name, value));
                 Ok(())
             })?,
         )?;
@@ -370,15 +480,24 @@ impl Plugins {
         lua.set_global_hook(
             HookTriggers::new().every_nth_instruction(10_000),
             move |_, _| match shared.borrow().deadline {
-                Some(deadline) if Instant::now() > deadline => {
-                    Err(mlua::Error::RuntimeError(format!(
-                        "took longer than {} seconds, and was stopped",
-                        PATIENCE.as_secs()
-                    )))
-                }
+                Some(deadline) if Instant::now() > deadline => Err(error(format!(
+                    "took longer than {} seconds, and was stopped",
+                    PATIENCE.as_secs()
+                ))),
                 _ => Ok(VmState::Continue),
             },
         )
+    }
+
+    /// The name of everything in the `tiny` table.
+    #[cfg(test)]
+    pub fn calls() -> Vec<String> {
+        let lua = Lua::new();
+        Self::default().install(&lua, Path::new("")).unwrap();
+        let tiny: mlua::Table = lua.globals().get("tiny").unwrap();
+        tiny.pairs::<String, Value>()
+            .map(|pair| pair.unwrap().0)
+            .collect()
     }
 
     /// Every command a plugin added, by name, for completion and the help.
@@ -393,6 +512,14 @@ impl Plugins {
             .commands
             .get(name)
             .map(|(owner, _)| owner.clone())
+    }
+
+    /// Take `*name` back from the plugin that added it, for `why`.
+    pub fn refuse(&mut self, name: &str, why: &str) {
+        let had = self.shared.borrow_mut().commands.remove(name);
+        if let Some((owner, _)) = had {
+            self.errors.push(format!("{owner}: *{name} {why}"));
+        }
     }
 
     /// Run `*name`, if a plugin added it. `None` when none did; otherwise
@@ -419,9 +546,15 @@ impl Plugins {
         self.shared.borrow().hooks.iter().any(|(e, ..)| e == event)
     }
 
-    /// Tell every plugin listening for `event` about `path`. Returns what they
-    /// asked for, and one line for each that failed.
-    pub fn fire(&self, event: &str, path: &Path, snapshot: Snapshot) -> (Vec<Effect>, Vec<String>) {
+    /// Tell every plugin listening for `event` about `path`, each with the file
+    /// as the one before it left it. Returns what they asked for, and one line
+    /// for each that failed.
+    pub fn fire(
+        &self,
+        event: &str,
+        path: &Path,
+        mut snapshot: Snapshot,
+    ) -> (Vec<Effect>, Vec<String>) {
         let listening: Vec<(String, Function)> = self
             .shared
             .borrow()
@@ -434,7 +567,11 @@ impl Plugins {
         let (mut effects, mut errors) = (Vec::new(), Vec::new());
         for (owner, f) in listening {
             match self.call(&owner, snapshot.clone(), || f.call::<()>(path.clone())) {
-                Ok(asked) => effects.extend(asked),
+                Ok(asked) => {
+                    effects.extend(asked);
+                    snapshot = std::mem::take(&mut self.shared.borrow_mut().snapshot);
+                }
+                // As it was before that one, which asks for nothing.
                 Err(e) => errors.push(e),
             }
         }
@@ -473,9 +610,9 @@ fn with_deadline<T>(shared: &Rc<RefCell<Shared>>, f: impl FnOnce() -> T) -> T {
     result
 }
 
-/// The error for an editing call made with no file open.
-fn no_file() -> mlua::Error {
-    mlua::Error::RuntimeError("no file is open to edit".into())
+/// What is wrong, said at the line of Lua that did it.
+fn error(why: impl Into<String>) -> mlua::Error {
+    mlua::Error::RuntimeError(why.into())
 }
 
 /// A file's path from the plugins folder, for error messages: `words.lua`,
@@ -518,18 +655,34 @@ mod tests {
         Snapshot {
             root: "/project".into(),
             path: Some("/project/notes.md".into()),
-            text: Some(text.into()),
-            cursor: Some((1, 1)),
+            file: Some(Editor::from_str("/project/notes.md".into(), text).draft()),
+            ..Snapshot::default()
+        }
+    }
+
+    /// The plugins in `files`, loaded.
+    fn load(dir: &Path) -> Plugins {
+        Plugins::load(dir, dir, &Config::default())
+    }
+
+    /// What `lua`, run as a command on a file holding `text`, says last.
+    fn says(lua: &str, text: &str) -> String {
+        let source = format!("tiny.command(\"x\", function() {lua} end)");
+        let td = folder(&[("x.lua", source.as_str())]);
+        let effects = load(td.path()).run("x", &[], editing(text)).unwrap();
+        match effects.unwrap().pop() {
+            Some(Effect::Status(said)) => said,
+            other => panic!("it said {other:?}"),
         }
     }
 
     #[test]
     fn a_folder_with_no_plugins_starts_no_lua() {
         let td = folder(&[("notes.txt", "not a plugin")]);
-        let plugins = Plugins::load(td.path(), td.path());
+        let plugins = load(td.path());
         assert!(plugins.lua.is_none());
         assert!(plugins.loaded.is_empty() && plugins.errors.is_empty());
-        let missing = Plugins::load(&td.path().join("nope"), td.path());
+        let missing = load(&td.path().join("nope"));
         assert!(missing.loaded.is_empty() && missing.errors.is_empty());
     }
 
@@ -545,7 +698,7 @@ mod tests {
             end)
             "#,
         )]);
-        let plugins = Plugins::load(td.path(), td.path());
+        let plugins = load(td.path());
         assert_eq!(plugins.loaded, ["words"]);
         assert_eq!(plugins.commands(), ["words"]);
         let effects = plugins
@@ -568,17 +721,125 @@ mod tests {
             end)
             "#,
         )]);
-        let plugins = Plugins::load(td.path(), td.path());
+        let plugins = load(td.path());
         let effects = plugins.run("shout", &[], editing("hey")).unwrap().unwrap();
         assert_eq!(
             effects,
             [
-                Effect::SetText("HEY".into()),
-                Effect::Insert("!".into()),
-                Effect::Go(2, 3),
+                Effect::Edit(Edit::SetText("HEY".into())),
+                Effect::Edit(Edit::Insert("!".into())),
+                Effect::Edit(Edit::Go(2, 3)),
                 Effect::Open("other.md".into()),
             ]
         );
+    }
+
+    #[test]
+    fn what_a_plugin_reads_is_what_it_has_done_so_far() {
+        for (lua, said) in [
+            (
+                r#"tiny.insert("new ") print(tiny.text())"#,
+                "new one\ntwo\n",
+            ),
+            (r#"tiny.insert("new\n") print(tiny.cursor())"#, "2 1"),
+            ("tiny.go(2, 3) print(tiny.cursor())", "2 3"),
+            ("tiny.go(9, 9) print(tiny.cursor())", "2 4"),
+            ("tiny.go(-1) print(tiny.cursor())", "1 1"),
+            (
+                r#"tiny.set_text("a") print(tiny.text(), tiny.cursor())"#,
+                "a\n 1 1",
+            ),
+            (
+                r#"tiny.go(1, 4) tiny.set_text("a\nb\n") print(tiny.cursor())"#,
+                "1 2",
+            ),
+            (
+                r#"tiny.set("tab_width", 99) print(tiny.get("tab_width"))"#,
+                "16",
+            ),
+        ] {
+            assert_eq!(says(lua, "one\ntwo\n"), said, "{lua}");
+        }
+        // One it has opened is for after, and what it does next is for that one.
+        let after = r#"tiny.open("b.md") tiny.insert("x") print(tiny.path(), tiny.text())"#;
+        let said = says(after, "one\n").replace('\\', "/");
+        assert_eq!(said, "/project/b.md nil");
+    }
+
+    #[test]
+    fn a_setting_is_read_as_what_it_is() {
+        for (lua, said) in [
+            (r#"print(tiny.get("line_numbers") == true)"#, "true"),
+            (r#"print(tiny.get("tab_width") + 1)"#, "5"),
+            (r#"print(tiny.get("browser_width") < 0.2)"#, "true"),
+            (r#"print(tiny.get("colors") .. "!")"#, "auto!"),
+            (
+                r#"tiny.set("colors", 256) print(tiny.get("colors") == "256")"#,
+                "true",
+            ),
+            (
+                r#"tiny.set("borders", not tiny.get("borders")) print(tiny.get("borders"))"#,
+                "false",
+            ),
+            (r#"print(pcall(tiny.get, "nope"))"#, "false"),
+        ] {
+            assert!(says(lua, "").starts_with(said), "{lua}: {}", says(lua, ""));
+        }
+        // All of them can be handed back.
+        for (name, _) in Config::settings_index() {
+            let lua = format!("tiny.set({name:?}, tiny.get({name:?})) print(\"fine\")");
+            assert_eq!(says(&lua, ""), "fine", "{name}");
+        }
+    }
+
+    #[test]
+    fn each_that_listens_gets_the_file_as_the_one_before_left_it() {
+        let td = folder(&[
+            (
+                "a.lua",
+                r#"tiny.on("save", function() tiny.set_text(tiny.text() .. "a\n") end)"#,
+            ),
+            (
+                "b.lua",
+                r#"tiny.on("save", function() tiny.set_text("no") error("broke") end)"#,
+            ),
+            (
+                "c.lua",
+                r#"tiny.on("save", function() tiny.set_text(tiny.text() .. "c\n") end)"#,
+            ),
+        ]);
+        let (effects, errors) = load(td.path()).fire("save", Path::new("/a"), editing("x\n"));
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert_eq!(
+            effects,
+            ["x\na\n", "x\na\nc\n"].map(|text| Effect::Edit(Edit::SetText(text.into())))
+        );
+    }
+
+    #[test]
+    fn a_command_is_one_word_in_any_letters_and_one_plugins() {
+        let td = folder(&[
+            ("a.lua", r#"tiny.command("*Count", function() end)"#),
+            (
+                "b.lua",
+                r#"tiny.command("count", function() end) tiny.command("mine", print)"#,
+            ),
+            ("c.lua", r#"tiny.command("two words", function() end)"#),
+        ]);
+        let plugins = load(td.path());
+        assert_eq!(plugins.commands(), ["count", "mine"]);
+        assert_eq!(plugins.command_owner("count").as_deref(), Some("a"));
+        assert_eq!(
+            plugins.loaded,
+            ["a", "b"],
+            "one that is refused costs no more"
+        );
+        assert!(
+            plugins.errors[0].contains("`two words`"),
+            "{:?}",
+            plugins.errors
+        );
+        assert_eq!(plugins.errors[1], "b: *count is a command of a's already");
     }
 
     #[test]
@@ -587,7 +848,7 @@ mod tests {
             "log.lua",
             r#"tiny.on("save", function(path) tiny.status("saved " .. path) end)"#,
         )]);
-        let plugins = Plugins::load(td.path(), td.path());
+        let plugins = load(td.path());
         let (effects, errors) = plugins.fire("save", Path::new("/p/a.md"), editing(""));
         assert!(errors.is_empty(), "{errors:?}");
         assert_eq!(effects, [Effect::Status("saved /p/a.md".into())]);
@@ -601,7 +862,7 @@ mod tests {
             ("a_broken.lua", "this is not lua"),
             ("b_fine.lua", r#"tiny.command("fine", function() end)"#),
         ]);
-        let plugins = Plugins::load(td.path(), td.path());
+        let plugins = load(td.path());
         assert_eq!(plugins.loaded, ["b_fine"]);
         assert_eq!(plugins.errors.len(), 1);
         assert!(
@@ -622,7 +883,7 @@ mod tests {
             error("and then it broke")
             "#,
         )]);
-        let plugins = Plugins::load(td.path(), td.path());
+        let plugins = load(td.path());
         assert!(plugins.loaded.is_empty());
         assert!(
             plugins.commands().is_empty(),
@@ -634,14 +895,14 @@ mod tests {
     #[test]
     fn a_plugin_saved_with_a_byte_order_mark_still_loads() {
         let td = folder(&[("bom.lua", "\u{feff}tiny.command(\"bom\", function() end)")]);
-        let plugins = Plugins::load(td.path(), td.path());
+        let plugins = load(td.path());
         assert_eq!(plugins.loaded, ["bom"], "{:?}", plugins.errors);
     }
 
     #[test]
     fn a_plugin_can_ask_where_the_project_is_while_it_loads() {
         let td = folder(&[("where.lua", r#"tiny.status(tiny.root())"#)]);
-        let plugins = Plugins::load(td.path(), Path::new("/projects/notes"));
+        let plugins = Plugins::load(td.path(), Path::new("/projects/notes"), &Config::default());
         assert_eq!(
             plugins.startup,
             [Effect::Status("/projects/notes".into())],
@@ -656,7 +917,7 @@ mod tests {
             "oops.lua",
             r#"tiny.command("oops", function() tiny.status("half") error("broke") end)"#,
         )]);
-        let plugins = Plugins::load(td.path(), td.path());
+        let plugins = load(td.path());
         let err = plugins.run("oops", &[], editing("")).unwrap().unwrap_err();
         assert!(err.starts_with("oops: "), "{err}");
         assert!(err.contains("broke"), "{err}");
@@ -668,7 +929,7 @@ mod tests {
             "spin.lua",
             r#"tiny.command("spin", function() while true do end end)"#,
         )]);
-        let plugins = Plugins::load(td.path(), td.path());
+        let plugins = load(td.path());
         let started = Instant::now();
         let err = plugins.run("spin", &[], editing("")).unwrap().unwrap_err();
         assert!(err.contains("stopped"), "{err}");
@@ -681,7 +942,7 @@ mod tests {
             "edit.lua",
             r#"tiny.command("edit", function() tiny.insert("x") end)"#,
         )]);
-        let plugins = Plugins::load(td.path(), td.path());
+        let plugins = load(td.path());
         let browsing = Snapshot {
             root: "/project".into(),
             ..Snapshot::default()
@@ -703,7 +964,7 @@ mod tests {
                 r#"return { greet = function() return "hi" end }"#,
             ),
         ]);
-        let plugins = Plugins::load(td.path(), td.path());
+        let plugins = load(td.path());
         assert_eq!(plugins.loaded, ["mine"], "{:?}", plugins.errors);
         let effects = plugins.run("mine", &[], editing("")).unwrap().unwrap();
         assert_eq!(effects, [Effect::Status("hi".into())]);
@@ -712,14 +973,14 @@ mod tests {
     #[test]
     fn an_unknown_event_is_refused_by_name() {
         let td = folder(&[("bad.lua", r#"tiny.on("sav", function() end)"#)]);
-        let plugins = Plugins::load(td.path(), td.path());
+        let plugins = load(td.path());
         assert!(plugins.errors[0].contains("`sav`"), "{:?}", plugins.errors);
     }
 
     #[test]
     fn a_command_nobody_added_is_none() {
         let td = folder(&[("x.lua", "")]);
-        let plugins = Plugins::load(td.path(), td.path());
+        let plugins = load(td.path());
         assert!(plugins.run("nothing", &[], editing("")).is_none());
         assert_eq!(plugins.command_owner("nothing"), None);
     }

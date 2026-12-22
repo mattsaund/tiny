@@ -5,6 +5,7 @@
 //! break: a chord is not a movement, and an action cannot be left unreachable.
 
 use super::*;
+use crate::config::{Rgb, Shades, SyntaxTheme};
 
 #[test]
 fn the_settings_area_lists_every_setting_with_its_value() {
@@ -14,7 +15,7 @@ fn the_settings_area_lists_every_setting_with_its_value() {
     let out = screen(&mut app, 100, 34).join("\n");
     assert!(out.contains("Settings"), "{out}");
     assert!(out.contains("tab_width"), "{out}");
-    assert!(out.contains("tree_side"), "{out}");
+    assert!(out.contains("browser_side"), "{out}");
     assert!(out.contains("left"), "values are shown:\n{out}");
 }
 #[test]
@@ -151,18 +152,51 @@ fn rebinding_takes_the_key_off_whatever_had_it() {
     let (_td, mut app) = fixture();
     keybinds_on(&mut app, Action::Down);
     app.on_key(k(KeyCode::Enter));
-    app.on_key(ch('.')); // . was tree.hidden
+    app.on_key(ch('.')); // . was hidden_files
 
     assert!(
-        app.status.contains("taken from tree.hidden"),
+        app.status.contains("taken from hidden_files"),
         "{}",
         app.status
     );
     assert_eq!(
-        app.keymap.spec(Action::TreeHidden),
+        app.keymap.spec(Action::HiddenFiles),
         "",
         "one key does one thing, and the window says so"
     );
+    assert_eq!(app.config.keys.len(), 1, "one line in the file");
+
+    // Put back, it gives back what it took.
+    app.on_key(k(KeyCode::Delete));
+    assert_eq!(app.keymap.spec(Action::HiddenFiles), ".");
+    assert_eq!(app.status, "down back to down k");
+}
+
+#[test]
+fn a_key_chosen_for_one_thing_can_be_taken_for_another() {
+    let (_td, mut app) = fixture();
+    keybinds_on(&mut app, Action::Down);
+    app.on_key(k(KeyCode::Enter));
+    app.on_key(ch('z'));
+    app.on_key(k(KeyCode::Esc));
+    app.on_key(k(KeyCode::Esc));
+    keybinds_on(&mut app, Action::Up);
+    app.on_key(k(KeyCode::Enter));
+    app.on_key(ch('z'));
+    assert_eq!(app.status, "up = z, taken from down");
+    assert_eq!(app.keymap.spec(Action::Up), "z");
+    assert_eq!(app.keymap.spec(Action::Down), "");
+
+    // One that works everywhere would never have let a pane's have it.
+    app.on_key(k(KeyCode::Enter));
+    app.on_key(ctrl('s'));
+    assert_eq!(app.status, "up = ctrl+s, taken from save");
+    // Then what is put back has nothing to go back to.
+    app.on_key(k(KeyCode::Esc));
+    app.on_key(k(KeyCode::Esc));
+    keybinds_on(&mut app, Action::Save);
+    app.on_key(k(KeyCode::Delete));
+    assert_eq!(app.status, "save has no key, ctrl+s is taken");
 }
 
 #[test]
@@ -184,7 +218,7 @@ fn delete_puts_one_binding_back() {
 #[test]
 fn binding_a_key_back_to_its_default_drops_the_override() {
     let (_td, mut app) = fixture();
-    keybinds_on(&mut app, Action::TreeHidden);
+    keybinds_on(&mut app, Action::HiddenFiles);
     app.on_key(k(KeyCode::Enter));
     app.on_key(ch('.'));
     assert!(
@@ -339,8 +373,99 @@ fn a_syntax_theme_that_does_not_exist_says_so() {
         "rather than quietly drawing in another one: {}",
         app.status
     );
+    // By the name it had before, too, and said by the one it has now.
     command(&mut app, "set syntax_theme InspiredGitHub");
-    assert_eq!(app.highlighter.theme_name(), "InspiredGitHub");
+    assert_eq!(app.config.syntax_theme, SyntaxTheme::GithubLight);
+    assert_eq!(app.status, "syntax_theme = github-light");
+    assert_eq!(
+        completed(&mut app, "set syntax_theme mo"),
+        "set syntax_theme mocha-dark"
+    );
+}
+
+#[test]
+fn what_a_setting_is_now_is_what_is_said_of_it() {
+    let (_td, mut app) = fixture();
+    command(&mut app, "set tab_width to 99");
+    assert_eq!(app.status, "tab_width = 16", "as far as it goes");
+    command(&mut app, "set line_marks off");
+    assert_eq!(app.status, "line_marks = false");
+    command(&mut app, "set search_ignore .venv, target/");
+    assert_eq!(app.status, "search_ignore = .venv target");
+    command(&mut app, "set theme.heading bold purple");
+    assert!(app.status.contains("`purple`"), "{}", app.status);
+    assert_eq!(app.config.theme.heading, "bold");
+
+    settings(&mut app);
+    settings_on(&mut app, "browser_width");
+    app.on_key(k(KeyCode::Enter));
+    for _ in 0..10 {
+        app.on_key(k(KeyCode::Backspace));
+    }
+    type_str(&mut app, "0.99");
+    app.on_key(k(KeyCode::Enter));
+    assert_eq!(app.status, "browser_width = 0.60");
+}
+
+#[test]
+fn code_is_in_colors_that_can_be_read_on_what_is_behind_it() {
+    let (td, mut app) = fixture();
+    fs::write(td.path().join("a.rs"), "// a comment\nfn main() {}\n").unwrap();
+    app.open_path(&td.path().join("a.rs"));
+    let faintest = |app: &mut App, behind: Rgb| {
+        let mut t = Terminal::new(TestBackend::new(100, 20)).unwrap();
+        t.draw(|f| crate::ui::draw(f, app)).unwrap();
+        let cells = &t.backend().buffer().content;
+        let colors = cells.iter().filter_map(|cell| match cell.fg {
+            Color::Rgb(r, g, b) => Some(Rgb(r, g, b).contrast(behind)),
+            _ => None,
+        });
+        colors.fold(f32::MAX, f32::min)
+    };
+    let on = |color| Shades {
+        background: Some(color),
+        ..Shades::default()
+    };
+    let white = Rgb(255, 255, 255);
+    assert!(faintest(&mut app, white) < 2.0, "made for a dark screen");
+    assert!(app.set_shades(on(white)), "something is drawn differently");
+    assert!(faintest(&mut app, white) >= 4.5);
+    assert!(!app.set_shades(on(white)), "and then nothing more is");
+
+    // It can go back while tiny is open.
+    let night = Rgb(30, 30, 46);
+    assert!(app.set_shades(on(night)));
+    assert!(faintest(&mut app, night) >= 3.0);
+
+    // One somebody has chosen is what it is, on anything.
+    command(&mut app, "set syntax_theme mocha-dark");
+    let chosen = faintest(&mut app, white);
+    app.set_shades(on(white));
+    assert_eq!(faintest(&mut app, white), chosen);
+}
+
+#[test]
+fn saving_the_settings_leaves_the_rest_of_the_file_as_it_was() {
+    let (td, mut app) = fixture();
+    let conf = td.path().join("tiny.conf");
+    fs::write(
+        &conf,
+        "# mine\ntab_width = 4 # four\n\n[keys]\n# down = \"n\"\n",
+    )
+    .unwrap();
+    app.config = Config::load_from(Some(&conf)).0;
+    app.config_path = Some(conf.clone());
+    settings(&mut app);
+    settings_on(&mut app, "tab_width");
+    app.on_key(k(KeyCode::Enter));
+    app.on_key(k(KeyCode::Backspace));
+    type_str(&mut app, "2");
+    app.on_key(ctrl('s'));
+    assert!(app.status.starts_with("wrote "), "{}", app.status);
+    assert_eq!(
+        fs::read_to_string(&conf).unwrap(),
+        "# mine\ntab_width = 2 # four\n\n[keys]\n# down = \"n\"\n"
+    );
 }
 
 #[test]
@@ -359,8 +484,9 @@ fn a_syntax_theme_typed_wrong_in_settings_is_refused_and_said() {
         "said, not overwritten with the value: {}",
         app.status
     );
-    assert_ne!(
-        app.config.syntax_theme, "solarized",
+    assert_eq!(
+        app.config.syntax_theme,
+        SyntaxTheme::Auto,
         "and never taken, so never saved"
     );
 }

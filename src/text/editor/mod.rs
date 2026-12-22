@@ -241,6 +241,9 @@ pub struct Editor {
     /// Kind of the last edit, for coalescing. `None` means the next edit
     /// starts a fresh group whatever it is.
     last_edit: Option<EditKind>,
+    /// Set while every edit is part of one step of undo, and to whether that
+    /// step has been taken down yet, see [`Editor::as_one_step`].
+    together: Option<bool>,
     /// Lowest line index changed since [`Editor::take_touched`] last ran, or
     /// `usize::MAX` when nothing has. See that method for who asks.
     touched: usize,
@@ -289,11 +292,27 @@ impl Editor {
             undo: Vec::new(),
             redo: Vec::new(),
             last_edit: None,
+            together: None,
             touched: usize::MAX,
             version: next_version(),
             anchor: None,
             others: Vec::new(),
             completing: None,
+        }
+    }
+
+    /// A copy to try edits on: the same text, cursors and selection, with
+    /// nothing to undo and no undo kept.
+    pub fn draft(&self) -> Self {
+        Self {
+            path: self.path.clone(),
+            lines: self.lines.clone(),
+            undo: Vec::new(),
+            redo: Vec::new(),
+            together: Some(true),
+            others: self.others.clone(),
+            completing: None,
+            ..*self
         }
     }
 

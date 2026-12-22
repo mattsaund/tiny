@@ -8,9 +8,9 @@ Runs on Linux, macOS, Windows, Android, the BSDs and [more](#high-portability), 
 any terminal.
 
 **Full installation size:**\
-5.89 MB Linux (x86_64), 5.30 MB Linux (arm64), 5.06 MB Linux (32-bit ARM), 5.20 MB Linux (32-bit), 4.86 MB Linux (RISC-V)\
-4.90 MB macOS (Apple silicon), 5.46 MB macOS (Intel)\
-5.78 MB Windows (x86_64), 5.13 MB Windows (arm64), 5.11 MB Windows (32-bit)\
+5.83 MB Linux (x86_64), 5.26 MB Linux (arm64), 5.02 MB Linux (32-bit ARM), 5.15 MB Linux (32-bit), 4.83 MB Linux (RISC-V)\
+4.85 MB macOS (Apple silicon), 5.41 MB macOS (Intel)\
+5.75 MB Windows (x86_64), 5.10 MB Windows (arm64), 5.08 MB Windows (32-bit)\
 [Every other system and build](docs/sizes.md)
 
 [Benchmarks](docs/benchmarks.md) against micro and Neovim.
@@ -191,21 +191,24 @@ opens. Drop one in and `*reload`.
 -- words.lua: *words counts them
 tiny.command("words", function()
   local n = 0
-  for _ in tiny.text():gmatch("%S+") do n = n + 1 end
+  for _ in (tiny.text() or ""):gmatch("%S+") do n = n + 1 end
   tiny.status(n .. " words")
 end)
 ```
 
 `tiny.command` `tiny.on("open"/"save")` `tiny.status` `tiny.text`
 `tiny.set_text` `tiny.insert` `tiny.cursor` `tiny.go` `tiny.path` `tiny.root`
-`tiny.open` `tiny.set`
+`tiny.open` `tiny.get` `tiny.set` `tiny.version`
+
+[What each of them does](docs/plugins.md)
 
 ## Config
 
 `*config` opens the settings; `tiny --config` prints where `tiny.conf` is.
 tiny uses your terminal's font and colors, and picks its characters and
-colors to suit the terminal it is in. `glyphs` (`unicode`, `console`,
-`vt100`, `ascii`) and `colors` (`truecolor`, `256`, `16`, `none`) override that.
+colors to suit the terminal it is in, light or dark. `glyphs` (`unicode`,
+`console`, `vt100`, `ascii`), `colors` (`truecolor`, `256`, `16`, `none`) and
+`syntax_theme` (`github-light`, `ocean-dark` and more) override that.
 `cursor_shape` (`block`, `bar`, `underline`) and `cursor_blink` set the
 cursor. `browser_width` is how wide the browser starts (`0.15` is 15% of the
 window), and `hidden_files = false` starts without dotfiles. Keys go in
@@ -218,6 +221,8 @@ glyphs = "ascii"
 down        = "z"
 editor.undo = "ctrl+u"
 ```
+
+[Every setting and every key](docs/settings.md)
 
 ## License and credits
 

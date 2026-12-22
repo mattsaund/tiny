@@ -272,3 +272,123 @@ fn a_formatter_with_nothing_to_change_leaves_the_file_saved() {
         "the hook handed the text back unchanged, which is not an edit"
     );
 }
+
+const SHOUT: &str = r#"tiny.on("save", function() tiny.set_text(tiny.text():upper()) end)"#;
+
+/// `main.py` with an `x` typed at the start of it, and saved.
+fn type_and_save(app: &mut App) {
+    select(app, "main.py");
+    app.on_key(k(KeyCode::Enter));
+    type_str(app, "x");
+    app.on_key(ctrl('s'));
+}
+
+#[test]
+fn what_a_plugin_makes_of_a_file_being_saved_is_saved() {
+    let (td, mut app) = with_plugins(&[("shout.lua", SHOUT)]);
+    type_and_save(&mut app);
+    let on_disk = fs::read_to_string(td.path().join("src/main.py")).unwrap();
+    assert!(on_disk.starts_with("XIMPORT "), "{on_disk}");
+    let ed = app.active_buffer().unwrap();
+    assert!(!ed.dirty, "and there is nothing left to save");
+    assert_eq!(ed.to_text(), on_disk);
+    // Undone in two steps: what the plugin did, and what was typed.
+    app.on_key(ctrl('z'));
+    let text = app.active_buffer().unwrap().to_text();
+    assert!(text.starts_with("ximport "), "{text}");
+}
+
+#[test]
+fn two_plugins_that_change_a_file_on_a_save_both_do() {
+    let (td, mut app) = with_plugins(&[
+        (
+            "a.lua",
+            r#"tiny.on("save", function() tiny.set_text("a" .. tiny.text()) end)"#,
+        ),
+        (
+            "b.lua",
+            r#"tiny.on("save", function() tiny.set_text("b" .. tiny.text()) end)"#,
+        ),
+        ("shout.lua", SHOUT),
+    ]);
+    type_and_save(&mut app);
+    let on_disk = fs::read_to_string(td.path().join("src/main.py")).unwrap();
+    assert!(on_disk.starts_with("BAXIMPORT "), "{on_disk}");
+}
+
+#[test]
+fn saving_a_folder_tells_plugins_of_every_file_in_it() {
+    let (td, mut app) = with_plugins(&[("shout.lua", SHOUT)]);
+    for name in ["main.py", "README.md"] {
+        select(&mut app, name);
+        app.on_key(k(KeyCode::Enter));
+        type_str(&mut app, "x");
+        app.on_key(k(KeyCode::Esc));
+    }
+    command(&mut app, "save");
+    for (name, begins) in [("src/main.py", "XIMPORT "), ("README.md", "X# FIXTURE")] {
+        let on_disk = fs::read_to_string(td.path().join(name)).unwrap();
+        assert!(on_disk.starts_with(begins), "{name}: {on_disk}");
+    }
+    assert!(app.dirty_buffers().is_empty());
+}
+
+#[test]
+fn all_a_plugin_does_to_a_file_is_one_undo() {
+    let (_td, mut app) = with_plugins(&[(
+        "stamp.lua",
+        r#"tiny.command("stamp", function()
+             tiny.go(1)
+             tiny.insert("one ")
+             print("stamping", 1, true)
+             tiny.insert("two ")
+             tiny.set("tab_width", 3)
+             tiny.insert("three ")
+           end)"#,
+    )]);
+    select(&mut app, "main.py");
+    app.on_key(k(KeyCode::Enter));
+    let before = app.active_buffer().unwrap().to_text();
+    command(&mut app, "stamp");
+    let after = app.active_buffer().unwrap().to_text();
+    assert_eq!(after, format!("one two three {before}"));
+    assert_eq!(app.status, "stamping 1 true");
+    assert_eq!(app.config.tab_width, 3);
+    app.on_key(ctrl('z'));
+    assert_eq!(app.active_buffer().unwrap().to_text(), before);
+}
+
+#[test]
+fn what_a_plugin_does_after_opening_a_file_is_done_to_that_one() {
+    let (_td, mut app) = with_plugins(&[(
+        "next.lua",
+        r#"tiny.command("next", function(args)
+             tiny.insert("left ")
+             tiny.open(args[1])
+             tiny.insert("came ")
+           end)"#,
+    )]);
+    select(&mut app, "main.py");
+    app.on_key(k(KeyCode::Enter));
+    let main = app.active_buffer().unwrap().path.clone();
+    command(&mut app, "next README.md");
+    let ed = app.active_buffer().unwrap();
+    assert!(ed.path.ends_with("README.md"));
+    assert!(ed.to_text().starts_with("came # Fixture"));
+    assert!(app.buffers[&main].to_text().starts_with("left import "));
+    // With nothing opened, not to the one that was there before.
+    command(&mut app, "next no-such-file.md");
+    let ed = app.active_buffer().unwrap();
+    assert!(!ed.to_text().contains("came came"), "{}", ed.to_text());
+}
+
+#[test]
+fn a_command_that_cannot_be_is_said_when_the_plugins_load() {
+    let taken = r#"tiny.command("save", function() end)"#;
+    let (_td, app) = with_plugins(&[("mine.lua", taken)]);
+    assert_eq!(
+        app.status,
+        "plugin mine: *save means something in tiny already"
+    );
+    assert_eq!(app.plugins.loaded, ["mine"], "the rest of it is there");
+}

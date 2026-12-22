@@ -57,7 +57,10 @@ impl Editor {
         // slack because a backspace at column 0 joins the cursor's line into
         // the one above, changing that one instead.
         self.touch(self.cursor_line.saturating_sub(1));
-        let coalesce = kind != EditKind::Structural && self.last_edit == Some(kind);
+        let coalesce = match &mut self.together {
+            Some(taken) => std::mem::replace(taken, true),
+            None => kind != EditKind::Structural && self.last_edit == Some(kind),
+        };
         self.last_edit = Some(kind);
         self.redo.clear();
         if coalesce {
@@ -78,6 +81,15 @@ impl Editor {
         if self.undo.len() > depth {
             self.undo.drain(..self.undo.len() - depth);
         }
+    }
+
+    /// Do several edits as one step of undo, whatever they are: what a plugin
+    /// does at once is taken back at once.
+    pub fn as_one_step(&mut self, edits: impl FnOnce(&mut Self)) {
+        self.together = Some(false);
+        edits(self);
+        self.together = None;
+        self.break_undo_group();
     }
 
     /// Break the coalescing run: cursor movement ends a typing group.

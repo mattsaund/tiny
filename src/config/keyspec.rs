@@ -11,7 +11,9 @@
 //! Terminals do not agree about whether a shifted letter arrives as `A` with
 //! no modifier or as `a` with `SHIFT`, and some report both. A comparison
 //! strict about that would work on one terminal and not the next, so [`Key`]
-//! normalizes before comparing.
+//! normalizes before comparing. With Ctrl held a letter has no case at all: what
+//! a terminal sends for `Ctrl+S` is the same with Shift or without. So `Ctrl+S`,
+//! as people write it, is `ctrl+s`.
 //!
 //! # Two spellings of Option and an arrow
 //!
@@ -71,8 +73,8 @@ impl Key {
     /// Read a key out of a config file or a keybinds window: `ctrl+s`,
     /// `shift+up`, `f5`, `enter`, `.`, `?`.
     ///
-    /// Case matters for a single letter and nowhere else, because a letter is
-    /// how the terminal reports Shift being held: `I` *is* Shift+i.
+    /// Case matters for a single letter without Ctrl and nowhere else, because
+    /// a letter is how the terminal reports Shift being held: `I` *is* Shift+i.
     pub fn parse(spec: &str) -> Option<Key> {
         let mut mods = KeyModifiers::NONE;
         let mut rest = spec.trim();
@@ -136,7 +138,10 @@ impl Key {
         if code == KeyCode::BackTab {
             mods.remove(KeyModifiers::SHIFT);
         }
-        Some(Key { code, mods })
+        Some(Key {
+            code: without_case(code, mods),
+            mods,
+        })
     }
 
     /// Whether a keypress is this key.
@@ -150,12 +155,22 @@ impl Key {
         if !want(KeyModifiers::CONTROL) || !want(KeyModifiers::ALT) {
             return false;
         }
-        match (self.code, ev.code) {
+        match (self.code, without_case(ev.code, ev.modifiers)) {
             (KeyCode::Char(a), KeyCode::Char(b)) => a == b,
             // Arrives with Shift set, from crossterm, on every platform.
             (KeyCode::BackTab, KeyCode::BackTab) => true,
             (a, b) => a == b && want(KeyModifiers::SHIFT),
         }
+    }
+}
+
+/// A letter with Ctrl held in the one case it has.
+fn without_case(code: KeyCode, mods: KeyModifiers) -> KeyCode {
+    match code {
+        KeyCode::Char(c) if mods.contains(KeyModifiers::CONTROL) => {
+            KeyCode::Char(c.to_ascii_lowercase())
+        }
+        code => code,
     }
 }
 
@@ -205,7 +220,7 @@ pub fn spec_of(ev: &KeyEvent) -> Option<String> {
         mods.remove(KeyModifiers::SHIFT);
     }
     let key = Key {
-        code: ev.code,
+        code: without_case(ev.code, mods),
         mods,
     };
     match ev.code {

@@ -108,13 +108,7 @@ impl App {
                 .ok_or_else(|| anyhow!("unknown setting `{key}`"))?;
             return Ok(format!("{key} = {value}"));
         }
-        let value = args[1..].join(" ");
-        self.config.set(key, &value)?;
-        // A warning (a key that cannot be bound, say) is worth more than the
-        // value said back.
-        Ok(self
-            .apply_config()
-            .unwrap_or_else(|| format!("{key} = {value}")))
+        self.change_setting(key, &args[1..].join(" "))
     }
 
     /// `*reload`: read the disk, and the plugins folder, again.

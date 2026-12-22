@@ -45,17 +45,19 @@ pkgin install curl mozilla-rootcerts-openssl
 export SSL_CERT_DIR=/etc/openssl/certs
 ```
 
-On Windows 8.1 PowerShell has to be told how to talk to GitHub first:
+On Windows 8, 8.1, Server 2016 and a Windows 10 from before April 2018, PowerShell
+has to be told how to talk to GitHub first. Once tiny is there it updates itself as
+it does anywhere else.
 
 ```powershell
-[Net.ServicePointManager]::SecurityProtocol = 'Tls12'
+[Net.ServicePointManager]::SecurityProtocol = 3072
 irm https://raw.githubusercontent.com/mattsaund/tiny/main/install.ps1 | iex
 ```
 
-On Windows 7 and 8 it is too old to be told. Get the zip with a browser, for
+On Windows 7 it is too old to be told. Get the zip with a browser, for
 [64 bits](https://github.com/mattsaund/tiny/releases/latest/download/tiny-x86_64-win7-windows-msvc.zip)
 or [32](https://github.com/mattsaund/tiny/releases/latest/download/tiny-i686-win7-windows-msvc.zip),
-and put `tiny.exe` wherever you like.
+and put `tiny.exe` wherever you like. The next one goes in its place.
 
 Redox has not all that the installer needs. Unpack
 [this](https://github.com/mattsaund/tiny/releases/latest/download/tiny-x86_64-unknown-redox.tar.gz)
@@ -63,7 +65,8 @@ with `tar xf`, and put `tiny` wherever you like.
 
 ## Terminals
 
-Nothing to set up. tiny looks at the terminal it is in and uses all it has:
+Nothing to set up. tiny looks at the terminal it is in and uses all it has, and on
+a light one code is in a light theme.
 
 | in | it draws with |
 |---|---|
@@ -74,6 +77,9 @@ Nothing to set up. tiny looks at the terminal it is in and uses all it has:
 | the OpenBSD, NetBSD and DragonFly consoles, a VT100, anything without UTF-8 | the VT100's lines or plain ones, and `e` for `é` |
 | a serial line | all of it, after asking how big it is |
 
-Every push is tested on all of these systems and each kind of processor, under 28
-terminal names. A terminal in a pane is there everywhere but on Windows from before
-October 2018, which has none to give.
+Every push is tested on these systems and each kind of processor, under 28 terminal
+names. Windows 7 and 8 are the exception. Their builds are tested on a newer Windows
+that still has their console, and on the real ones by hand.
+
+A terminal in a pane is there everywhere but on Windows from before October 2018,
+which has none to give.

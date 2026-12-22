@@ -1,7 +1,7 @@
 //! What is typed, clicked and pasted, and the window changing size.
 //!
 //! On Windows the system says which key was pressed, and `crossterm` asks it, but
-//! for a few that an older one has to be read more closely for, see `older`.
+//! for a few things that have to be looked at more closely, see `windows`.
 //! Everywhere else a terminal sends bytes, an arrow as three or more of them,
 //! and tiny reads those itself. What they spell is for `decode` to say, and this
 //! is the waiting and the reading.
@@ -27,31 +27,63 @@
 //! is enough to wait [a moment](SOON): too short to notice after Esc, and long
 //! enough for the slowest line. What can only be half of something, as most of a
 //! click is, gets a second.
+//!
+//! # The terminal's colors
+//!
+//! A terminal answers the same way it types, so what it is asked is asked from
+//! here: what is behind the text, and what its dark gray is. Nobody waits for the
+//! answers to these: tiny draws, and draws again if it turns out to matter. A
+//! question everybody answers is asked after them, so that it is known when
+//! nothing more is to come. With an answer still under way when tiny leaves, the
+//! shell would find it typed at its prompt.
+//!
+//! There can be more than one such end to wait for. tmux says that its colors
+//! have changed the first time it is told to say when they do, and is asked again
+//! while it still has the first question to answer. GNU screen has no colors, and
+//! hands the whole question to the terminal around it if it is told to. Where that
+//! may be one that would show it, GNU screen itself is asked. It passes on what is
+//! about its colors, since version 4.7, and answers the rest on the spot.
 
-use std::io;
 use std::time::Duration;
 
-use crossterm::event::Event;
+use crate::config::Question;
 
-use crate::config::Host;
-
-#[cfg(unix)]
+#[cfg_attr(windows, allow(dead_code))]
 mod decode;
 #[cfg(windows)]
-mod older;
+mod windows;
 
 #[cfg(unix)]
-pub use self::unix::{cursor, poll, read, read_as, waiting};
+pub use self::unix::{ask_shades, cursor, hear_out, poll, read, read_as, shades, waiting};
+#[cfg(windows)]
+pub use self::windows::{ask_shades, cursor, hear_out, poll, read, read_as, shades, waiting};
 
-#[cfg(not(unix))]
-pub use self::system::{cursor, poll, read, read_as, waiting};
+/// How a terminal is asked what is behind the text, as much of the rest as it can
+/// be asked, and to say so when any of it changes, which the newest of them do.
+/// What it is itself comes last, see the module docs. On Windows the one that
+/// would say so is not asked to, as it is only listened to until it has answered.
+fn spelled(question: Question) -> String {
+    let (background, dark_gray, kind) = ("\x1b]11;?\x07", "\x1b]4;8;?\x07", "\x1b[c");
+    let changes = if cfg!(unix) { "\x1b[?2031h" } else { "" };
+    match question {
+        Question::Nothing => String::new(),
+        Question::All => format!("{background}{dark_gray}{changes}{kind}"),
+        Question::Around => format!("\x1bP{background}{dark_gray}{kind}\x1b\\"),
+        Question::Tmux => format!("{background}{changes}{kind}"),
+        // Which of the two it is, said more exactly.
+        Question::Screen => format!("{background}\x1b[>c{kind}"),
+    }
+}
+
+/// How long after it was asked an answer is still waited for by a tiny that is
+/// leaving.
+const LAST: Duration = Duration::from_secs(1);
 
 /// How long the rest of a key is waited for, when what there is could be one
 /// already. It is there at once on every system but DragonFly, whose terminals
 /// take it a byte at a time. With the disk busy there, the next byte took longer
 /// than 25 ms about once in a thousand keys, and longer than 100 once in fifteen
 /// thousand. So there it gets as long as Vim gives it everywhere.
-#[cfg_attr(not(unix), allow(dead_code))]
 const SOON: Duration = Duration::from_millis(if cfg!(target_os = "dragonfly") {
     100
 } else {
@@ -62,64 +94,20 @@ const SOON: Duration = Duration::from_millis(if cfg!(target_os = "dragonfly") {
 #[cfg_attr(not(unix), allow(dead_code))]
 const TOGETHER: Duration = Duration::from_millis(25);
 
-/// Where the system itself says what was typed.
-#[cfg(not(unix))]
-mod system {
-    use super::*;
-    use crossterm::event;
-    #[cfg(windows)]
-    use std::sync::atomic::Ordering;
-
-    /// Whether there is an event to read, waiting up to `wait` for one.
-    pub fn poll(wait: Duration) -> io::Result<bool> {
-        #[cfg(windows)]
-        if older::HERE.load(Ordering::Relaxed) {
-            return older::poll(wait);
-        }
-        event::poll(wait)
-    }
-
-    /// The next event.
-    pub fn read() -> io::Result<Event> {
-        #[cfg(windows)]
-        if older::HERE.load(Ordering::Relaxed) {
-            return older::read();
-        }
-        event::read()
-    }
-
-    /// Whether something has been typed that nobody has read.
-    pub fn waiting() -> bool {
-        poll(Duration::ZERO).unwrap_or(false)
-    }
-
-    /// Where the cursor is, its column and its row counted from 0.
-    pub fn cursor() -> Option<(u16, u16)> {
-        crossterm::cursor::position().ok()
-    }
-
-    /// Nothing is spelled here, but not every key is known by the same means.
-    pub fn read_as(_host: Host) {
-        #[cfg(windows)]
-        older::HERE.store(
-            _host.console == Some(crate::config::Console::OldWindows),
-            Ordering::Relaxed,
-        );
-    }
-}
-
 #[cfg(unix)]
 mod unix {
     use super::decode::{ESC, PASTE, PASTED, Said, decode, text, unfinished};
     use super::*;
+    use crate::config::{Host, Shades};
     use std::collections::VecDeque;
     use std::fs::File;
-    use std::io::{IsTerminal, Read, Write};
+    use std::io::{self, IsTerminal, Read, Write};
     use std::os::fd::{AsFd, AsRawFd};
     use std::os::unix::net::UnixStream;
     use std::sync::{Mutex, PoisonError};
     use std::time::Instant;
 
+    use crossterm::event::Event;
     use filedescriptor::{Error, POLLHUP, POLLIN, pollfd};
     use signal_hook::consts::SIGWINCH;
 
@@ -152,9 +140,31 @@ mod unix {
         }
     }
 
-    /// Whether there is an event to read, waiting up to `wait` for one.
+    /// Whether there is an event to read, waiting up to `wait` for one. Not
+    /// that long when the terminal says what its colors are, see [`shades`].
     pub fn poll(wait: Duration) -> io::Result<bool> {
         reader(|r| r.poll(wait))
+    }
+
+    /// Ask the terminal what its colors are, see [`shades`], as far as it can be
+    /// asked.
+    pub fn ask_shades(question: Question) {
+        let _ = reader(|r| {
+            r.question = question;
+            r.ask(&mut io::stdout())
+        });
+    }
+
+    /// What it has said of them since the last time somebody wanted to know, if
+    /// it has.
+    pub fn shades() -> Option<Shades> {
+        reader(|r| Ok(r.shades.take())).ok().flatten()
+    }
+
+    /// Wait for the end of what the terminal was asked, for as long as that can
+    /// still be under way. What is typed meanwhile is lost.
+    pub fn hear_out() {
+        let _ = reader(|r| r.hear_out(&mut io::stdout()));
     }
 
     /// The next event, however long it takes to come.
@@ -227,6 +237,15 @@ mod unix {
         events: VecDeque<Event>,
         /// Where the terminal has said the cursor is.
         cursor: Option<(u16, u16)>,
+        /// What it has said its colors are, until somebody hears of it.
+        shades: Option<Shades>,
+        /// What it can be asked about them, when it last was, and how many ends
+        /// of answers are still to come.
+        question: Question,
+        asked: Option<Instant>,
+        open: u8,
+        /// Whether tiny is on its way out, and has nothing more to ask.
+        leaving: bool,
         /// How large the window was when last looked at, see [`Self::look`].
         #[cfg(target_os = "redox")]
         size: Option<(u16, u16)>,
@@ -248,9 +267,48 @@ mod unix {
                 looked: 0,
                 events: VecDeque::new(),
                 cursor: None,
+                shades: None,
+                question: Question::Nothing,
+                asked: None,
+                open: 0,
+                leaving: false,
                 #[cfg(target_os = "redox")]
                 size: None,
             })
+        }
+
+        fn ask(&mut self, out: &mut impl Write) -> io::Result<()> {
+            out.write_all(spelled(self.question).as_bytes())?;
+            out.flush()?;
+            self.asked = Some(Instant::now());
+            // The one that does not keep to the order has two of them.
+            let ends = 1 + u8::from(self.question == Question::Screen);
+            self.open = self.open.saturating_add(ends);
+            Ok(())
+        }
+
+        /// See the function by the same name. What was asked longer ago has been
+        /// answered or never will be.
+        fn hear_out(&mut self, out: &mut impl Write) -> io::Result<()> {
+            if self.asked.is_none_or(|at| at.elapsed() >= LAST) {
+                return Ok(());
+            }
+            // It may be just about to say that its colors have changed. So that is
+            // called off, and after the answer to one more question there is
+            // nothing.
+            self.leaving = true;
+            out.write_all(b"\x1b[?2031l\x1b[c")?;
+            out.flush()?;
+            self.open = self.open.saturating_add(1);
+            let until = Instant::now() + LAST;
+            while self.open > 0 {
+                let left = until.saturating_duration_since(Instant::now());
+                if left.is_zero() {
+                    break;
+                }
+                self.take_in(left)?;
+            }
+            Ok(())
         }
 
         fn poll(&mut self, wait: Duration) -> io::Result<bool> {
@@ -258,6 +316,9 @@ mod unix {
             loop {
                 if !self.events.is_empty() {
                     return Ok(true);
+                }
+                if self.shades.is_some() {
+                    return Ok(false);
                 }
                 // Something begun is given a while to be finished.
                 let settled = (!self.bytes.is_empty()).then(|| self.came + self.patience());
@@ -315,7 +376,7 @@ mod unix {
                         // what goes on as an arrow does is the rest of one.
                         if self.bytes == [ESC]
                             && self.came.elapsed() > TOGETHER
-                            && !matches!(some[0], b'[' | b'O')
+                            && !matches!(some[0], b'[' | b'O' | b']')
                         {
                             self.settle();
                         }
@@ -408,7 +469,21 @@ mod unix {
             match said {
                 Said::Event(event) => self.events.push_back(event),
                 Said::Cursor(column, row) => self.cursor = Some((column, row)),
-                Said::Nothing => {}
+                Said::Shades(said) => {
+                    if self.question == Question::Screen && said.background.is_some() {
+                        self.open = self.open.saturating_sub(1);
+                    }
+                    self.shades = Some(said.or(self.shades.unwrap_or_default()));
+                }
+                Said::Screen { passes_on } => {
+                    self.shades.get_or_insert_default().screen = true;
+                    if !passes_on {
+                        self.open = self.open.saturating_sub(1);
+                    }
+                }
+                Said::Kind => self.open = self.open.saturating_sub(1),
+                Said::Repainted if !self.leaving => _ = self.ask(&mut io::stdout()),
+                Said::Repainted | Said::Nothing => {}
             }
         }
 
@@ -449,6 +524,7 @@ mod unix {
     #[cfg(test)]
     mod tests {
         use super::*;
+        use crate::config::Rgb;
         use crossterm::event::{
             KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
         };
@@ -603,6 +679,116 @@ mod unix {
             let mut keyboard = typing.join().unwrap();
             keyboard.write_all(b"\x1b[200~half of").unwrap();
             assert_eq!(next(&mut reader), Event::Paste("half of".into()));
+        }
+
+        #[test]
+        fn what_the_colors_are_is_heard_whenever_it_is_said() {
+            let (mut reader, mut terminal) = pair(LONG);
+            let mut asked = Vec::new();
+            let color = |n| Some(Rgb(n, n, n));
+            reader.question = Question::All;
+            reader.ask(&mut asked).unwrap();
+            assert!(asked.starts_with(b"\x1b]11;?"));
+            assert!(asked.ends_with(b"\x1b[c"), "what everybody answers, last");
+            // Between two keys, and a byte at a time.
+            for byte in b"a\x1b]11;rgb:ffff/ffff/ffff\x07b" {
+                terminal.write_all(&[*byte]).unwrap();
+                let _ = reader.poll(Duration::ZERO).unwrap();
+            }
+            assert_eq!(next(&mut reader), key(KeyCode::Char('a')));
+            assert_eq!(next(&mut reader), key(KeyCode::Char('b')));
+            // It wakes whoever is waiting for a key, who may be a while.
+            assert!(!reader.poll(LONG).unwrap());
+            let said = reader.shades.take().unwrap();
+            assert_eq!((said.background, said.dark_gray), (color(255), None));
+            assert!(!reader.poll(Duration::ZERO).unwrap());
+            assert_eq!(reader.open, 1, "there may be more to come");
+            terminal.write_all(b"\x1b[?62c").unwrap();
+            assert!(!reader.poll(Duration::ZERO).unwrap());
+            assert_eq!(reader.open, 0);
+            // Long after, for somebody who has turned the light on.
+            terminal
+                .write_all(b"\x1b]11;rgb:0/0/0\x1b\\\x1b]4;8;rgb:5/5/5\x1b\\")
+                .unwrap();
+            assert!(!reader.poll(LONG).unwrap());
+            let said = reader.shades.unwrap();
+            assert_eq!((said.background, said.dark_gray), (color(0), color(85)));
+        }
+
+        /// What `terminal` is told once tiny leaves, and what is still there to
+        /// read when it has. It answers with `last` after all that `answers` has.
+        fn left_by(question: Question, answers: &[&[u8]], last: &[u8]) -> (Vec<u8>, usize) {
+            let (mut reader, mut terminal) = pair(LONG);
+            reader.question = question;
+            reader.ask(&mut Vec::new()).unwrap();
+            let mut told = Vec::new();
+            std::thread::scope(|s| {
+                s.spawn(|| {
+                    for answer in answers.iter().chain([&last]) {
+                        std::thread::sleep(Duration::from_millis(20));
+                        terminal.write_all(answer).unwrap();
+                    }
+                });
+                reader.hear_out(&mut told).unwrap();
+            });
+            let mut left = 0;
+            while reader.take_in(Duration::ZERO).unwrap() {
+                left += 1;
+            }
+            (told, left)
+        }
+
+        #[test]
+        fn everything_that_was_asked_is_heard_before_tiny_is_gone() {
+            let (color, kind) = (b"\x1b]11;rgb:0/0/0\x07", b"\x1b[?1;2c");
+            let (told, left) = left_by(Question::All, &[color, kind], kind);
+            assert_eq!(told, b"\x1b[?2031l\x1b[c");
+            assert_eq!(left, 0);
+            // tmux, which says that its colors have changed as well. It is not
+            // asked what they are now.
+            let changed = b"\x1b[?997;1n";
+            let (told, left) = left_by(Question::Tmux, &[color, kind, changed], kind);
+            assert_eq!(told, b"\x1b[?2031l\x1b[c");
+            assert_eq!(left, 0);
+            // GNU screen, which is quick to say what it is, and slow with the rest.
+            let screen = b"\x1b[>83;40900;0c";
+            let (_, left) = left_by(Question::Screen, &[screen, kind, kind], color);
+            assert_eq!(left, 0);
+            // What is around it is asked by way of it, and takes longer than it
+            // does itself.
+            let (_, left) = left_by(Question::Around, &[kind, color], kind);
+            assert_eq!(left, 0);
+            // One from before it passed a question on has nothing more to say.
+            let begun = Instant::now();
+            let screen = b"\x1b[>83;40003;0c";
+            let (_, left) = left_by(Question::Screen, &[screen, kind], kind);
+            assert!(left == 0 && begun.elapsed() < LAST);
+        }
+
+        #[test]
+        fn a_question_that_is_asked_again_has_two_ends() {
+            let (mut reader, mut terminal) = pair(LONG);
+            reader.question = Question::Tmux;
+            reader.ask(&mut Vec::new()).unwrap();
+            terminal.write_all(b"\x1b[?997;1n").unwrap();
+            assert!(!reader.poll(Duration::ZERO).unwrap());
+            assert_eq!(reader.open, 2);
+            terminal.write_all(b"\x1b[?1;2c").unwrap();
+            assert!(!reader.poll(Duration::ZERO).unwrap());
+            assert_eq!(reader.open, 1);
+        }
+
+        #[test]
+        fn what_was_asked_long_ago_is_not_waited_for() {
+            let (mut reader, _terminal) = pair(LONG);
+            let mut told = Vec::new();
+            reader.hear_out(&mut told).unwrap();
+            assert!(told.is_empty(), "nothing ever was");
+            reader.ask(&mut Vec::new()).unwrap();
+            reader.asked = Instant::now().checked_sub(LAST);
+            let begun = Instant::now();
+            reader.hear_out(&mut told).unwrap();
+            assert!(told.is_empty() && begun.elapsed() < LAST / 2);
         }
 
         #[test]

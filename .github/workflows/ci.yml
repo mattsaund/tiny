@@ -77,6 +77,18 @@ jobs:
           New-Item HKCU:\Console -Force | Out-Null
           New-ItemProperty HKCU:\Console -Name ForceV2 -Value 0 -PropertyType DWord -Force | Out-Null
 
+      # The newest one opens them in Windows Terminal, and that is not what
+      # `tests/console.rs` is about.
+      - name: Have Windows show its consoles itself
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $startup = 'HKCU:\Console\%%Startup'
+          New-Item $startup -Force | Out-Null
+          foreach ($who in 'DelegationConsole', 'DelegationTerminal') {
+            New-ItemProperty $startup -Name $who -Value '{B23D10C0-E52E-411E-9D5B-C09FDF709C7D}' -Force | Out-Null
+          }
+
       - uses: Swatinem/rust-cache@v2
         with:
           key: ${{ matrix.target }}
@@ -107,6 +119,21 @@ jobs:
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked --all-targets
       - run: cargo build --locked --release
+
+      # Without `curl`, as Windows is from before April 2018. It asks in another way
+      # then, and no test can: none of them asks GitHub anything.
+      - name: Ask for a newer tiny without curl
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          tiny=$PWD/target/$CARGO_BUILD_TARGET/release/tiny.exe
+          for try in 1 2 3; do
+            said=$(PATH=/c/Windows/System32/WindowsPowerShell/v1.0 "$tiny" --update) && break
+            sleep 10
+          done
+          echo "$said"
+          # The second is for a branch that is behind.
+          case $said in *"is the newest"* | *" installed"*) ;; *) exit 1 ;; esac
 
       # The docs are half this codebase and they can break: an intra-doc link
       # to something that has been renamed is a warning, and warnings are easy

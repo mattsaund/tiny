@@ -151,7 +151,7 @@ fn no_is_for_good_and_turns_the_question_off_in_the_file() {
     assert!(!app.config.update_check, "this run has it off");
     assert_eq!(
         fs::read_to_string(&path).unwrap(),
-        "# my settings\nshow_hidden = true\nupdate_check = false  # ask me\n\n[theme]\ntext = \"bold\"\n",
+        "# my settings\nshow_hidden = true\nupdate_check = false # ask me\n\n[theme]\ntext = \"bold\"\n",
         "one line of the file changed, and nothing else"
     );
     assert!(
@@ -203,14 +203,29 @@ fn no_with_nowhere_to_keep_the_answer_says_the_next_start_asks() {
 }
 
 #[test]
-fn a_file_that_cannot_be_read_is_left_as_it_is() {
+fn a_file_that_cannot_be_written_to_is_left_as_it_is() {
     let (td, mut app) = fixture();
-    let path = conf(&mut app, &td, "tab_width = = 4\n");
+    // Nothing after it is anything but more of the list.
+    let endless = "tab_width = 4\nsearch_ignore = [\n  \"target\",\n";
+    let path = conf(&mut app, &td, endless);
     found(&mut app);
     app.poll_update();
     app.on_key(ch('n'));
-    assert_eq!(fs::read_to_string(&path).unwrap(), "tab_width = = 4\n");
+    assert_eq!(fs::read_to_string(&path).unwrap(), endless);
     assert!(app.status.contains("next start asks"), "{}", app.status);
+}
+
+#[test]
+fn a_mistake_in_the_file_does_not_keep_no_out_of_it() {
+    let (td, mut app) = fixture();
+    let path = conf(&mut app, &td, "tab_width = = 4\nborders = false\n");
+    found(&mut app);
+    app.poll_update();
+    app.on_key(ch('n'));
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        "tab_width = = 4\nborders = false\nupdate_check = false\n"
+    );
 }
 
 #[test]
@@ -331,9 +346,12 @@ fn the_button_says_what_it_heard_and_leaves_the_settings_open() {
     assert!(matches!(app.mode, Mode::Settings(_)));
 
     let (_td, mut app) = fixture();
-    pressed_update(&mut app, Answer::Unknown);
+    pressed_update(&mut app, Answer::Unknown("could not reach GitHub".into()));
     app.poll_update();
-    assert!(app.status.contains("could not ask"), "{}", app.status);
+    assert!(
+        app.status
+            .starts_with("could not reach GitHub, this is tiny ")
+    );
     assert!(matches!(app.mode, Mode::Settings(_)));
 }
 

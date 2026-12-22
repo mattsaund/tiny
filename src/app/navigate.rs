@@ -183,7 +183,7 @@ impl App {
             .and_then(|from| toward(from, way, &parts));
         let Some(next) = next else {
             // Toward where the folded browser would be: it comes back.
-            let side = match self.config.tree_side {
+            let side = match self.config.browser_side {
                 Side::Left => Way::Left,
                 Side::Right => Way::Right,
             };

@@ -92,7 +92,7 @@ impl App {
         let Some(shell) = &mut self.term else {
             return false;
         };
-        let news = shell.poll();
+        let news = shell.poll(self.host.shades);
         if shell.done {
             self.term = None;
             if self.focus == Focus::Terminal {

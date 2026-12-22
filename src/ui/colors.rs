@@ -20,6 +20,16 @@
 //! draws faint text at full strength, so there it becomes dark gray; asked
 //! for no color, dark gray has nothing to be, so it becomes faint.
 //!
+//! On white, faint is next to nothing in some terminals: kitty leaves four
+//! tenths of the black. So on a light background it is a gray that can be read.
+//! And of the sixteen colors green, yellow, cyan and every bright one are as
+//! good as white there, so code gets the ones that are not. Nor is dark gray
+//! dark gray everywhere, see [`Shades::gray`](crate::config::Shades::gray).
+//!
+//! Two are left out where a terminal makes something else of them. Italics are
+//! a selection in GNU screen, and in Windows' own console bold is bright, which
+//! on white is paler than the rest.
+//!
 //! # Characters too
 //!
 //! A terminal that reads bytes rather than UTF-8 gets no character past ASCII
@@ -51,10 +61,27 @@ pub(super) fn fit(buf: &mut Buffer, colors: Colors, host: &Host) {
         });
     }
     let faint = host.faint;
-    if matches!(colors, Colors::Truecolor | Colors::Auto) && faint {
+    let light = host.shades.light();
+    let dark_gray = host.shades.gray(colors);
+    // Fainter than the rest, and than what is dark gray already.
+    let grays = light.map(|light| (light.faint(4.5).into(), light.faint(3.0).into()));
+    let windows = matches!(host.console, Some(Console::Windows | Console::OldWindows));
+    let mut lost = Modifier::empty();
+    lost.set(Modifier::ITALIC, !host.italics);
+    lost.set(Modifier::BOLD, windows && light.is_some());
+    if matches!(colors, Colors::Truecolor | Colors::Auto)
+        && faint
+        && grays.is_none()
+        && lost.is_empty()
+    {
         return;
     }
     for cell in &mut buf.content {
+        cell.modifier.remove(lost);
+        // Its themes have the colors in any order, and black may be the white.
+        if windows && light.is_some() && cell.fg == Color::Black && cell.bg == Color::Reset {
+            cell.fg = Color::Reset;
+        }
         if colors == Colors::None {
             if faint && cell.fg == Color::DarkGray {
                 cell.modifier.insert(Modifier::DIM);
@@ -62,10 +89,34 @@ pub(super) fn fit(buf: &mut Buffer, colors: Colors, host: &Host) {
         } else if !faint && cell.modifier.contains(Modifier::DIM) {
             cell.modifier.remove(Modifier::DIM);
             if cell.fg == Color::Reset {
-                cell.fg = Color::DarkGray;
+                cell.fg = dark_gray;
+            }
+        } else if let Some((gray, lighter)) = grays
+            && (cell.fg == Color::Reset || cell.fg == dark_gray)
+            && cell.modifier.contains(Modifier::DIM)
+            && !cell.modifier.contains(Modifier::REVERSED)
+        {
+            cell.modifier.remove(Modifier::DIM);
+            cell.fg = if cell.fg == Color::Reset {
+                gray
+            } else {
+                lighter
+            };
+        }
+        // On a color of its own, or on the text's, it is as dark as it may be.
+        let on_white = light.is_some()
+            && cell.bg == Color::Reset
+            && !cell.modifier.contains(Modifier::REVERSED);
+        let mut color = fit_color(cell.fg, colors);
+        if colors == Colors::Ansi16 && color != cell.fg {
+            if on_white {
+                color = darker(color);
+            }
+            if color == Color::DarkGray {
+                color = dark_gray;
             }
         }
-        cell.fg = fit_color(cell.fg, colors);
+        cell.fg = color;
         cell.bg = fit_color(cell.bg, colors);
         cell.underline_color = fit_color(cell.underline_color, colors);
     }
@@ -205,11 +256,34 @@ fn nearest_16(c: [u8; 3]) -> Color {
     if light { bright } else { plain }
 }
 
+/// The one of the sixteen to have in the place of `color` for text on white, in
+/// any terminal's idea of them: the nearest in hue that is dark by itself.
+fn darker(color: Color) -> Color {
+    match color {
+        Color::LightRed | Color::Yellow | Color::LightYellow => Color::Red,
+        Color::LightMagenta => Color::Magenta,
+        Color::Green | Color::LightGreen | Color::Cyan | Color::LightCyan | Color::LightBlue => {
+            Color::Blue
+        }
+        Color::Gray | Color::White => Color::DarkGray,
+        dark => dark,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::{Rgb, Shades};
     use ratatui::layout::Rect;
     use ratatui::style::Style;
+
+    /// The colors of a terminal with this behind the text.
+    fn behind(color: impl Into<Option<Rgb>>) -> Shades {
+        Shades {
+            background: color.into(),
+            ..Shades::default()
+        }
+    }
 
     #[test]
     fn a_24_bit_color_comes_down_to_the_nearest_of_256() {
@@ -260,6 +334,159 @@ mod tests {
         for (named, rgb) in SIXTEEN {
             assert_eq!(nearest_16(rgb), named, "{named:?}");
         }
+    }
+
+    #[test]
+    fn faint_text_is_a_gray_that_can_be_read_on_white() {
+        let faint = |fg| Style::new().fg(fg).add_modifier(Modifier::DIM);
+        let drawn = |style: Style, colors, background| {
+            let mut buf = Buffer::empty(Rect::new(0, 0, 1, 1));
+            buf.set_string(0, 0, "a", style);
+            let host = Host {
+                shades: behind(background),
+                ..Host::default()
+            };
+            fit(&mut buf, colors, &host);
+            (buf.content[0].fg, buf.content[0].modifier)
+        };
+        let white = Some(Rgb(255, 255, 255));
+        let none = Modifier::empty();
+        let gray = Color::Rgb(117, 117, 117);
+        let (reset, truecolor) = (faint(Color::Reset), Colors::Truecolor);
+        assert_eq!(drawn(reset, truecolor, white), (gray, none));
+        let lighter = Color::Rgb(148, 148, 148);
+        assert_eq!(
+            drawn(faint(Color::DarkGray), truecolor, white),
+            (lighter, none)
+        );
+        let sixteen = drawn(reset, Colors::Ansi16, white);
+        assert_eq!(sixteen, (Color::DarkGray, none));
+        // Everywhere else it is what the terminal makes of it, and so is a color.
+        for background in [None, Some(Rgb(30, 30, 46))] {
+            let kept = (Color::Reset, Modifier::DIM);
+            assert_eq!(drawn(reset, truecolor, background), kept);
+        }
+        let green = drawn(faint(Color::Green), truecolor, white);
+        assert_eq!(green, (Color::Green, Modifier::DIM));
+        let picked = drawn(reset.reversed(), truecolor, white);
+        assert_eq!(picked.1, Modifier::DIM | Modifier::REVERSED);
+    }
+
+    #[test]
+    fn what_cannot_be_read_on_white_is_one_of_the_sixteen_that_can() {
+        let drawn = |style: Style, background| {
+            let mut buf = Buffer::empty(Rect::new(0, 0, 1, 1));
+            buf.set_string(0, 0, "a", style);
+            let host = Host {
+                shades: behind(background),
+                ..Host::default()
+            };
+            fit(&mut buf, Colors::Ansi16, &host);
+            buf.content[0].fg
+        };
+        let white = Some(Rgb(242, 242, 242));
+        // GitHub's light theme: words, texts, numbers, names and tags. And two
+        // from others.
+        for (color, on_white, on_black) in [
+            ([167, 29, 93], Color::Red, Color::Red),
+            ([24, 54, 145], Color::Blue, Color::Blue),
+            ([0, 113, 151], Color::Blue, Color::Cyan),
+            ([121, 93, 163], Color::Blue, Color::LightBlue),
+            ([71, 117, 66], Color::Blue, Color::Green),
+            ([181, 137, 0], Color::Red, Color::Yellow),
+            ([175, 0, 219], Color::Magenta, Color::Magenta),
+        ] {
+            let text = Style::new().fg(Color::Rgb(color[0], color[1], color[2]));
+            assert_eq!(drawn(text, white), on_white, "{color:?} on white");
+            assert_eq!(drawn(text, None), on_black, "{color:?} on black");
+            // Nor where the white is not behind it.
+            let bar = drawn(text.bg(Color::Black), white);
+            assert_eq!(bar, on_black, "{color:?} on a bar");
+        }
+        // One of the sixteen is what somebody asked for.
+        assert_eq!(drawn(Style::new().fg(Color::Green), white), Color::Green);
+    }
+
+    #[test]
+    fn nothing_is_left_in_a_dark_gray_that_is_the_background() {
+        let drawn = |style: Style, colors, faint| {
+            let mut buf = Buffer::empty(Rect::new(0, 0, 1, 1));
+            buf.set_string(0, 0, "a", style);
+            let host = Host {
+                faint,
+                shades: behind(Rgb(0, 43, 54)),
+                ..Host::default()
+            };
+            fit(&mut buf, colors, &host);
+            (buf.content[0].fg, buf.content[0].modifier)
+        };
+        let none = Modifier::empty();
+        // A comment, on a terminal that has it in one of sixteen.
+        let comment = Style::new().fg(Color::Rgb(101, 115, 126));
+        assert_eq!(drawn(comment, Colors::Ansi16, true), (Color::Reset, none));
+        // And faint text, on one that has none.
+        let faint = Style::new().add_modifier(Modifier::DIM);
+        assert_eq!(drawn(faint, Colors::Ansi16, false), (Color::Reset, none));
+        let gray = behind(Rgb(0, 43, 54)).gray(Colors::Truecolor);
+        assert_eq!(drawn(faint, Colors::Truecolor, false), (gray, none));
+        assert_eq!(drawn(faint, Colors::Truecolor, true).1, Modifier::DIM);
+        // A program in the terminal pane that asks for it knows why.
+        let asked = Style::new().fg(Color::DarkGray).bg(Color::DarkGray);
+        for colors in [Colors::Truecolor, Colors::Ansi16] {
+            assert_eq!(drawn(asked, colors, true), (Color::DarkGray, none));
+        }
+    }
+
+    #[test]
+    fn what_a_terminal_makes_something_else_of_is_left_out() {
+        let drawn = |host: Host| {
+            let mut buf = Buffer::empty(Rect::new(0, 0, 1, 1));
+            let all = Modifier::BOLD | Modifier::ITALIC | Modifier::UNDERLINED;
+            buf.set_string(0, 0, "a", Style::new().add_modifier(all));
+            fit(&mut buf, Colors::Truecolor, &host);
+            buf.content[0].modifier
+        };
+        let (bold, underlined) = (Modifier::BOLD, Modifier::UNDERLINED);
+        let modern = Host::default();
+        assert_eq!(drawn(modern), Modifier::ITALIC | bold | underlined);
+        let screen = Host {
+            italics: false,
+            ..modern
+        };
+        assert_eq!(drawn(screen), bold | underlined);
+        for (console, own) in [(Some(Console::Windows), true), (None, false)] {
+            let on = |background| {
+                drawn(Host {
+                    console,
+                    shades: behind(background),
+                    ..screen
+                })
+            };
+            assert_eq!(on(Rgb(12, 12, 12)), bold | underlined, "{console:?}");
+            let white = on(Rgb(242, 242, 242));
+            assert_eq!(white.contains(bold), !own, "{console:?}");
+        }
+    }
+
+    #[test]
+    fn black_is_the_texts_own_color_on_a_white_console_of_windows() {
+        let drawn = |console, background, style| {
+            let mut buf = Buffer::empty(Rect::new(0, 0, 1, 1));
+            buf.set_string(0, 0, "a", style);
+            let host = Host {
+                console,
+                shades: behind(background),
+                ..Host::default()
+            };
+            fit(&mut buf, Colors::Truecolor, &host);
+            buf.content[0].fg
+        };
+        let (white, dark) = (Rgb(242, 242, 242), Rgb(12, 12, 12));
+        let (own, black) = (Some(Console::Windows), Style::new().fg(Color::Black));
+        assert_eq!(drawn(own, white, black), Color::Reset);
+        assert_eq!(drawn(own, white, black.bg(Color::Cyan)), Color::Black);
+        assert_eq!(drawn(own, dark, black), Color::Black);
+        assert_eq!(drawn(None, white, black), Color::Black);
     }
 
     #[test]

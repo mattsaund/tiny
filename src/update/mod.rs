@@ -4,11 +4,11 @@
 //!
 //! A release is a tag on GitHub, and `…/releases/latest` redirects to the
 //! newest one. [`Check::start`] asks for that redirect on a thread of its own
-//! (with `curl`, or whatever the system has instead, see [`fetchers`], so tiny
-//! carries no HTTP or TLS code of its own) and the event loop collects the
-//! answer on its idle tick, the way it collects a git push. Nothing ever waits
-//! on it: offline, behind a firewall, or with nothing to ask with, the answer
-//! is simply that there is nothing newer.
+//! (with `curl`, or whatever the system has instead, see [`fetchers`] and
+//! `windows`, so tiny carries no HTTP or TLS code of its own) and the event
+//! loop collects the answer on its idle tick, the way it collects a git push.
+//! Nothing ever waits on it: offline, behind a firewall, or with nothing to ask
+//! with, the answer is simply that there is nothing newer.
 //!
 //! It asks once per run, and only from a release build with `update_check` on.
 //! A `cargo run` is somebody working on tiny, and should not be nagged about
@@ -42,11 +42,17 @@
 //! and in Termux, on Android, it is the one folder for programs there is. There
 //! the package manager is asked whose it is.
 
+#[cfg(windows)]
+mod windows;
+
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
 use anyhow::{Context, Result, anyhow};
+
+/// What is said when there was no answer.
+const UNREACHABLE: &str = "could not reach GitHub";
 
 /// The version of the tiny that is running.
 pub fn running() -> &'static str {
@@ -115,7 +121,7 @@ fn on_the_books(exe: &Path) -> bool {
             Command::new(ask[0])
                 .args(&ask[1..])
                 .arg(exe)
-                .stdin(std::process::Stdio::null())
+                .stdin(Stdio::null())
                 .output()
                 .is_ok_and(|out| out.status.success() && !out.stdout.is_empty())
         })
@@ -130,6 +136,11 @@ pub const PACKAGED: &str =
 /// that changes `repository` checks its own releases, not these.
 fn repo() -> &'static str {
     env!("CARGO_PKG_REPOSITORY").trim_end_matches('/')
+}
+
+/// The page of the newest release, for a browser and for asking which it is.
+fn newest() -> String {
+    format!("{}/releases/latest", repo())
 }
 
 /// Where the installers are served from: the raw files on `main`.
@@ -151,10 +162,10 @@ pub enum Answer {
     Newer(String),
     /// The one running is the newest.
     Newest,
-    /// GitHub could not be asked: offline, nothing to ask with, or no release
-    /// yet.
-    /// Not the same as "nothing newer", and not to be reported as it.
-    Unknown,
+    /// GitHub could not be asked, and why: offline, nothing to ask with, or no
+    /// release yet. Not the same as "nothing newer", and not to be reported as
+    /// it.
+    Unknown(String),
 }
 
 /// The release check, running somewhere else with its answer still to come.
@@ -174,9 +185,9 @@ impl Check {
                 Answer::Newest
             } else {
                 match latest() {
-                    Some(v) if is_newer(&v, running()) => Answer::Newer(v),
-                    Some(_) => Answer::Newest,
-                    None => Answer::Unknown,
+                    Ok(v) if is_newer(&v, running()) => Answer::Newer(v),
+                    Ok(_) => Answer::Newest,
+                    Err(e) => Answer::Unknown(e.to_string()),
                 }
             };
             // The receiver is gone only if tiny has already quit, and then
@@ -201,7 +212,7 @@ impl Check {
             Ok(found) => Some(found),
             Err(TryRecvError::Empty) => None,
             // A thread that panicked has nothing to report either.
-            Err(TryRecvError::Disconnected) => Some(Answer::Unknown),
+            Err(TryRecvError::Disconnected) => Some(Answer::Unknown(UNREACHABLE.into())),
         }
     }
 }
@@ -238,32 +249,45 @@ fn installed(name: &str) -> bool {
     })
 }
 
-/// The newest released version, without the `v`, or `None` if GitHub could
-/// not be asked or has no release to name.
+/// The newest released version, without the `v`. An error is why there is none
+/// to name, for whoever asked.
+pub fn latest() -> Result<String> {
+    let tag = match fetcher() {
+        Some(fetcher) => ask_with(fetcher),
+        None => Err(anyhow!("there is no curl or wget to ask GitHub with")),
+    };
+    // Not first, as only `curl` goes by what everything else in a terminal goes
+    // by to find its way out, `HTTPS_PROXY`.
+    #[cfg(windows)]
+    let tag = tag.or_else(|_| {
+        windows::leads_to(&newest()).map(|to| to.as_deref().and_then(tag_in).map(str::to_string))
+    });
+    let tag = tag?.ok_or_else(|| anyhow!("there is no release of tiny yet"))?;
+    Ok(tag.trim_start_matches('v').to_string())
+}
+
+/// The tag of the newest release, if there is a release, asked with one of the
+/// [`fetchers`].
 ///
 /// With `curl`, a `HEAD` request: only the redirect is wanted, not the page it
 /// points at. The others cannot say where they were sent, so they fetch what
 /// GitHub says about the release to programs, which names it.
-pub fn latest() -> Option<String> {
-    let fetcher = fetcher()?;
+fn ask_with(fetcher: &[&str]) -> Result<Option<String>> {
     let mut ask = Command::new(fetcher[0]);
     if fetcher[0] == "curl" {
-        ask.args(["-fsSI", "--max-time", "8"])
-            .arg(format!("{}/releases/latest", repo()));
+        ask.args(["-fsSI", "--max-time", "8"]).arg(newest());
     } else {
-        ask.args(&fetcher[1..]).arg(format!(
-            "{}/releases/latest",
-            repo().replacen("https://github.com/", "https://api.github.com/repos/", 1)
-        ));
+        let api = "https://api.github.com/repos/";
+        ask.args(&fetcher[1..])
+            .arg(newest().replacen("https://github.com/", api, 1));
     }
-    let out = ask.stdin(std::process::Stdio::null()).output().ok()?;
-    if !out.status.success() {
-        return None;
+    match ask.stdin(Stdio::null()).output() {
+        Ok(out) if out.status.success() => {
+            let said = String::from_utf8_lossy(&out.stdout);
+            Ok(tag_from_headers(&said).or_else(|| tag_from_json(&said)))
+        }
+        _ => Err(anyhow!(UNREACHABLE)),
     }
-    let said = String::from_utf8_lossy(&out.stdout);
-    tag_from_headers(&said)
-        .or_else(|| tag_from_json(&said))
-        .map(|tag| tag.trim_start_matches('v').to_string())
 }
 
 /// The release GitHub's answer to a program is about: `"tag_name": "v0.4.6"`,
@@ -278,9 +302,6 @@ fn tag_from_json(json: &str) -> Option<String> {
 
 /// The release a `…/releases/latest` redirect points at, from the response
 /// headers.
-///
-/// A repository with no release yet redirects to the release *list* instead,
-/// which has no tag in it, and that is a `None` rather than an error.
 fn tag_from_headers(headers: &str) -> Option<String> {
     let location = headers.lines().find_map(|line| {
         let (name, value) = line.split_once(':')?;
@@ -288,9 +309,17 @@ fn tag_from_headers(headers: &str) -> Option<String> {
             .eq_ignore_ascii_case("location")
             .then(|| value.trim())
     })?;
-    let (_, tag) = location.rsplit_once("/releases/tag/")?;
+    tag_in(location).map(str::to_string)
+}
+
+/// The release the page at `address` is about.
+///
+/// A repository with no release yet redirects to the release *list* instead,
+/// which has no tag in it, and that is a `None` rather than an error.
+fn tag_in(address: &str) -> Option<&str> {
+    let (_, tag) = address.rsplit_once("/releases/tag/")?;
     let tag = tag.trim_end_matches('/');
-    (!tag.is_empty()).then(|| tag.to_string())
+    (!tag.is_empty()).then_some(tag)
 }
 
 /// `0.4.5` as three numbers. A leading `v` is allowed, and anything after a
@@ -343,14 +372,15 @@ pub fn install(version: &str) -> Result<PathBuf> {
         return Ok(exe);
     }
     Err(anyhow!(
-        "the update did not install{}; {} is still {}",
+        "the update did not install{}, {} is still {}. The newest is at {}",
         if status.success() {
             ""
         } else {
-            " (the installer failed; its output is above)"
+            " (the installer failed, and its output is above)"
         },
         exe.display(),
-        now.strip_prefix("tiny ").unwrap_or("unchanged")
+        now.strip_prefix("tiny ").unwrap_or("unchanged"),
+        newest()
     ))
 }
 
@@ -358,12 +388,18 @@ pub fn install(version: &str) -> Result<PathBuf> {
 fn installer() -> Command {
     if cfg!(windows) {
         let mut cmd = Command::new("powershell");
+        // TLS 1.2, which GitHub asks for, by its number, as the oldest of them
+        // may have no name for it: PowerShell does not offer it by itself before
+        // the one in a Windows 10 of 2018.
+        //
         // `exit` hands the installer's verdict to the exit code: it sets
         // `LASTEXITCODE` on failure rather than exiting, because piped
         // through `iex` an exit would close the user's own window.
+        let protocol = "[Net.ServicePointManager]::SecurityProtocol";
         cmd.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command"])
             .arg(format!(
-                "irm {}/install.ps1 | iex; exit $global:LASTEXITCODE",
+                "{protocol} = {protocol} -bor 3072; \
+                 irm {}/install.ps1 | iex; exit $global:LASTEXITCODE",
                 raw()
             ));
         cmd
@@ -406,10 +442,7 @@ pub fn run_cli() -> Result<()> {
         return Ok(());
     }
     println!("tiny {}, asking GitHub for a newer one", running());
-    let Some(latest) = latest() else {
-        println!("no release found (or GitHub could not be reached)");
-        return Ok(());
-    };
+    let latest = latest().map_err(|e| anyhow!("{e}. The newest is at {}", newest()))?;
     if !is_newer(&latest, running()) {
         println!("tiny {} is the newest", running());
         return Ok(());
@@ -455,7 +488,8 @@ mod tests {
 
     #[test]
     fn every_system_has_something_to_fetch_with() {
-        // What each comes with, before anything is installed on it.
+        // What each comes with, before anything is installed on it. An older
+        // Windows has something else, see `windows`.
         for (os, own) in [
             ("macos", "curl"),
             ("windows", "curl"),

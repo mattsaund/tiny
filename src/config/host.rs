@@ -52,13 +52,11 @@
 //! it perfectly well. So where the guess is in doubt, [`Host::ask`] says so,
 //! and `screen` asks the terminal itself.
 
-use serde::{Deserialize, Serialize};
-
+use super::background::{Rgb, Shades};
 use super::glyphs::GlyphSet;
 
 /// The `colors` setting: how many colors tiny draws with.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Colors {
     /// As many as the terminal turns out to have, see [`Host`].
     #[default]
@@ -66,10 +64,8 @@ pub enum Colors {
     /// Any color at all, twenty-four bits of it.
     Truecolor,
     /// The 256 of xterm's palette.
-    #[serde(rename = "256")]
     Ansi256,
     /// The sixteen every color terminal has.
-    #[serde(rename = "16")]
     Ansi16,
     /// None at all. Weight, underline and reverse video still say what
     /// tiny's own colors say, which is how its default look was built.
@@ -104,6 +100,9 @@ impl Colors {
     /// there is no way to ask for a color past the sixteen, it is never more.
     pub fn resolve(self, host: &Host) -> Self {
         match self {
+            Colors::Auto if host.colors == Colors::Truecolor && host.shades.screen => {
+                Colors::Ansi256
+            }
             Colors::Auto => host.colors,
             Colors::Truecolor | Colors::Ansi256 if host.console == Some(Console::OldWindows) => {
                 Colors::Ansi16
@@ -122,6 +121,10 @@ pub struct Host {
     pub colors: Colors,
     /// Whether it draws faint text fainter than the rest.
     pub faint: bool,
+    /// Whether italics are that. GNU screen shows them the way a selection is,
+    /// as terminals did before there were any. So does tmux where it calls
+    /// itself `screen`, for whoever counts on it.
+    pub italics: bool,
     /// Whether it reads UTF-8. One that does not takes every byte for a
     /// character, so what is past ASCII has to be said in ASCII, or in the
     /// VT100's own lines, see [`crate::text::ascii`].
@@ -130,6 +133,10 @@ pub struct Host {
     pub console: Option<Console>,
     /// Whether `utf8` is in doubt, and worth asking the terminal about.
     pub ask: bool,
+    /// What it can be asked about its colors.
+    pub question: Question,
+    /// What is known of them.
+    pub shades: Shades,
 }
 
 impl Default for Host {
@@ -140,11 +147,35 @@ impl Default for Host {
             characters: GlyphSet::Unicode,
             colors: Colors::Truecolor,
             faint: true,
+            italics: true,
             utf8: true,
             console: None,
             ask: false,
+            question: Question::Nothing,
+            shades: Shades::default(),
         }
     }
+}
+
+/// What a terminal can be asked about its colors, see `input`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Question {
+    /// Nothing. It is a console, or one that would show the question.
+    Nothing,
+    /// All there is to ask. A program on a desktop, which says so or takes no
+    /// notice.
+    All,
+    /// The same, of the program on a desktop that is around GNU screen, which hands
+    /// it what is meant for it.
+    Around,
+    /// What is behind the text, which tmux knows. For the rest it has to ask the
+    /// terminal around it, and where that has no answer, tmux holds back all it
+    /// is asked after that for up to three seconds.
+    Tmux,
+    /// The same, and what it is itself: GNU screen with who knows what around it, or
+    /// tmux under its name. GNU screen passes the question on, and what comes after
+    /// that it answers itself, and sooner.
+    Screen,
 }
 
 /// A screen the system draws itself, rather than a program on a desktop.
@@ -390,26 +421,38 @@ impl Host {
             #[cfg(not(windows))]
             sixteen: false,
         });
-        // Inside tmux on a console, the characters and the colors are still
-        // that console's. tmux brings down what it is given, but not well: a
-        // dark gray out of 256 becomes black on black, and a character there
-        // is no way to show, a `_`.
+        // Windows' own console says what is behind the text without being asked.
+        // It does so in any other terminal as well, and there it is not true.
+        #[cfg(windows)]
+        if let Some(console) = host.console {
+            let escapes = console == Console::Windows;
+            host.shades = crate::screen::shades(escapes).unwrap_or(host.shades);
+        }
         if let Some((term, device)) = around_tmux()
             && let Some(console) = Console::find(os, &term, &device)
         {
-            host.characters = GlyphSet::Console;
-            if matches!(console, Console::Wscons | Console::Syscons) {
-                host.utf8 = false;
-                host.characters = GlyphSet::Vt100;
-            }
+            host.draw_through(console);
             if has_no_lines(&device) {
                 host.characters = GlyphSet::Ascii;
             }
-            if host.colors != Colors::None {
-                host.colors = Colors::Ansi16;
-            }
         }
         host
+    }
+
+    /// Inside tmux or GNU screen on a console, the characters and the colors are
+    /// still that console's. tmux brings down what it is given, but not well: a
+    /// dark gray out of 256 becomes black on black, and a character there is no
+    /// way to show, a `_`.
+    fn draw_through(&mut self, console: Console) {
+        self.characters = GlyphSet::Console;
+        if matches!(console, Console::Wscons | Console::Syscons) {
+            self.utf8 = false;
+            self.characters = GlyphSet::Vt100;
+        }
+        if self.colors != Colors::None {
+            self.colors = Colors::Ansi16;
+        }
+        self.question = Question::Nothing;
     }
 
     /// The rules, with everything they go by passed in, so every terminal can
@@ -440,6 +483,17 @@ impl Host {
         let says_truecolor = env("COLORTERM")
             .is_some_and(|c| matches!(c.to_ascii_lowercase().as_str(), "truecolor" | "24bit"))
             || term.ends_with("-direct");
+        // GNU screen has the variables of the terminal around it, and not its
+        // colors. It takes one that is none of the 256 for something else, or
+        // leaves it out. What it sets itself stays behind over ssh, where it
+        // says what it is when it is asked.
+        let screen = term.starts_with("screen");
+        // tmux goes by any name it is told to, so by all of these too.
+        let tmux = env("TMUX").is_some() && env("STY").is_none();
+        // The name of the terminal around GNU screen, which it puts after its own
+        // if the two together are a name the system knows.
+        let around = term.strip_prefix("screen.").filter(|_| !tmux);
+        let gnu_screen = screen && (env("STY").is_some() || around.is_some());
         // The console Windows opens on its own, around Command Prompt or
         // PowerShell when nothing else is: anything else says what it is
         // (Windows Terminal, VS Code, mintty, ConEmu).
@@ -451,6 +505,16 @@ impl Host {
         } else {
             Console::find(signs.os, &term, signs.device)
         };
+        // Of the terminals on Windows only this one is worth asking anything, as
+        // what others say does not get through to tiny. Those started from it
+        // have its variable too, and one of their own. It says nothing where it
+        // opens in place of Windows' own console, and passes for that.
+        let windows_terminal = env("WT_SESSION").is_some()
+            && program.is_empty()
+            && env("ConEmuANSI").is_none()
+            && !MODERN_VARIABLES
+                .iter()
+                .any(|var| *var != "WT_SESSION" && env(var).is_some());
         // The hardware terminals, `vt52` to `vt520`, with or without a `-w`
         // for the wide ones.
         let hardware = term
@@ -464,7 +528,11 @@ impl Host {
         } else if console == Some(Console::OldWindows) {
             Colors::Ansi16
         } else if says_truecolor || modern {
-            Colors::Truecolor
+            if gnu_screen {
+                Colors::Ansi256
+            } else {
+                Colors::Truecolor
+            }
         } else if matches!(
             console,
             Some(Console::Linux | Console::FreeBsd | Console::Wscons | Console::Syscons)
@@ -516,8 +584,8 @@ impl Host {
         let utf8 = signs.utf8.unwrap_or(guess);
         // GNU screen reads UTF-8 only where it was started in a locale that
         // does, or told to, and these others have it as a setting.
-        let depends = locale.is_none()
-            && (term.starts_with("screen") || matches!(term.as_str(), "xterm" | "rxvt" | "putty"));
+        let depends =
+            locale.is_none() && (screen || matches!(term.as_str(), "xterm" | "rxvt" | "putty"));
         // Not a terminal that would not answer, or would not know the
         // question for one, nor one that has already said what it is.
         let ask = signs.utf8.is_none()
@@ -549,15 +617,59 @@ impl Host {
             GlyphSet::Unicode
         };
 
-        Self {
+        // Not one that draws in no color, which has no use for it, nor one that
+        // would show the question.
+        let asked = colors != Colors::None
+            && if windows {
+                windows_terminal || console == Some(Console::Windows)
+            } else {
+                console.is_none() && !old && !named(&["eterm", "emacs", "cygwin", "hurd"])
+            };
+        let desktops = [
+            "xterm", "konsole", "gnome", "vte", "mlterm", "rxvt", "putty",
+        ];
+        let question = if !asked {
+            Question::Nothing
+        } else if windows {
+            // Whatever the names say, that is what is between them and tiny.
+            Question::All
+        } else if around.is_some_and(|name| desktops.iter().any(|n| name.starts_with(n))) {
+            Question::Around
+        } else if screen && !tmux {
+            Question::Screen
+        } else if term.starts_with("tmux") || env("TMUX").is_some() {
+            Question::Tmux
+        } else {
+            Question::All
+        };
+
+        let mut host = Self {
             characters,
             colors,
             // Every other console draws faint text at full strength.
             faint: matches!(console, None | Some(Console::Linux)),
+            // tmux has them as they are by a name like `screen.xterm`.
+            italics: !screen || (tmux && term.starts_with("screen.")),
             utf8,
             console,
             ask,
+            question,
+            // Two or three numbers, of which the last is the one of the sixteen
+            // colors it has for a background: "0;15" is black on white. Which
+            // white is another matter, so all it says is dark or light, and
+            // one that says dark says no more than would be thought anyway.
+            shades: Shades {
+                background: env("COLORFGBG")
+                    .and_then(|colors| colors.rsplit(';').next()?.parse::<u8>().ok())
+                    .filter(|n| matches!(n, 7 | 9..=15))
+                    .map(|_| Rgb(255, 255, 255)),
+                ..Shades::default()
+            },
+        };
+        if let Some(console) = around.and_then(|name| Console::find(signs.os, name, "")) {
+            host.draw_through(console);
         }
+        host
     }
 }
 
@@ -605,10 +717,18 @@ mod tests {
             &[("TERM", "xterm-256color"), ("TERM_PROGRAM", "zed")],
             &[("TERM", "wezterm"), ("WEZTERM_PANE", "0")],
         ] {
-            assert_eq!(host(vars, false), Host::default(), "{vars:?}");
+            let modern = Host {
+                question: Question::All,
+                ..Host::default()
+            };
+            assert_eq!(host(vars, false), modern, "{vars:?}");
         }
         // Windows Terminal, around Command Prompt or anything else.
-        assert_eq!(host(&[("WT_SESSION", "1d3c")], true), Host::default());
+        let modern = Host {
+            question: Question::All,
+            ..Host::default()
+        };
+        assert_eq!(host(&[("WT_SESSION", "1d3c")], true), modern);
     }
 
     #[test]
@@ -683,9 +803,12 @@ mod tests {
                 characters: GlyphSet::Console,
                 colors: Colors::Ansi16,
                 faint: true,
+                italics: true,
                 utf8: true,
                 console: Some(Console::Linux),
                 ask: false,
+                question: Question::Nothing,
+                shades: Shades::default(),
             }
         );
         for term in ["xterm", "xterm-16color", "eterm-color"] {
@@ -709,9 +832,12 @@ mod tests {
                 characters: GlyphSet::Console,
                 colors: Colors::Ansi16,
                 faint: false,
+                italics: true,
                 utf8: true,
                 console: Some(Console::FreeBsd),
                 ask: false,
+                question: Question::Nothing,
+                shades: Shades::default(),
             }
         );
         for (os, device, term) in [
@@ -780,9 +906,12 @@ mod tests {
                     characters: GlyphSet::Ascii,
                     colors: Colors::Ansi16,
                     faint: false,
+                    italics: true,
                     utf8: false,
                     console: Some(Console::Syscons),
                     ask: false,
+                    question: Question::Nothing,
+                    shades: Shades::default(),
                 },
                 "{os} {device} {term}"
             );
@@ -796,9 +925,12 @@ mod tests {
                 characters: GlyphSet::Console,
                 colors: Colors::Ansi16,
                 faint: false,
+                italics: true,
                 utf8: true,
                 console: Some(Console::Sun),
                 ask: false,
+                question: Question::Nothing,
+                shades: Shades::default(),
             }
         );
         assert!(!here.takes_messages());
@@ -816,6 +948,143 @@ mod tests {
     }
 
     #[test]
+    fn gnu_screen_has_256_colors_whatever_is_around_it() {
+        let truecolor = ("COLORTERM", "truecolor");
+        let sty = ("STY", "2042.pts-1.here");
+        for around in [truecolor, ("KONSOLE_VERSION", "251203")] {
+            for vars in [
+                &[("TERM", "screen.xterm-256color"), sty, around][..],
+                &[("TERM", "screen-256color"), sty, around],
+                &[("TERM", "screen"), sty, around],
+                &[("TERM", "screen.xterm-256color"), around],
+            ] {
+                let h = host(vars, false);
+                assert_eq!(h.colors, Colors::Ansi256, "{vars:?}");
+            }
+        }
+        // With nothing said about more of them it is what the name says.
+        let h = host(&[("TERM", "screen"), sty], false);
+        assert_eq!(h.colors, Colors::Ansi16);
+        // tmux has them all, by that name too. So have those started from it.
+        for vars in [
+            [
+                ("TERM", "screen-256color"),
+                ("TMUX", "/tmp/tmux-0/default,1,0"),
+            ],
+            [
+                ("TERM", "screen.xterm-256color"),
+                ("TMUX", "/tmp/tmux-0/default,1,0"),
+            ],
+            [("TERM", "xterm-kitty"), sty],
+        ] {
+            let h = host(&[vars[0], vars[1], truecolor], false);
+            assert_eq!(h.colors, Colors::Truecolor, "{vars:?}");
+        }
+        // At the far end of ssh it has to say so itself.
+        let mut far = host(&[("TERM", "screen-256color"), truecolor], false);
+        assert_eq!(Colors::Auto.resolve(&far), Colors::Truecolor);
+        far.shades.screen = true;
+        assert_eq!(Colors::Auto.resolve(&far), Colors::Ansi256);
+        // And version 5 can be told to show them all, which it does not say.
+        assert_eq!(Colors::Truecolor.resolve(&far), Colors::Truecolor);
+        far.colors = Colors::Ansi16;
+        assert_eq!(Colors::Auto.resolve(&far), Colors::Ansi16);
+    }
+
+    #[test]
+    fn gnu_screen_on_a_console_has_what_that_has() {
+        let h = host(&[("TERM", "screen.linux"), ("LANG", "en_US.UTF-8")], false);
+        assert_eq!(h.characters, GlyphSet::Console);
+        assert_eq!(h.colors, Colors::Ansi16);
+        assert_eq!(h.question, Question::Nothing);
+        let h = host(&[("TERM", "screen.xterm-256color")], false);
+        assert_eq!(h.characters, GlyphSet::Unicode);
+    }
+
+    #[test]
+    fn italics_are_a_selection_in_whatever_calls_itself_screen() {
+        for (term, italics) in [
+            ("screen", false),
+            ("screen-256color", false),
+            ("screen.xterm-256color", false),
+            ("tmux-256color", true),
+            ("xterm-256color", true),
+        ] {
+            let vars = [("TERM", term), ("COLORTERM", "truecolor")];
+            assert_eq!(host(&vars, false).italics, italics, "{term}");
+        }
+        // Not in tmux by a longer name than those two.
+        let vars = [
+            ("TERM", "screen.xterm-256color"),
+            ("TMUX", "/tmp/tmux-0/default,1,0"),
+        ];
+        assert!(host(&vars, false).italics);
+    }
+
+    #[test]
+    fn a_terminal_on_a_desktop_is_asked_what_is_behind_the_text() {
+        use Question::{All, Around, Nothing, Screen, Tmux};
+        for (term, asked) in [
+            ("xterm-256color", All),
+            ("xterm", All),
+            ("xterm-kitty", All),
+            ("rxvt-unicode-256color", All),
+            ("something-new", All),
+            ("tmux-256color", Tmux),
+            ("screen", Screen),
+            ("screen-256color", Screen),
+            ("screen.xterm-256color", Around),
+            ("screen.konsole", Around),
+            // Hardware, and a name nobody has heard of.
+            ("screen.minitel1b", Screen),
+            ("screen.something-new", Screen),
+            // Drawn in no color, or not known to keep a question to itself.
+            ("vt220", Nothing),
+            ("dumb", Nothing),
+            ("ansi", Nothing),
+            ("eterm-color", Nothing),
+            ("cygwin", Nothing),
+            ("hurd", Nothing),
+            ("linux", Nothing),
+        ] {
+            assert_eq!(host(&[("TERM", term)], false).question, asked, "{term}");
+        }
+        let none = [("TERM", "xterm-256color"), ("NO_COLOR", "1")];
+        assert_eq!(host(&none, false).question, Nothing);
+        // Two that can go by the same name, and by another's.
+        let [tmux, sty] = [("TMUX", "/tmp/tmux-0/default,1,0"), ("STY", "1.pts-0")];
+        for (vars, asked) in [
+            (&[("TERM", "screen-256color"), tmux][..], Tmux),
+            (&[("TERM", "screen.xterm-256color"), tmux], Tmux),
+            (&[("TERM", "xterm-256color"), tmux], Tmux),
+            (&[("TERM", "screen"), sty], Screen),
+            (&[("TERM", "screen.xterm-256color"), sty], Around),
+            (&[("TERM", "screen-256color"), tmux, sty], Screen),
+            (&[("TERM", "tmux-256color"), tmux, sty], Tmux),
+        ] {
+            assert_eq!(host(vars, false).question, asked, "{vars:?}");
+        }
+    }
+
+    #[test]
+    fn a_terminal_that_says_its_colors_by_number_says_dark_or_light() {
+        for (says, light) in [
+            ("0;15", true),
+            ("0;default;15", true),
+            ("12;7", true),
+            ("15;0", false),
+            ("7;8", false),
+            ("15;default", false),
+            ("default;default", false),
+            ("", false),
+        ] {
+            let vars = [("TERM", "rxvt"), ("COLORFGBG", says)];
+            let shades = host(&vars, false).shades;
+            assert_eq!(shades.light().is_some(), light, "{says}");
+        }
+    }
+
+    #[test]
     fn windows_own_console_gets_box_lines_every_color_and_no_faint() {
         // Command Prompt or PowerShell in the window Windows opens for them.
         assert_eq!(
@@ -824,9 +1093,13 @@ mod tests {
                 characters: GlyphSet::Console,
                 colors: Colors::Truecolor,
                 faint: false,
+                italics: true,
                 utf8: true,
                 console: Some(Console::Windows),
                 ask: false,
+                // For when it is Windows Terminal after all.
+                question: Question::All,
+                shades: Shades::default(),
             }
         );
         // Anything that says what it is draws everything.
@@ -839,7 +1112,17 @@ mod tests {
             let h = host(vars, true);
             assert_eq!(h.characters, GlyphSet::Unicode, "{vars:?}");
             assert!(h.faint, "{vars:?}");
+            let asked = match vars[0].0 {
+                "WT_SESSION" => Question::All,
+                _ => Question::Nothing,
+            };
+            assert_eq!(h.question, asked, "{vars:?}");
         }
+        // And one started from Windows Terminal is still itself.
+        let vars = [("WT_SESSION", "1d3c"), ("TERM_PROGRAM", "vscode")];
+        assert_eq!(host(&vars, true).question, Question::Nothing);
+        let git_bash = [("WT_SESSION", "1d3c"), ("TERM", "xterm-256color")];
+        assert_eq!(host(&git_bash, true).question, Question::All);
     }
 
     #[test]
@@ -862,9 +1145,12 @@ mod tests {
             characters: GlyphSet::Console,
             colors: Colors::Ansi16,
             faint: false,
+            italics: true,
             utf8: true,
             console: Some(Console::OldWindows),
             ask: false,
+            question: Question::Nothing,
+            shades: Shades::default(),
         };
         // Windows 7 and 8, and Windows 10 in its first two years, which read
         // some of them and had no more colors.

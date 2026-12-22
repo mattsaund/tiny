@@ -21,7 +21,7 @@ fn opens_with_the_project_tree_and_a_preview() {
 #[test]
 fn the_tree_can_be_moved_to_the_right_hand_side() {
     let cfg = Config {
-        tree_side: Side::Right,
+        browser_side: Side::Right,
         ..Config::default()
     };
     let (_td, mut app) = fixture_with(cfg);

@@ -423,9 +423,8 @@ pub struct App {
 /// The palette `config` draws with in a terminal that can show what `host`
 /// says: its theme, in the characters and colors the settings come to there.
 fn palette_for(config: &Config, host: &Host) -> Palette {
-    Palette::from_theme(&config.theme)
+    Palette::on(&config.theme, host.shades, config.colors.resolve(host))
         .with_glyphs(config.glyphs.resolve(host))
-        .with_colors(config.colors.resolve(host))
 }
 
 impl App {
@@ -443,13 +442,13 @@ impl App {
         if !root.is_dir() {
             return Err(anyhow!("{} is not a directory", root.display()));
         }
-        let (highlighter, theme_warning) = Highlighter::with_theme(&config.syntax_theme);
         let keyboard = Keyboard::default();
-        let (keymap, keys_warning) = Keymap::new(&config.keys, keyboard);
+        let keymap = Keymap::new(&config.keys, keyboard);
         let tree = Tree::new(root, config.hidden_files);
         let rows = tree.flatten();
         let host = Host::default();
         let palette = palette_for(&config, &host);
+        let highlighter = Highlighter::with_theme(config.syntax_theme, host.shades.background);
 
         let opening = if target.created {
             format!("created the folder {}", display_name(&target.root))
@@ -508,10 +507,7 @@ impl App {
             config_path: None,
             block_rows: Default::default(),
             focus_before_hide: (Focus::Tree, true),
-            status: warning
-                .or(keys_warning)
-                .or(theme_warning)
-                .unwrap_or(opening),
+            status: warning.unwrap_or(opening),
             should_quit: false,
             last_edit_height: 20,
             last_tree_height: 20,
@@ -678,7 +674,9 @@ impl App {
     /// Move the cursor to a path and start editing it. A path outside the
     /// project is reported rather than opened, since the tree has nowhere to
     /// put it.
-    pub fn open_path(&mut self, path: &Path) {
+    ///
+    /// Says whether it is now the file being edited.
+    pub fn open_path(&mut self, path: &Path) -> bool {
         if self.reveal(path) {
             if matches!(self.preview, Preview::Buffer { .. }) {
                 self.focus_editor();
@@ -687,6 +685,7 @@ impl App {
         } else {
             self.status = format!("{} is not in this project", display_name(path));
         }
+        matches!(&self.preview, Preview::Buffer { path: open, .. } if open == path)
     }
 
     fn search_opts(&self) -> search::Opts {

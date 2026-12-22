@@ -3,6 +3,58 @@
 Each version is a `v` tag, with ready-made binaries on its
 [release page](https://github.com/mattsaund/tiny/releases).
 
+## 0.9.7 - 2026-12-22
+
+Code that can be read on a light terminal, older Windows that updates itself, and a
+last look at every setting and every plugin call before 1.0.
+[All the settings and keys](docs/settings.md) and
+[all a plugin can do](docs/plugins.md) have a page each now.
+
+- **Light terminals.** The colors of code were made for a dark screen, and on white
+  most of them were hardly there. tiny asks the terminal what is behind the text
+  now, and on a light one code is in GitHub's light colors. Faint text, bars and
+  git's yellow and green are darker there as well. A terminal that turns light or
+  dark while tiny is open takes it along. This works in most terminals on Linux,
+  macOS and the BSDs, inside GNU screen and tmux 3.4 and newer as well, in Windows
+  Terminal from 1.22 on, and in Windows' own console. A color you have set stays
+  what you set it to.
+- **Solarized.** Its dark half has the background where others have dark gray, and
+  that is what tiny drew line numbers, borders and titles in. Nobody could see them.
+  tiny asks for that color too, and has a gray of its own where it is of no use.
+- **Updating on older Windows.** Windows 8, 8.1, Server 2016 and a Windows 10 from
+  before April 2018 have no `curl`, so tiny never learned of a newer one there, let
+  alone got it. It has Windows do both now. To get this one, use the
+  [install line](docs/everywhere.md#installing-it) once more. Windows 7 does not
+  trust GitHub's certificate, so there it stays a matter for a browser, and tiny
+  says so.
+- **`tiny.conf`.** One mistake in it used to cost all of it, and saving from tiny then
+  wrote everything back as it ships. A mistake costs the line it is in now, and tiny
+  says which. Saving changes only the lines that are different, so your comments
+  stay. Words can go without quotes, and `on` and `off` are read too.
+- **Settings that did something else than they said.** Changed in tiny,
+  `search_ignore` lost the dots in front of its folders and `.git` was searched. A
+  key you had chosen could still do what it shipped with. It is yours now, and what
+  had it before gives it up.
+- **Names.** `tree_side` is `browser_side` now, and under `[keys]` `tree.hidden` is
+  `hidden_files` and `source.open` is `edit`. The code themes have names that can be
+  typed, like `github-light` and `ocean-dark`. The old names are still read.
+  `default_root` is gone, as all it did was say what your home folder is.
+- **Plugins.** What a plugin changes in a file as you save it is saved with it, where
+  it used to leave the file unsaved. With several of those each works on what the
+  one before made of it, where only the last one counted. `tiny.get` reads a
+  setting. `print` says something at the bottom left and no longer writes across the
+  screen. All that a plugin changes at once is one step for undo.
+- **In some terminals.** GNU screen has 256 colors, whatever the terminal around it
+  has, and in one with more of them code and line numbers could hardly be seen. It
+  also shows italics as if they were selected, so comments were gray blocks. With
+  only 16 colors, text on white is in those that can be read there. Bold text on a
+  white Windows console was gray, and after a `color f0` in it tiny was black where
+  there was text and white where there was none.
+- **`tiny --update`** ends with an error when it cannot reach GitHub, for scripts to
+  go by. It used to say so and end as if all was well.
+- The [third-party notices](THIRD-PARTY-NOTICES.md) left out a library that only the
+  build for Redox has in it. Every build is checked for that now.
+
 ## 0.9.6 - 2026-12-20
 
 The rest of the systems: Windows 7 and 8, Solaris, Haiku, GNU/Hurd and Redox, and
@@ -23,6 +75,8 @@ on all of them.
   Deskbar's menu.
 - **DragonFly BSD and illumos** no longer have to build tiny first. FreeBSD 13,
   NetBSD 9 and MidnightBSD get the build for the newer ones, which runs there.
+  NetBSD 9 needs `curl` and its certificates
+  [before it can fetch it](docs/everywhere.md#installing-it).
 - **Linux in Windows (WSL).** What you copy goes to Windows' clipboard, and what is
   there can be pasted. Links and pictures open in Windows' programs, and `Ctrl+N`
   opens another window. Nothing has to be installed for any of it.

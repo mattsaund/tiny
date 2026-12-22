@@ -56,7 +56,7 @@ fn code_style(code: Code, pal: &Palette) -> Style {
         Code::Untracked => Color::Blue,
         Code::Conflict => Color::LightRed,
     };
-    pal.text.fg(color).add_modifier(Modifier::BOLD)
+    pal.text.fg(pal.text_in(color)).add_modifier(Modifier::BOLD)
 }
 
 pub(super) fn draw_source(f: &mut Frame, app: &mut App, area: Rect) {
@@ -695,9 +695,12 @@ fn diff_line(
         (LineKind::Changed, true) => {
             Span::styled("- ", pal.text.fg(Color::Red).add_modifier(Modifier::BOLD))
         }
-        (LineKind::Changed, false) => {
-            Span::styled("+ ", pal.text.fg(Color::Green).add_modifier(Modifier::BOLD))
-        }
+        (LineKind::Changed, false) => Span::styled(
+            "+ ",
+            pal.text
+                .fg(pal.text_in(Color::Green))
+                .add_modifier(Modifier::BOLD),
+        ),
         _ => Span::styled("  ", pal.dim),
     };
     let mut spans = vec![gutter];

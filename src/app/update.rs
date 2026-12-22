@@ -71,11 +71,8 @@ impl App {
                     changed = true;
                 }
                 // Not "the newest": nobody could be asked.
-                update::Answer::Unknown if asked_for => {
-                    self.status = format!(
-                        "could not ask GitHub (offline, or no curl?); this is tiny {}",
-                        update::running()
-                    );
+                update::Answer::Unknown(why) if asked_for => {
+                    self.status = format!("{why}, this is tiny {}", update::running());
                     changed = true;
                 }
                 _ => {}
