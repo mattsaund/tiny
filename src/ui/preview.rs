@@ -234,13 +234,15 @@ pub(super) fn draw_pane(
             f.render_widget(Paragraph::new(lines), inner);
         }
         Preview::Binary { path, size, kind } => {
+            // What is no file has no size.
+            let what = match size {
+                0 => kind,
+                size => format!("{kind}, {}", exact_size(size)),
+            };
             let lines = vec![
                 Line::from(Span::styled(label(&path), pal.heading)),
                 Line::from(""),
-                Line::from(Span::styled(
-                    format!("{kind}, {}", exact_size(size)),
-                    pal.text,
-                )),
+                Line::from(Span::styled(what, pal.text)),
                 Line::from(""),
                 Line::from(Span::styled(
                     "not a text file, nothing to edit here",

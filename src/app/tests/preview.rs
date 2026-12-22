@@ -558,3 +558,75 @@ fn a_tab_between_words_is_a_gap_not_a_join() {
     assert!(out.contains("alpha   bravo"), "to the next stop:\n{out}");
     assert!(!out.contains("alphabravo"), "never joined:\n{out}");
 }
+
+/// A pipe, a socket or a device looks like a file to a program that asks no
+/// further, and reading one is waiting for somebody to write to it.
+#[cfg(unix)]
+#[test]
+fn a_pipe_in_the_project_is_named_and_never_waited_for() {
+    let (done, waiting) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        among_pipes();
+        done.send(())
+    });
+    let ended = waiting.recv_timeout(std::time::Duration::from_secs(120));
+    assert_eq!(
+        ended,
+        Ok(()),
+        "it waits at a pipe, or failed as it says above"
+    );
+}
+
+#[cfg(unix)]
+fn among_pipes() {
+    let (td, mut app) = fixture();
+    fs::create_dir(td.path().join("run")).unwrap();
+    let pipe = |name: &str| {
+        let made = std::process::Command::new("mkfifo")
+            .arg(td.path().join(name))
+            .status();
+        made.is_ok_and(|done| done.success())
+    };
+    if !pipe("run/events") || !pipe("picture.png") {
+        eprintln!("no pipes here, so this was not tested");
+        return;
+    }
+    command(&mut app, "reload");
+    for name in ["events", "picture.png"] {
+        select(&mut app, name);
+        let out = joined(&mut app);
+        assert!(out.contains("named pipe"), "{name}:\n{out}");
+        assert!(!out.contains("named pipe, 0"), "it has no size:\n{out}");
+        app.on_key(k(KeyCode::Enter));
+        assert_eq!(app.status, "named pipe, not editable");
+    }
+
+    // Found by its name, and passed over when it comes to what is in the files.
+    type_search(&mut app, "widget");
+    assert!(joined(&mut app).contains("hello widget"));
+    app.on_key(k(KeyCode::Esc));
+    type_search(&mut app, "events");
+    assert!(joined(&mut app).contains("run/events"));
+    app.on_key(k(KeyCode::Esc));
+
+    command(&mut app, "copy run to walk");
+    assert_eq!(app.status, "copied run to walk, one special file left out");
+    assert!(td.path().join("walk").is_dir());
+    command(&mut app, "copy picture.png to other.png");
+    assert_eq!(
+        app.status,
+        "cannot copy picture.png to other.png: it is a named pipe"
+    );
+    assert!(!td.path().join("other.png").exists());
+
+    // One that takes the place of a file that is open does not take what was
+    // typed, either.
+    select(&mut app, "main.py");
+    app.on_key(k(KeyCode::Enter));
+    type_str(&mut app, "x");
+    fs::remove_file(td.path().join("src/main.py")).unwrap();
+    assert!(pipe("src/main.py"));
+    app.on_key(ctrl('s'));
+    assert_eq!(app.status, "save failed: it is a named pipe now");
+    assert!(app.active_buffer().unwrap().dirty);
+}

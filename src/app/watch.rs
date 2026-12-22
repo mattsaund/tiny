@@ -60,8 +60,11 @@
 
 use std::collections::HashMap;
 use std::fs;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
+
+use crate::files;
 
 use super::App;
 use super::mode::Focus;
@@ -274,23 +277,23 @@ impl App {
     pub(super) fn take_on_disk(&mut self, path: &Path) -> bool {
         let name = display_name(path);
         let dirty = self.is_dirty(path);
-        let fresh = match fs::metadata(path) {
-            // Grown past what the editor opens (a log left open, say), and so
-            // not read whole on every tick: classified afresh, like any file
-            // too large to edit.
-            Ok(meta) if meta.len() > MAX_EDIT_BYTES => Err("is too large to edit now"),
-            _ => match fs::read(path) {
-                // The same guard `load_file_preview` uses: a file that has
-                // become binary is not text that happens to decode.
-                Ok(bytes) => String::from_utf8(bytes)
-                    .ok()
-                    .filter(|text| !text.contains('\0'))
-                    .ok_or("is no longer text"),
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Err("is gone from disk"),
+        let fresh = match files::read(path, MAX_EDIT_BYTES) {
+            // The same guard `load_file_preview` uses: a file that has become
+            // binary is not text that happens to decode.
+            Ok(bytes) => String::from_utf8(bytes)
+                .ok()
+                .filter(|text| !text.contains('\0'))
+                .ok_or("is no longer text"),
+            Err(e) => match e.kind() {
+                // Grown past what the editor opens (a log left open, say), and so
+                // not read whole on every tick: classified afresh, like any file
+                // too large to edit.
+                ErrorKind::FileTooLarge => Err("is too large to edit now"),
+                ErrorKind::NotFound => Err("is gone from disk"),
                 // Busy rather than gone: Windows refuses a read while another
                 // program is writing, for one. Not a change to act on, so the
                 // stamp is forgotten and the next scan looks again.
-                Err(_) => {
+                _ => {
                     self.watch.files.insert(path.to_path_buf(), None);
                     return false;
                 }

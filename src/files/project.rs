@@ -33,9 +33,9 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 
-use crate::config;
+use crate::{config, files};
 
 /// What to open: a directory for the tree, and optionally a file to land on.
 #[derive(Debug, Clone, PartialEq)]
@@ -80,6 +80,8 @@ pub fn resolve(arg: Option<&str>) -> Result<Target> {
                 (folder_of(&path), Some(path), false)
             } else if path.is_dir() {
                 (path, None, false)
+            } else if let Some(what) = fs::metadata(&path).ok().as_ref().and_then(files::special) {
+                bail!("{} is a {what}, not a file or a folder", path.display());
             } else if names_a_file(a, &path) {
                 // `tiny todo.txt` on a name that is not there yet writes the
                 // file and edits it, rather than making a folder called
@@ -333,6 +335,16 @@ mod tests {
             listing(&t.root),
             ["todo.txt"],
             "asking for one file gets one file"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn what_is_neither_a_file_nor_a_folder_is_said() {
+        let why = resolve(Some("/dev/null")).unwrap_err().to_string();
+        assert!(
+            why.ends_with("null is a device, not a file or a folder"),
+            "{why}"
         );
     }
 

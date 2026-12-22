@@ -64,6 +64,8 @@ use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use crate::files;
+
 /// A version no buffer has had yet, see [`Editor::version`].
 fn next_version() -> u64 {
     static NEXT: AtomicUsize = AtomicUsize::new(1);
@@ -380,6 +382,15 @@ impl Editor {
     /// single-user and edits files in place, and an atomic replace would break
     /// hardlinks and lose the file's permissions and ownership.
     pub fn save(&mut self) -> std::io::Result<()> {
+        // Somebody may have put something else in its place meanwhile, and a pipe
+        // takes nothing until there is somebody to read it.
+        if let Some(what) = fs::metadata(&self.path)
+            .ok()
+            .as_ref()
+            .and_then(files::special)
+        {
+            return Err(std::io::Error::other(format!("it is a {what} now")));
+        }
         fs::write(&self.path, self.to_text())?;
         self.dirty = false;
         Ok(())

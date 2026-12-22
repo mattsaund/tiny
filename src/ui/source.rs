@@ -566,6 +566,8 @@ fn draw_diff(f: &mut Frame, app: &mut App, area: Rect, pal: &Palette) {
         if git.diff.is_empty() {
             let word = match git.current() {
                 Some((c, _)) if c.code == Code::Deleted && i == 1 => "the file is gone",
+                // Nothing in it, no text, or far too much.
+                Some((c, _)) if c.code == Code::Untracked && i == 1 => "no text to show",
                 Some(_) => "no lines changed",
                 None => "",
             };

@@ -20,9 +20,9 @@
 //! with it. What the reading found, the names and where they are, is small,
 //! and `app::plan` keeps it for the next time.
 
-use std::io::Read;
 use std::path::Path;
 
+use crate::files;
 use crate::text::highlight::{Highlighter, is_name_char};
 
 /// Files past this size are not read: a megabyte of code is a generated file
@@ -89,19 +89,9 @@ pub fn last_mention(text: &str, name: &str) -> Option<usize> {
 
 /// Read a file if it is small enough and looks like text: `None` for one
 /// that is too big, binary, or not there.
-///
-/// One open, and the size taken from it rather than from a second lookup by
-/// path. The read stops one byte past the limit, so a file that grew after it
-/// was measured is still refused rather than read whole.
 pub fn read_text(path: &Path) -> Option<String> {
-    let file = std::fs::File::open(path).ok()?;
-    let len = file.metadata().ok()?.len();
-    if len > MAX_BYTES {
-        return None;
-    }
-    let mut bytes = Vec::with_capacity(len as usize);
-    file.take(MAX_BYTES + 1).read_to_end(&mut bytes).ok()?;
-    if bytes.len() as u64 > MAX_BYTES || bytes.contains(&0) {
+    let bytes = files::read(path, MAX_BYTES).ok()?;
+    if bytes.contains(&0) {
         return None;
     }
     String::from_utf8(bytes).ok()

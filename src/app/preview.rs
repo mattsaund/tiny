@@ -24,10 +24,10 @@
 //! the same way, and every one is numbered.
 
 use std::fs;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
-use crate::files::media;
-use crate::files::size;
+use crate::files::{self, media, size};
 use crate::text::editor::Editor;
 
 use super::App;
@@ -146,10 +146,7 @@ pub(super) const MAX_EDIT_BYTES: u64 = 8 * 1024 * 1024;
 /// text rather than bytes that happen to decode. What a command that works
 /// on a file reads it with when it is not open, so it agrees with opening it.
 pub(super) fn read_editable(path: &Path) -> Option<String> {
-    if fs::metadata(path).ok()?.len() > MAX_EDIT_BYTES {
-        return None;
-    }
-    String::from_utf8(fs::read(path).ok()?)
+    String::from_utf8(files::read(path, MAX_EDIT_BYTES).ok()?)
         .ok()
         .filter(|text| !text.contains('\0'))
 }
@@ -392,10 +389,10 @@ impl App {
     /// Classify a file and, if it is text, open a buffer for it.
     ///
     /// Order matters. An already-open buffer wins over anything on disk, so a
-    /// file with unsaved edits is never re-read out from under them. Then
-    /// media, then the size ceiling, then a decode attempt: a file that is not
-    /// valid UTF-8, or that contains a zero byte, is reported as binary rather
-    /// than opened as mojibake.
+    /// file with unsaved edits is never re-read out from under them. Then what is
+    /// no file at all, whatever it is called. Then media, then the size ceiling,
+    /// then a decode attempt: a file that is not valid UTF-8, or that contains a
+    /// zero byte, is reported as binary rather than opened as mojibake.
     ///
     /// The `\0` check catches UTF-16 and similar, which decode as valid UTF-8
     /// often enough to slip past `from_utf8` alone.
@@ -412,6 +409,14 @@ impl App {
             Err(e) => return Preview::Unreadable(format!("{}: {e}", display_name(path))),
         };
         let size = meta.len();
+        let binary = |kind: &str| Preview::Binary {
+            path: path.to_path_buf(),
+            size,
+            kind: kind.into(),
+        };
+        if let Some(kind) = files::special(&meta) {
+            return binary(kind);
+        }
 
         let kind = media::classify(path);
         if kind != media::Kind::Other {
@@ -422,14 +427,7 @@ impl App {
                 info: media::probe(path, kind),
             };
         }
-        if size > MAX_EDIT_BYTES {
-            return Preview::Binary {
-                path: path.to_path_buf(),
-                size,
-                kind: "large file".into(),
-            };
-        }
-        match fs::read(path) {
+        match files::read(path, MAX_EDIT_BYTES) {
             Ok(bytes) => match String::from_utf8(bytes) {
                 Ok(text) if !text.contains('\0') => {
                     // A fresh buffer reports no edits, so the highlight cache
@@ -449,12 +447,9 @@ impl App {
                         kind: text_kind(path, &self.config.prose_extensions),
                     }
                 }
-                _ => Preview::Binary {
-                    path: path.to_path_buf(),
-                    size,
-                    kind: binary_kind(path).into(),
-                },
+                _ => binary(binary_kind(path)),
             },
+            Err(e) if e.kind() == ErrorKind::FileTooLarge => binary("large file"),
             Err(e) => Preview::Unreadable(format!("{}: {e}", display_name(path))),
         }
     }

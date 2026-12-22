@@ -83,7 +83,10 @@ pub fn of(path: &Path) -> Option<Size> {
                 continue;
             };
             if meta.is_dir() {
-                stack.push(entry.path());
+                let inside = entry.path();
+                if !super::made_up(&inside) {
+                    stack.push(inside);
+                }
             } else if meta.is_file() {
                 bytes += meta.len();
             }

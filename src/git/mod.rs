@@ -36,7 +36,13 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Result, anyhow};
 
+use crate::files;
+
 pub use self::run::Job;
+
+/// How large a file git does not know can be to be shown: as large as one the
+/// editor opens.
+const MAX_NEW_BYTES: u64 = 8 * 1024 * 1024;
 
 /// What happened to one file, in git's own letters.
 ///
@@ -361,8 +367,9 @@ impl Repo {
         if change.code == Code::Untracked {
             // Git has nothing to say about a file it does not know. The whole
             // file is new, which is exactly what the right-hand side should
-            // show.
-            let text = std::fs::read_to_string(self.root.join(&change.path)).unwrap_or_default();
+            // show, if there is something in it to read.
+            let bytes = files::read(&self.root.join(&change.path), MAX_NEW_BYTES);
+            let text = String::from_utf8(bytes.unwrap_or_default()).unwrap_or_default();
             return Ok(parse::whole_file_added(&text));
         }
         let mut args = vec!["diff", "--no-color", "-U1000000", "--find-renames"];

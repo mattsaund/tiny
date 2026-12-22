@@ -61,6 +61,7 @@ use std::path::{Path, PathBuf};
 use anyhow::Result;
 use regex::{Regex, RegexBuilder};
 
+use crate::files;
 use crate::parallel::{self, par_map};
 
 /// Whether a hit came from a file's name or from a line inside it.
@@ -710,11 +711,7 @@ fn truncate(s: &str, max_chars: usize) -> String {
 /// uses. It is what stops a `.png` or a compiled object from being scanned,
 /// and, in [`replace_all`], from being rewritten.
 fn read_text(path: &Path) -> Result<String> {
-    let meta = fs::metadata(path)?;
-    if meta.len() > MAX_FILE_BYTES {
-        anyhow::bail!("too large");
-    }
-    let bytes = fs::read(path)?;
+    let bytes = files::read(path, MAX_FILE_BYTES)?;
     if bytes.contains(&0) {
         anyhow::bail!("binary");
     }
@@ -754,6 +751,9 @@ pub fn walk_all(root: &Path, opts: &Opts) -> Walked {
     while let Some(dir) = stack.pop() {
         if dir != root {
             out.folders.push(dir.clone());
+            if files::made_up(&dir) {
+                continue;
+            }
         }
         let Ok(entries) = fs::read_dir(&dir) else {
             continue;

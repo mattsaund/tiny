@@ -26,6 +26,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, anyhow};
 
+use crate::files;
 use crate::text::editor::Editor;
 
 use super::App;
@@ -33,15 +34,22 @@ use super::mode::{Confirm, ConfirmKind, Focus, Mode};
 use super::parts::{display_name, plural, safe_join};
 use super::preview::Preview;
 
-/// Copy a directory and everything under it. Returns how many links were
-/// left out.
+/// Copy a file. Not a pipe or a device, which would be read as one until it ends.
+fn copy_file(src: &Path, dst: &Path) -> std::io::Result<()> {
+    match files::special(&fs::metadata(src)?) {
+        Some(what) => Err(std::io::Error::other(format!("it is a {what}"))),
+        None => fs::copy(src, dst).map(drop),
+    }
+}
+
+/// Copy a directory and everything under it. Returns how much was left out.
 ///
 /// Recurses on directories and copies files with `fs::copy`, which carries
 /// permissions across on every platform. A symlink is never followed, so a
 /// link pointing back up its own tree cannot send this into a loop: on Unix
 /// the link itself is made again, pointing where it pointed (a virtualenv's
 /// `lib64 -> lib` included), and elsewhere, where making one takes rights a
-/// user may not have, it is left out and counted.
+/// user may not have, it is left out and counted. So is a pipe or a device.
 fn copy_tree(src: &Path, dst: &Path) -> std::io::Result<usize> {
     fs::create_dir_all(dst)?;
     let mut left_out = 0;
@@ -59,8 +67,10 @@ fn copy_tree(src: &Path, dst: &Path) -> std::io::Result<usize> {
             }
         } else if kind.is_dir() {
             left_out += copy_tree(&entry.path(), &target)?;
-        } else {
+        } else if kind.is_file() {
             fs::copy(entry.path(), &target)?;
+        } else {
+            left_out += 1;
         }
     }
     Ok(left_out)
@@ -240,7 +250,7 @@ impl App {
         let left_out = if meta.is_dir() {
             copy_tree(src, &dst)
         } else {
-            fs::copy(src, &dst).map(|_| 0)
+            copy_file(src, &dst).map(|()| 0)
         }
         .with_context(|| {
             format!(
@@ -263,10 +273,12 @@ impl App {
         } else {
             self.reveal(&dst);
         }
-        let links = match left_out {
+        // Links are only left out where there is nothing else that could be.
+        let what = if cfg!(unix) { "special file" } else { "link" };
+        let left = match left_out {
             0 => String::new(),
-            1 => ", one link left out".into(),
-            n => format!(", {n} links left out"),
+            1 => format!(", one {what} left out"),
+            n => format!(", {n} {what}s left out"),
         };
         // Beside the one it is of, its name says where it is.
         let to = if src.parent() == dst.parent() {
@@ -274,7 +286,7 @@ impl App {
         } else {
             self.rel(&dst)
         };
-        Ok(format!("copied {} to {to}{links}", display_name(src)))
+        Ok(format!("copied {} to {to}{left}", display_name(src)))
     }
 
     /// Write the current buffer. Reports "nothing to save" for a non-text

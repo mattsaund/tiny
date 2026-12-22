@@ -525,6 +525,19 @@ fn a_gap_on_the_after_side_says_removed_instead() {
     assert!(out.contains("  2 lines removed"), "{out}");
 }
 
+/// The whole of one was read just to show it, a gigabyte of a log included.
+#[test]
+fn an_untracked_file_that_is_no_text_or_far_too_large_says_so() {
+    let (td, mut app) = repo();
+    fs::remove_file(td.path().join("scratch.txt")).unwrap();
+    fs::write(td.path().join("huge.log"), "a line\n".repeat(2 << 20)).unwrap();
+    app.on_key(ctrl('g'));
+    app.on_key(k(KeyCode::Down));
+    let out = joined(&mut app);
+    assert!(out.contains("U huge.log"), "{out}");
+    assert!(out.contains("no text to show"), "{out}");
+}
+
 #[test]
 fn an_untracked_file_is_all_new_on_the_right() {
     let (_td, mut app) = repo();

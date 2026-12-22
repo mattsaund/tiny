@@ -600,13 +600,13 @@ impl App {
         self.mode = Mode::Bar(b);
     }
 
-    /// Every file and folder name in the project, for Tab to offer, once
-    /// the bar has listed them, and nothing until then. Each name once.
     /// Every branch's name, for Tab after `*switch` and the like.
     pub fn branch_names(&self) -> Vec<String> {
         self.git.branches.iter().map(|b| b.name.clone()).collect()
     }
 
+    /// Every file and folder name in the project, for Tab to offer, once
+    /// the bar has listed them, and nothing until then. Each name once.
     pub fn known_names(&self) -> &[String] {
         self.names.as_ref().map_or(&[], |n| n.all_names())
     }

@@ -146,8 +146,7 @@ fn typed(text: &str, value: &Spanned<DeValue>) -> Result<String> {
 /// it taken: the words of a color or a key that do mean something.
 fn take(config: &mut Config, name: &str, text: &str, said: &Said) -> Result<()> {
     let words = match said.value.get_ref() {
-        // Not one that goes on over the settings after it, for want of its `]`.
-        DeValue::Array(_) if !text[said.value.span()].ends_with(']') => {
+        DeValue::Array(_) if !extent(text, said.value.span()).1 => {
             return Err(anyhow!("a list without an end"));
         }
         DeValue::Array(items) => items
@@ -451,7 +450,7 @@ fn put(text: &str, name: &str, value: Option<&str>) -> String {
             .find(|one| called_now(&one.name) == name && !passed_over(&one.name))
     });
     if let Some(one) = there {
-        let at = one.value.span();
+        let (at, _) = extent(text, one.value.span());
         let line = text[..one.key.start].rfind('\n').map_or(0, |i| i + 1);
         return match value {
             Some(value) if one.name == name => with(at, value),
@@ -513,6 +512,37 @@ fn put(text: &str, name: &str, value: Option<&str>) -> String {
         at += line.len();
     }
     add(text, lines, &format!("{} = {value}", bare(short)), newline)
+}
+
+/// Where a value really stands in `text`, which the reader says is `at`, and
+/// whether it has an end.
+///
+/// A list that has lost its `]` goes on to the next one in the file, over settings
+/// and sections that are no part of it. A text in three quotes goes on to the end of
+/// the file without the last of them. Such a value ends with the last line that is
+/// its own.
+fn extent(text: &str, at: Range<usize>) -> (Range<usize>, bool) {
+    let value = &text[at.clone()];
+    let closed = match value.get(..3) {
+        Some(quotes @ ("\"\"\"" | "'''")) => value[3..].ends_with(quotes),
+        _ => !value.starts_with('[') || value.ends_with(']'),
+    };
+    let sets_something = |line: &str| !DeTable::parse_recoverable(line).0.get_ref().is_empty();
+    let (mut from, mut end) = (0, 0);
+    for (n, line) in value.split_inclusive('\n').enumerate() {
+        if n > 0 && sets_something(line) {
+            return (at.start..at.start + end, false);
+        }
+        let words = line.trim();
+        if n == 0 || !(words.is_empty() || words.starts_with('#')) {
+            end = from + line.trim_end().len();
+        }
+        from += line.len();
+    }
+    match closed {
+        true => (at, true),
+        false => (at.start..at.start + end, false),
+    }
 }
 
 /// A name as it is written in its section. One with a dot in it is in quotes,
@@ -707,6 +737,32 @@ mod tests {
         assert_eq!(config.tab_width, 2);
         assert_eq!(config.search_ignore, Config::default().search_ignore);
         assert!(wrong.unwrap().starts_with("tiny.conf line "));
+    }
+
+    #[test]
+    fn setting_one_without_its_end_takes_nothing_that_comes_after_it() {
+        let after = "# mine\nborders = true # as they are\n\n# and this\n[theme]\n";
+        for (broken, name, value, right) in [
+            (
+                "search_ignore = [\"a\", \"b\"",
+                "search_ignore",
+                "c d",
+                "search_ignore = [\"c\", \"d\"]",
+            ),
+            (
+                "syntax_theme = \"\"\"dracula",
+                "syntax_theme",
+                "mocha-dark",
+                "syntax_theme = \"mocha-dark\"",
+            ),
+        ] {
+            let out = saved(&format!("{broken}\n{after}"), &[(name, value)]);
+            assert_eq!(out, format!("{right}\n{after}"));
+        }
+        // One that has an end is all of it, on however many lines.
+        let whole = "search_ignore = [\n  \"a\", # one\n  \"b\",\n]\n# mine\n";
+        let out = saved(whole, &[("search_ignore", "c")]);
+        assert_eq!(out, "search_ignore = [\"c\"]\n# mine\n");
     }
 
     #[test]
