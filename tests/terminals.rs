@@ -1164,8 +1164,10 @@ fn a_long_paste_arrives_whole_in_the_shell() {
     tiny.send(format!("\x1b[200~{paste}\x1b[201~"));
     let file = tiny.project.path().join("pasted.txt");
     let pasted = || std::fs::read_to_string(&file).unwrap_or_default();
-    tiny.wait_until("all of it", |_| pasted().len() >= paste.len());
-    assert!(pasted() == paste.replace('\n', "\r"));
+    // What the shell had asked the terminal may come first, as BusyBox's asks at every
+    // prompt.
+    let paste = paste.replace('\n', "\r");
+    tiny.wait_until("all of it", |_| pasted().ends_with(&paste));
     out_of_the_shell(&mut tiny);
     tiny.quit();
 }

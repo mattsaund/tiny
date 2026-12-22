@@ -1046,8 +1046,9 @@ jobs:
           cp "$built/release/tiny" "$machine/"
           cp "$(sed -n 's/.*unittests src.main.rs (\(.*\))/\1/p' build.txt)" "$machine/units"
           cp "$(sed -n 's/.*tests.terminals.rs (\(.*\))/\1/p' build.txt)" "$machine/terminals"
-          # Now and then a program there never gets as far as starting another, which
-          # is nothing it did. It is stopped after a while then, and has two more goes.
+          # Now and then a thread is simply gone there, the one a test runs in as well,
+          # and the program waits for it for good. It is stopped after a while then, and
+          # has two more goes.
           cat > "$machine/patiently" <<'EOF'
           for go in 1 2 3; do
             "$@" &
@@ -1064,7 +1065,7 @@ jobs:
           # How it went is said rather than answered: the machine does not come down
           # by itself after something that went wrong.
           inside() {
-            timeout 900 redoxer exec --folder "$machine/:$here" -- \
+            timeout 1900 redoxer exec --folder "$machine/:$here" -- \
               sh -c "cd $here && $1; echo it ended with \$?" < /dev/null 2>&1 | tee said.txt
             tr -d '\r' < said.txt | grep -x 'it ended with 0'
           }
@@ -1075,7 +1076,7 @@ jobs:
           # need git, which it has not got.
           inside 'bad=0; for test in $(./terminals --list | sed -n "s/: test\$//p" | sed "/^outside_a_/d; /under_every_name/d"); do PATIENCE=60 sh patiently ./terminals $test --exact || { bad=1; break; }; done; (exit $bad)'
           # By its whole name, as Redox tells a program its name the way it was said.
-          inside 'PATIENCE=240 sh patiently $PWD/units --test-threads=1 --skip app::tests::source --skip app::tests::glyphs --skip git::run --skip through_a_symlink'
+          inside 'PATIENCE=600 sh patiently $PWD/units --test-threads=1 --skip app::tests::source --skip app::tests::glyphs --skip git::run --skip through_a_symlink'
 
       - name: Package
         run: |

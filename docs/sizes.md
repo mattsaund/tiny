@@ -13,7 +13,7 @@ million bytes.
 | Linux | 32-bit ARM, older than that | 5.03 MB |
 | Linux | 32-bit PCs | 5.15 MB |
 | Linux | 32-bit PCs, from the first Pentium on | 5.17 MB |
-| Linux | RISC-V | 4.83 MB |
+| Linux | RISC-V | 4.82 MB |
 | Linux | LoongArch | 5.40 MB |
 | Linux | POWER | 6.17 MB |
 | Linux | POWER and PowerPC, big-endian | 5.90 MB |
@@ -34,16 +34,16 @@ million bytes.
 | Android | 32-bit ARM | 3.86 MB |
 | Android | x86_64 | 5.51 MB |
 | Android | 32-bit x86 | 5.33 MB |
-| FreeBSD | x86_64 | 5.77 MB |
+| FreeBSD | x86_64 | 5.76 MB |
 | FreeBSD | arm64 | 5.13 MB |
 | OpenBSD | x86_64 | 5.79 MB |
 | OpenBSD | arm64 | 5.00 MB |
-| NetBSD | x86_64 | 6.00 MB |
+| NetBSD | x86_64 | 5.99 MB |
 | NetBSD | arm64 | 4.92 MB |
 | DragonFly BSD | x86_64 | 5.95 MB |
 | illumos | x86_64 | 6.18 MB |
-| Solaris | x86_64 | 6.31 MB |
+| Solaris | x86_64 | 6.30 MB |
 | Haiku | x86_64 | 5.53 MB |
 | GNU/Hurd | x86_64 | 5.56 MB |
 | GNU/Hurd | 32-bit | 5.11 MB |
-| Redox | x86_64 | 5.71 MB |
+| Redox | x86_64 | 5.70 MB |
