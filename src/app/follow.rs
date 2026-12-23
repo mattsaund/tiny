@@ -10,9 +10,9 @@ use std::path::{Path, PathBuf};
 
 use super::App;
 use super::mouse::LinkHit;
-use super::parts::display_name;
+use crate::files::display_name;
 use crate::text::markdown::Target;
-use crate::text::search;
+use crate::text::search::{self, Listing};
 
 /// What a link to a note may leave off.
 const NOTE_EXTENSIONS: &[&str] = &["md", "markdown", "txt"];
@@ -89,8 +89,8 @@ impl App {
         }
         let wanted = name.to_lowercase();
         let ends = format!("/{wanted}");
-        let walked = search::walk_all(self.root(), &self.search_opts_for_links());
-        let mut found: Vec<PathBuf> = walked
+        let listing = Listing::whole(self.root(), &self.search_opts_for_links());
+        let mut found: Vec<PathBuf> = listing
             .files
             .into_iter()
             .filter(|p| {

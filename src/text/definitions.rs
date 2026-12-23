@@ -22,12 +22,11 @@
 
 use std::path::Path;
 
-use crate::files;
 use crate::text::highlight::{Highlighter, is_name_char};
 
 /// Files past this size are not read: a megabyte of code is a generated file
 /// or a bundled one, and nobody goes to a function in either.
-const MAX_BYTES: u64 = 1024 * 1024;
+pub const MAX_BYTES: u64 = 1024 * 1024;
 
 /// Whether `path` is code, in a language with things to define: what is worth
 /// reading for its definitions.
@@ -85,16 +84,6 @@ pub fn last_mention(text: &str, name: &str) -> Option<usize> {
             .filter(|&&b| b == b'\n')
             .count(),
     )
-}
-
-/// Read a file if it is small enough and looks like text: `None` for one
-/// that is too big, binary, or not there.
-pub fn read_text(path: &Path) -> Option<String> {
-    let bytes = files::read(path, MAX_BYTES).ok()?;
-    if bytes.contains(&0) {
-        return None;
-    }
-    String::from_utf8(bytes).ok()
 }
 
 #[cfg(test)]
@@ -345,20 +334,5 @@ mod tests {
             "lines ended either way, and any case"
         );
         assert_eq!(last_mention("loader\nreload\n", "load"), None);
-    }
-
-    #[test]
-    fn a_file_too_big_or_binary_is_not_read() {
-        let td = tempfile::tempdir().unwrap();
-        let text = td.path().join("a.rs");
-        std::fs::write(&text, "fn a() {}\n").unwrap();
-        assert_eq!(read_text(&text).as_deref(), Some("fn a() {}\n"));
-        let binary = td.path().join("b.rs");
-        std::fs::write(&binary, b"fn a() {}\0\n").unwrap();
-        assert_eq!(read_text(&binary), None);
-        let big = td.path().join("c.rs");
-        std::fs::write(&big, vec![b'a'; MAX_BYTES as usize + 1]).unwrap();
-        assert_eq!(read_text(&big), None);
-        assert_eq!(read_text(&td.path().join("none.rs")), None);
     }
 }

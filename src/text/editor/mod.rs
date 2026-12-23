@@ -378,9 +378,7 @@ impl Editor {
 
     /// Write the buffer to `path` and clear `dirty`.
     ///
-    /// A plain truncating write, not write-to-temp-then-rename: tiny is
-    /// single-user and edits files in place, and an atomic replace would break
-    /// hardlinks and lose the file's permissions and ownership.
+    /// In place, and the file stays as it was if that fails, see [`files::write()`].
     pub fn save(&mut self) -> std::io::Result<()> {
         // Somebody may have put something else in its place meanwhile, and a pipe
         // takes nothing until there is somebody to read it.
@@ -391,7 +389,7 @@ impl Editor {
         {
             return Err(std::io::Error::other(format!("it is a {what} now")));
         }
-        fs::write(&self.path, self.to_text())?;
+        files::write(&self.path, &self.to_text())?;
         self.dirty = false;
         Ok(())
     }

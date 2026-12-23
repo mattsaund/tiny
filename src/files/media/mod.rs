@@ -43,6 +43,8 @@ use std::sync::Mutex;
 
 use anyhow::{Context, Result};
 
+use super::display_name;
+
 /// What kind of file this is, decided from its extension alone.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
@@ -172,8 +174,8 @@ fn pdf_info(path: &Path) -> Info {
     let read = std::fs::File::open(path).and_then(|f| f.take(1024).read_to_end(&mut head));
     let note = match read {
         Ok(_) if head.windows(5).any(|w| w == b"%PDF-") => None,
-        Ok(_) => Some(format!("{} does not start like a PDF", name(path))),
-        Err(e) => Some(format!("cannot read {}: {e}", name(path))),
+        Ok(_) => Some(format!("{} does not start like a PDF", display_name(path))),
+        Err(e) => Some(format!("cannot read {}: {e}", display_name(path))),
     };
     Info {
         note,
@@ -268,7 +270,7 @@ pub fn open_with_desktop(path: &Path) -> Result<()> {
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
-        .with_context(|| format!("could not open {}", name(path)))?;
+        .with_context(|| format!("could not open {}", display_name(path)))?;
     keep_until_done(child);
     Ok(())
 }
@@ -424,13 +426,6 @@ fn launcher(path: &Path) -> Command {
     };
     cmd.arg(path);
     cmd
-}
-
-/// The file name, for messages. Falls back to the whole path.
-fn name(path: &Path) -> String {
-    path.file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_else(|| path.display().to_string())
 }
 
 #[cfg(test)]

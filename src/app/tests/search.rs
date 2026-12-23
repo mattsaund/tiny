@@ -6,6 +6,8 @@
 //! string, and these are what hold them together.
 
 use super::*;
+use crate::app::bar::LONG_ENOUGH;
+use std::time::{Duration, Instant};
 
 #[test]
 fn the_results_drop_down_over_both_panes_without_taking_either_away() {
@@ -547,6 +549,145 @@ fn stepping_through_results_does_not_re_order_them_underneath_you() {
 }
 
 #[test]
+fn a_search_that_takes_long_shows_what_it_has_and_goes_on() {
+    let (td, mut app) = fixture();
+    for name in ["a", "b", "c"] {
+        let folder = td.path().join(name);
+        fs::create_dir(&folder).unwrap();
+        fs::write(folder.join("notes.md"), "the marker\n").unwrap();
+    }
+    // First in the list, and the last to be found.
+    fs::create_dir(td.path().join("z")).unwrap();
+    fs::write(td.path().join("z/marker.md"), "\n").unwrap();
+    app.on_key(ch('/'));
+    for c in "marker".chars() {
+        app.handle_key(ch(c));
+    }
+    // As far as it gets when it is late already.
+    let settle = |app: &mut App| app.settle(Some(Duration::ZERO));
+    let hits = |app: &App| match &app.mode {
+        Mode::Bar(b) => (b.results.clone(), b.selected),
+        _ => panic!("the bar closed"),
+    };
+    settle(&mut app);
+    assert!(app.unsettled());
+    let out = joined(&mut app);
+    assert!(out.contains("marker") && out.contains("searching"), "{out}");
+    while hits(&app).0.len() < 2 {
+        settle(&mut app);
+    }
+    let out = joined(&mut app);
+    assert!(out.contains("2 MATCHES SO FAR"), "{out}");
+
+    // Whoever has waited for it a while picks from what there is.
+    let Mode::Bar(b) = &mut app.mode else {
+        panic!("the bar closed")
+    };
+    let long_ago = Instant::now().checked_sub(LONG_ENOUGH).unwrap();
+    b.search.as_mut().unwrap().began = long_ago;
+    app.handle_key(k(KeyCode::Down));
+    let (found, selected) = hits(&app);
+    assert_eq!((found.len(), selected), (2, 1));
+    let picked = found[1].clone();
+    while app.unsettled() {
+        settle(&mut app);
+    }
+    let (found, selected) = hits(&app);
+    assert_eq!(found.len(), 4);
+    assert!(found[0].path.ends_with("marker.md"));
+    assert_eq!(
+        (selected, &found[selected]),
+        (2, &picked),
+        "it is still picked"
+    );
+    assert!(joined(&mut app).contains("4 MATCHES "));
+
+    // Enter on the heels of a word waits for the best there is.
+    app.handle_key(k(KeyCode::Backspace));
+    settle(&mut app);
+    assert!(app.unsettled());
+    app.handle_key(k(KeyCode::Enter));
+    assert!(matches!(&app.preview, Preview::Buffer { path, .. } if path.ends_with("marker.md")));
+    assert_eq!(app.status, "found 4 matches for marke");
+}
+
+#[test]
+fn enter_takes_what_a_long_search_has_found_so_far() {
+    let (td, mut app) = fixture();
+    for name in ["a", "b", "c"] {
+        fs::write(td.path().join(format!("{name}.md")), "the marker\n").unwrap();
+    }
+    app.on_key(ch('/'));
+    for c in "marker".chars() {
+        app.handle_key(ch(c));
+    }
+    let mut found = 0;
+    while found < 2 {
+        app.settle(Some(Duration::ZERO));
+        let Mode::Bar(b) = &mut app.mode else {
+            panic!("the bar closed")
+        };
+        found = b.results.len();
+        let search = b.search.as_mut().expect("not done yet");
+        search.began = Instant::now().checked_sub(LONG_ENOUGH).unwrap();
+    }
+    app.handle_key(k(KeyCode::Enter));
+    assert!(matches!(&app.preview, Preview::Buffer { path, .. } if path.ends_with("a.md")));
+    assert_eq!(app.status, "found 2+ matches for marker");
+}
+
+#[test]
+fn enter_does_not_hold_up_a_search_that_has_found_nothing_yet() {
+    let (td, mut app) = fixture();
+    for name in ["a", "b", "z"] {
+        fs::create_dir(td.path().join(name)).unwrap();
+        fs::write(td.path().join(name).join("notes.md"), "a marker\n").unwrap();
+    }
+    fs::write(td.path().join("z/notes.md"), "the needle\n").unwrap();
+    app.on_key(ch('/'));
+    for c in "needle".chars() {
+        app.handle_key(ch(c));
+    }
+    app.settle(Some(Duration::ZERO));
+    let long_ago = Instant::now().checked_sub(LONG_ENOUGH).unwrap();
+    let mut turns = 0;
+    loop {
+        let Mode::Bar(b) = &mut app.mode else {
+            panic!("the bar closed")
+        };
+        if !b.results.is_empty() {
+            break;
+        }
+        b.search.as_mut().expect("not done yet").began = long_ago;
+        // It stays open, and any key is heard.
+        app.handle_key(k(KeyCode::Down));
+        app.handle_key(k(KeyCode::Enter));
+        app.settle(Some(Duration::ZERO));
+        turns += 1;
+    }
+    assert!(turns > 1, "it was over at once");
+    app.settle(None);
+    app.handle_key(k(KeyCode::Enter));
+    assert!(matches!(&app.preview, Preview::Buffer { path, .. } if path.ends_with("z/notes.md")));
+    assert_eq!(app.status, "found 1 match for needle");
+
+    // One for something else is as new as the last letter of that.
+    app.on_key(k(KeyCode::Esc));
+    app.on_key(ch('/'));
+    for c in "marke".chars() {
+        app.handle_key(ch(c));
+    }
+    app.settle(Some(Duration::ZERO));
+    let Mode::Bar(b) = &mut app.mode else {
+        panic!("the bar closed")
+    };
+    b.search.as_mut().unwrap().began = long_ago;
+    app.handle_key(ch('r'));
+    app.handle_key(k(KeyCode::Enter));
+    assert_eq!(app.status, "found 2 matches for marker");
+}
+
+#[test]
 fn moving_along_the_query_keeps_the_hit_that_was_chosen() {
     let (td, mut app) = fixture();
     for name in ["a.md", "b.md", "c.md"] {
@@ -554,12 +695,12 @@ fn moving_along_the_query_keeps_the_hit_that_was_chosen() {
     }
     command(&mut app, "reload");
     type_search(&mut app, "foo");
-    app.settle();
+    app.settle(None);
     app.on_key(k(KeyCode::Down));
     app.on_key(k(KeyCode::Down));
     app.on_key(k(KeyCode::Home));
     app.on_key(k(KeyCode::Left));
-    app.settle();
+    app.settle(None);
     let Mode::Bar(b) = &app.mode else {
         panic!("the bar closed")
     };

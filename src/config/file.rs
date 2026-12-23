@@ -35,6 +35,8 @@ use anyhow::{Result, anyhow};
 use toml::Spanned;
 use toml::de::{DeTable, DeValue};
 
+use crate::files;
+
 use super::keys::{self, Action, Keyboard, Keymap};
 use super::keyspec::Key;
 use super::{CONF_NAME, Config, Kind, SEARCH_IGNORE, SyntaxTheme, current_name};
@@ -337,7 +339,7 @@ pub(super) fn save(path: &Path, config: &Config) -> Result<()> {
         if let Some(folder) = path.parent() {
             fs::create_dir_all(folder)?;
         }
-        fs::write(path, text)?;
+        files::write(path, &text)?;
     }
     Ok(())
 }

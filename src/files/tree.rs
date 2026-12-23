@@ -57,14 +57,9 @@ pub struct Node {
 
 impl Node {
     fn new(path: PathBuf, is_dir: bool) -> Self {
-        let name = path
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            // A root like `/` has no file_name; show the path itself.
-            .unwrap_or_else(|| path.to_string_lossy().into_owned());
         Self {
+            name: super::display_name(&path),
             path,
-            name,
             is_dir,
             expanded: false,
             loaded: false,

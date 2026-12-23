@@ -9,11 +9,12 @@
 //!   desktop's own viewer.
 //! - [`size`]: how much disk one of them takes, for the status line.
 //!
-//! Nothing here writes to disk except [`project`], and only on the one path
+//! Nothing here writes to disk by itself but [`project`], and only on the one path
 //! where it creates the folder you asked for. File operations the user
 //! triggers (new, rename, delete, copy) live in `app::fileops`,
 //! because each one has a status message and an undo story attached and those
-//! belong with the state they change.
+//! belong with the state they change. What a file says is changed with [`write()`],
+//! whoever does it.
 //!
 //! # What is no file
 //!
@@ -25,7 +26,7 @@
 //! through everything there is goes around [`made_up`].
 
 use std::fs::{self, File, Metadata};
-use std::io::{self, ErrorKind, Read};
+use std::io::{self, ErrorKind, Read, Seek, SeekFrom, Write};
 use std::path::Path;
 
 pub mod media;
@@ -50,6 +51,21 @@ pub fn special(meta: &Metadata) -> Option<&'static str> {
         }
     }
     Some("device")
+}
+
+/// What the file or the folder at `path` is called, for a message or a title. All of
+/// `path` if it ends in no name, as `/` does.
+pub fn display_name(path: &Path) -> String {
+    path.file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| path.display().to_string())
+}
+
+/// Whether something is called `path` already. A link that leads nowhere is something
+/// too, which `Path::exists` does not say, and what is made in its place would take
+/// it away.
+pub fn taken(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok()
 }
 
 /// Whether the folder at `path` is one a Unix makes up as it is looked at, and not
@@ -89,9 +105,179 @@ pub fn read(path: &Path, limit: u64) -> io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
+/// The same, if it is text. That is what has no zero byte in it, which is what `grep`
+/// goes by as well, and is UTF-8. It is what stops a picture or a compiled object from
+/// being searched, and from being rewritten.
+pub fn read_text(path: &Path, limit: u64) -> Option<String> {
+    let bytes = read(path, limit).ok()?;
+    if bytes.contains(&0) {
+        return None;
+    }
+    String::from_utf8(bytes).ok()
+}
+
+/// The most of a file that is kept in memory while something else is written to it. It
+/// is more than tiny opens.
+const KEPT: u64 = 64 * 1024 * 1024;
+
+/// Have the file at `path` say `text`, or leave it at what it says if that cannot be
+/// written, because the disk is full for one.
+///
+/// To write it beside the file and move it there would be safer still. But the file
+/// would no longer be its owner's, or open to who else may use it, and its other names
+/// would go on being the old one. So it is written [`over`], and what was in it is kept
+/// here until that is done.
+pub fn write(path: &Path, text: &str) -> io::Result<()> {
+    let (before, new) = (read(path, KEPT), !taken(path));
+    let mut written = over(path, text.as_bytes());
+    if written.as_ref().is_err_and(|e| !refused(e)) {
+        written = anew(path, text.as_bytes());
+    }
+    match (&written, before) {
+        (Err(_), Ok(before)) => {
+            let says = |it: &[u8]| read(path, KEPT).is_ok_and(|now| now == it);
+            let back = || over(path, &before).is_ok();
+            // Twice, as NFS answers what comes after an error with that error once more.
+            let _ = says(&before)
+                || back()
+                || back()
+                || says(&before)
+                || says(text.as_bytes())
+                || anew(path, &before).is_ok();
+        }
+        // Half of a file is worse than none.
+        (Err(_), _) if new => {
+            let _ = fs::remove_file(path);
+        }
+        _ => {}
+    }
+    written
+}
+
+/// Whether it was the disk that would not have it, however it is written: it is full, or
+/// somebody has as much on it as they may. Of one in another computer an "Input/output
+/// error" may be all that is heard of that.
+fn refused(e: &io::Error) -> bool {
+    use ErrorKind::{FileTooLarge, QuotaExceeded, StorageFull};
+    #[cfg(unix)]
+    if e.raw_os_error() == Some(libc::EIO) {
+        return true;
+    }
+    matches!(e.kind(), StorageFull | QuotaExceeded | FileTooLarge)
+}
+
+/// Write `bytes` over what the file says.
+///
+/// What it gets longer by goes in first. So it turns out whether there is room for that
+/// before anything is gone, and the rest goes where the file is already. If it were
+/// emptied first, its room would be gone as well, and who is over their quota does not
+/// get it back.
+fn over(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let mut file = File::options().write(true).open(path)?;
+    let had = file.metadata()?.len();
+    let size = bytes.len() as u64;
+    let (first, more) = bytes.split_at(size.min(had) as usize);
+    let written = (|| {
+        if !more.is_empty() {
+            file.seek(SeekFrom::Start(had))?;
+            file.write_all(more)?;
+            file.rewind()?;
+        }
+        file.write_all(first)?;
+        // What is left over of the old text only goes once the new one is there.
+        if size < had { heard(&file) } else { Ok(()) }
+    })();
+    if written.is_err() {
+        let _ = file.set_len(had);
+        return written;
+    }
+    if size < had
+        && let Err(e) = file.set_len(size)
+        // ZFS without any room shortens it, and says that it could not.
+        && !read(path, KEPT).is_ok_and(|now| now == bytes)
+    {
+        return Err(e);
+    }
+    // Linux has a file that was emptied on the disk within moments, and any other within
+    // half a minute, which is long if the power goes.
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::fd::AsRawFd;
+        // SAFETY: the file is open.
+        unsafe { libc::sync_file_range(file.as_raw_fd(), 0, 0, libc::SYNC_FILE_RANGE_WRITE) };
+    }
+    close(file)
+}
+
+/// Empty the file, or make it, and write `bytes` into it. Some of what lies in another
+/// computer cannot be written in any other way.
+fn anew(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let mut file = File::create(path)?;
+    file.write_all(bytes)?;
+    close(file)
+}
+
+/// What closing it would say, while it stays open. Linux asks the other computer each
+/// time one of the names of an open file is closed. Elsewhere it is only the last one.
+fn heard(file: &File) -> io::Result<()> {
+    file.try_clone().map_or(Ok(()), close)
+}
+
+/// Close it, and hear what that says. A disk that is in another computer may only say
+/// now that it was too much.
+fn close(file: File) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::fd::IntoRawFd;
+        // SAFETY: it is not used after this, nor closed again.
+        if unsafe { libc::close(file.into_raw_fd()) } != 0 {
+            return match io::Error::last_os_error() {
+                e if e.kind() == ErrorKind::Interrupted => Ok(()),
+                e => Err(e),
+            };
+        }
+    }
+    #[cfg(not(unix))]
+    drop(file);
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_file_that_is_written_stays_the_same_file() {
+        let td = tempfile::tempdir().unwrap();
+        let path = td.path().join("a.txt");
+        write(&path, "new").unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "new");
+        let mut opened_before = File::open(&path).unwrap();
+        for text in ["longer than it was", "short", ""] {
+            write(&path, text).unwrap();
+            let mut said = String::new();
+            opened_before.rewind().unwrap();
+            opened_before.read_to_string(&mut said).unwrap();
+            assert_eq!(said, text);
+        }
+        assert!(write(td.path(), "a folder").is_err());
+    }
+
+    #[test]
+    fn only_what_has_no_zero_byte_in_it_is_text() {
+        let td = tempfile::tempdir().unwrap();
+        let path = td.path().join("a.rs");
+        for (bytes, text) in [
+            (&b"fn a() {}\n"[..], Some("fn a() {}\n")),
+            (b"\x7fELF\0\0", None),
+            (b"caf\xe9", None),
+            (b"more than is read", None),
+        ] {
+            fs::write(&path, bytes).unwrap();
+            assert_eq!(read_text(&path, 10).as_deref(), text);
+        }
+        assert_eq!(read_text(&td.path().join("none.rs"), 10), None);
+    }
 
     #[test]
     fn a_file_is_read_whole_or_not_at_all() {

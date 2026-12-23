@@ -271,7 +271,7 @@ impl App {
                     self.status = match failed.first() {
                         Some(why) => format!("save failed: {why}"),
                         None if saved == 0 => "no changes".into(),
-                        None => format!("saved {}", super::parts::display_name(&path)),
+                        None => format!("saved {}", crate::files::display_name(&path)),
                     };
                 } else if self.focus == Focus::Editor
                     && matches!(self.preview, Preview::Buffer { .. })

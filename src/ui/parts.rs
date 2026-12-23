@@ -298,14 +298,6 @@ pub(super) fn centered(area: Rect, w: u16, h: u16) -> Rect {
     }
 }
 
-/// Filename for a pane title, falling back to the whole path for anything
-/// without one.
-pub(super) fn label(path: &std::path::Path) -> String {
-    path.file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_else(|| path.display().to_string())
-}
-
 /// Decimal digit count, used to size the line-number gutter so it is exactly
 /// wide enough for the longest number in the file.
 pub(super) fn digits(n: usize) -> usize {

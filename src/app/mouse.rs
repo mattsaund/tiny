@@ -288,7 +288,7 @@ impl App {
                     let i = scroll + usize::from(at.y - area.y);
                     if let Some(hit) = b.results.get(i).cloned() {
                         self.jump_to(&hit);
-                        self.status = super::bar::found(b.results.len(), &b.input);
+                        self.status = super::bar::found(&b);
                     } else {
                         self.mode = Mode::Bar(b);
                     }

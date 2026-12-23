@@ -172,6 +172,9 @@ pub enum Question {
     /// terminal around it, and where that has no answer, tmux holds back all it
     /// is asked after that for up to three seconds.
     Tmux,
+    /// All there is to ask, of the terminal around a tmux that does not know, as none
+    /// did before version 3.4. It hands on what is wrapped up for that.
+    AroundTmux,
     /// The same, and what it is itself: GNU screen with who knows what around it, or
     /// tmux under its name. GNU screen passes the question on, and what comes after
     /// that it answers itself, and sooner.
@@ -375,22 +378,67 @@ fn has_no_lines(_device: &str) -> bool {
     false
 }
 
-/// The terminal around tmux, by its name and its device, where that may be a
-/// console: tmux calls itself the same thing whatever it is drawn on. Asked of
-/// tmux, which takes a few milliseconds, so only with no desktop in sight.
-fn around_tmux() -> Option<(String, String)> {
-    let set = |var: &str| std::env::var_os(var).is_some_and(|v| !v.is_empty());
-    if !set("TMUX") || set("DISPLAY") || set("WAYLAND_DISPLAY") || cfg!(target_os = "macos") {
-        return None;
+/// What tmux says of the pane tiny is in, and of what is around that.
+struct Tmux {
+    /// The terminal around it, by its name and its device: tmux calls itself the
+    /// same thing whatever it is drawn on.
+    term: String,
+    device: String,
+    /// Whether what that terminal answers gets here, see [`Self::read`].
+    answers: bool,
+}
+
+impl Tmux {
+    /// Ask it, which takes a few milliseconds. So only with no desktop in sight, when
+    /// it may be drawn on a console, or if it is from before version 3.4, see
+    /// [`Question::AroundTmux`]. Which one it is it says since 3.2.
+    fn ask() -> Option<Self> {
+        let set = |var: &str| std::env::var(var).ok().filter(|v| !v.is_empty());
+        let pane = set("TMUX").and(set("TMUX_PANE"))?;
+        let version = set("TERM_PROGRAM_VERSION").unwrap_or_default();
+        let old = set("TERM_PROGRAM").is_none_or(|name| name != "tmux")
+            || ["3.2", "3.3"].iter().any(|old| version.starts_with(old));
+        let desktop = set("DISPLAY").or(set("WAYLAND_DISPLAY")).is_some();
+        if (desktop || cfg!(target_os = "macos")) && !old {
+            return None;
+        }
+        let out = std::process::Command::new("tmux")
+            .args(["display-message", "-p", "-t", &pane, Self::ABOUT])
+            .args([";", "list-keys"])
+            .stdin(std::process::Stdio::null())
+            .output()
+            .ok()?;
+        Self::read(&String::from_utf8_lossy(&out.stdout))
     }
-    let out = std::process::Command::new("tmux")
-        .args(["display-message", "-p", "#{client_termname} #{client_tty}"])
-        .stdin(std::process::Stdio::null())
-        .output()
-        .ok()?;
-    let said = String::from_utf8(out.stdout).ok()?;
-    let (term, device) = said.trim().split_once(' ')?;
-    Some((term.to_ascii_lowercase(), device.to_string()))
+
+    /// What it is asked. The four in a row are 1 or 0, and the last of them nothing
+    /// before it could be set, in 3.3.
+    const ABOUT: &str = "#{client_termname} #{client_tty} \
+        #{pane_active}#{pane_synchronized}#{pane_in_mode}#{allow-passthrough} \
+        #{prefix} #{prefix2}";
+
+    /// Make sense of what it said to that, and of the keys it has a use for.
+    ///
+    /// It takes an answer for something typed, and gives it to the pane in front, or to
+    /// all of them if they are to get the same. So tiny has to be the one in front. And
+    /// none of the keys that an answer has in it, as tmux sees it, may be for tmux:
+    /// `Esc ]` is Alt+], and a BEL is Ctrl+G.
+    fn read(said: &str) -> Option<Self> {
+        let first = said.lines().next()?;
+        let mut words = first.split(' ');
+        let (term, device, pane) = (words.next()?, words.next()?, words.next()?);
+        let its_own = said.lines().filter(|line| line.contains("-T root"));
+        let taken = its_own.chain([first]).any(|line| {
+            ["M-]", "M-[", "M-\\", "C-g"]
+                .iter()
+                .any(|key| line.contains(key))
+        });
+        Some(Self {
+            term: term.to_ascii_lowercase(),
+            device: device.to_string(),
+            answers: matches!(pane, "100" | "1001") && !taken,
+        })
+    }
 }
 
 impl Host {
@@ -428,15 +476,35 @@ impl Host {
             let escapes = console == Console::Windows;
             host.shades = crate::screen::shades(escapes).unwrap_or(host.shades);
         }
-        if let Some((term, device)) = around_tmux()
-            && let Some(console) = Console::find(os, &term, &device)
-        {
-            host.draw_through(console);
-            if has_no_lines(&device) {
-                host.characters = GlyphSet::Ascii;
-            }
+        if let Some(tmux) = Tmux::ask() {
+            host.draw_inside(&tmux, os);
         }
         host
+    }
+
+    /// Suit what is around `tmux`, which is all of the terminal that there is.
+    fn draw_inside(&mut self, tmux: &Tmux, os: &str) {
+        let no_lines = has_no_lines(&tmux.device);
+        let around = Self::read(&Signs {
+            env: &|var| (var == "TERM").then(|| tmux.term.clone()),
+            os,
+            device: &tmux.device,
+            utf8: None,
+            no_lines,
+            no_escapes: false,
+            sixteen: false,
+        });
+        if let Some(console) = around.console {
+            self.draw_through(console);
+            if no_lines {
+                self.characters = GlyphSet::Ascii;
+            }
+        } else if self.question == Question::Tmux
+            && tmux.answers
+            && around.question != Question::Nothing
+        {
+            self.question = Question::AroundTmux;
+        }
     }
 
     /// Inside tmux or GNU screen on a console, the characters and the colors are
@@ -1064,6 +1132,55 @@ mod tests {
         ] {
             assert_eq!(host(vars, false).question, asked, "{vars:?}");
         }
+    }
+
+    #[test]
+    fn an_older_tmux_is_asked_by_way_of_it_if_the_answer_gets_here() {
+        // As versions 2.7 to 3.3 say it.
+        let keys = "bind-key    -T copy-mode C-g send-keys -X clear-selection\n\
+                    bind-key    -T prefix    M-1 select-layout even-horizontal\n\
+                    bind-key    -T root      MouseDown1Pane select-pane -t =\\; send-keys -M\n";
+        let question = |first: &str, more: &str| {
+            let tmux = Tmux::read(&format!("{first}\n{keys}{more}")).unwrap();
+            let vars = [("TERM", "screen-256color"), ("TMUX", "/tmp/t,1,0")];
+            let mut host = host(&vars, false);
+            host.draw_inside(&tmux, "linux");
+            host.question
+        };
+        for first in [
+            "xterm-256color /dev/pts/7 100 C-b None",
+            "xterm-kitty /dev/pts/7 100 C-a Invalid#1fff00000000",
+            "tmux-256color /dev/pts/7 1001 C-b None",
+        ] {
+            assert_eq!(question(first, ""), Question::AroundTmux, "{first}");
+        }
+        for first in [
+            // Another pane is in front, all of them get the same, or it is being
+            // scrolled.
+            "xterm-256color /dev/pts/7 000 C-b None",
+            "xterm-256color /dev/pts/7 110 C-b None",
+            "xterm-256color /dev/pts/7 101 C-b None",
+            // It hands nothing on, or knows by itself.
+            "xterm-256color /dev/pts/7 1000 C-b None",
+            "xterm-256color /dev/pts/7 100on C-b None",
+            // The end of the answer is for tmux.
+            "xterm-256color /dev/pts/7 100 C-g None",
+            "xterm-256color /dev/pts/7 100 C-b C-g",
+            // It would be shown there, or nobody is there.
+            "eterm-color /dev/pts/7 100 C-b None",
+            "vt220 /dev/ttyS0 100 C-b None",
+        ] {
+            assert_eq!(question(first, ""), Question::Tmux, "{first}");
+        }
+        for key in ["M-]", "M-[", r"M-\\", "C-g"] {
+            let first = "xterm-256color /dev/pts/7 100 C-b None";
+            let bound = format!("bind-key    -T root      {key} next-window\n");
+            assert_eq!(question(first, &bound), Question::Tmux, "{key}");
+        }
+        // And a console is one, whichever pane is in front of it.
+        let first = "linux /dev/tty2 000 C-b None";
+        assert_eq!(question(first, ""), Question::Nothing);
+        assert!(Tmux::read("").is_none());
     }
 
     #[test]

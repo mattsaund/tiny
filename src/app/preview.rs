@@ -27,11 +27,10 @@ use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
-use crate::files::{self, media, size};
+use crate::files::{self, display_name, media, size};
 use crate::text::editor::Editor;
 
 use super::App;
-use super::parts::display_name;
 
 /// How a text file wants to be shown.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

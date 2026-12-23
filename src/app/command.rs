@@ -26,10 +26,13 @@
 //! which is what keeps `*new ../../etc/passwd` inside the project. A command
 //! that joins a path itself is a bug.
 
+use std::time::Duration;
+
 use anyhow::{Result, anyhow};
 
 use super::App;
 use super::parts::plural;
+use super::plan::STILL_LOOKING;
 use super::sentence;
 
 impl App {
@@ -72,13 +75,23 @@ impl App {
         }
     }
 
-    /// What the command typed so far would do, for the line under the bar.
-    pub(super) fn preview_command(&mut self, line: &str) -> Result<String, String> {
+    /// What the command typed so far would do, for the line under the bar, or `None`
+    /// if looking through the project for that takes longer than `within`.
+    pub(super) fn preview_command(
+        &mut self,
+        line: &str,
+        within: Option<Duration>,
+    ) -> Option<Result<String, String>> {
         self.planning_for_preview = true;
+        self.plan_within = within;
         let said = sentence::parse(line);
         let planned = self.plan(&said, line);
+        self.plan_within = None;
         self.planning_for_preview = false;
-        planned.map(|p| self.describe(&p))
+        match planned {
+            Err(why) if why == STILL_LOOKING => None,
+            planned => Some(planned.map(|p| self.describe(&p))),
+        }
     }
 
     /// `*set key value`, or `*set key` to report the current value.

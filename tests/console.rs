@@ -15,7 +15,7 @@ use std::fs::File;
 use std::io::Write;
 use std::os::windows::io::AsRawHandle;
 use std::os::windows::process::CommandExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::time::{Duration, Instant};
 
@@ -23,8 +23,9 @@ use tempfile::TempDir;
 use windows_sys::Win32::System::Console::{
     CONSOLE_SCREEN_BUFFER_INFO, CONSOLE_SCREEN_BUFFER_INFOEX, COORD, FROM_LEFT_1ST_BUTTON_PRESSED,
     GetConsoleScreenBufferInfo, GetConsoleScreenBufferInfoEx, GetConsoleWindow, INPUT_RECORD,
-    INPUT_RECORD_0, KEY_EVENT, KEY_EVENT_RECORD, KEY_EVENT_RECORD_0, LEFT_CTRL_PRESSED,
-    MOUSE_EVENT, MOUSE_EVENT_RECORD, ReadConsoleOutputAttribute, ReadConsoleOutputCharacterW,
+    INPUT_RECORD_0, KEY_EVENT, KEY_EVENT_RECORD, KEY_EVENT_RECORD_0, LEFT_ALT_PRESSED,
+    LEFT_CTRL_PRESSED, MOUSE_EVENT, MOUSE_EVENT_RECORD, RIGHT_ALT_PRESSED,
+    ReadConsoleOutputAttribute, ReadConsoleOutputCharacterW, SHIFT_PRESSED,
     SetConsoleScreenBufferInfoEx, SetConsoleTextAttribute, WriteConsoleInputW,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::GetClassNameW;
@@ -84,6 +85,14 @@ impl Drop for Tiny {
     }
 }
 
+/// The tiny to test. That can be another than the one built along with this, for an
+/// old Windows, which nothing can be built on.
+fn built() -> PathBuf {
+    std::env::var_os("TINY_TO_TEST")
+        .unwrap_or_else(|| env!("CARGO_BIN_EXE_tiny").into())
+        .into()
+}
+
 /// Start tiny on `path`, in this console.
 fn tiny_on(path: &Path) -> Tiny {
     let config = tempfile::tempdir().unwrap();
@@ -93,9 +102,7 @@ fn tiny_on(path: &Path) -> Tiny {
         "update_check = false\n",
     )
     .unwrap();
-    // Or another, for an old Windows, which nothing can be built on.
-    let built = || env!("CARGO_BIN_EXE_tiny").into();
-    let mut command = Command::new(std::env::var_os("TINY_TO_TEST").unwrap_or_else(built));
+    let mut command = Command::new(built());
     command
         .arg(path)
         .env("XDG_CONFIG_HOME", config.path())
@@ -116,6 +123,33 @@ fn tiny_on(path: &Path) -> Tiny {
         program: command.spawn().unwrap(),
         _config: config,
     }
+}
+
+/// An update can only set aside the tiny that is running. That one is deleted by the
+/// next to start.
+#[test]
+fn what_an_update_set_aside_goes_with_the_next_start() {
+    const DETACHED_PROCESS: u32 = 0x8;
+    let folder = tempfile::tempdir().unwrap();
+    let file = |name| folder.path().join(name);
+    let (tiny, old, theirs) = (
+        file("tiny.exe"),
+        file("tiny.exe.old-0123abcd"),
+        file("tiny.exe.old-and-good"),
+    );
+    std::fs::copy(built(), &tiny).unwrap();
+    std::fs::write(&old, "from before the update").unwrap();
+    std::fs::write(&theirs, "somebody's own").unwrap();
+    // Without a console to draw on it gets no further than this.
+    let done = Command::new(&tiny)
+        .arg(folder.path())
+        .env("XDG_CONFIG_HOME", folder.path())
+        .creation_flags(DETACHED_PROCESS)
+        .output()
+        .unwrap();
+    assert!(!done.status.success());
+    assert!(!old.exists());
+    assert!(theirs.exists());
 }
 
 #[test]
@@ -202,6 +236,62 @@ fn drawn_and_typed_into() {
         "the shell's screen is as it was:\n{}",
         text()
     );
+}
+
+/// Most of what is typed is a key by itself. This is the rest: with AltGr, by the number
+/// of the character, in two halves, and all at once, as a console pastes.
+#[test]
+fn text_is_text_whichever_way_it_is_typed() {
+    in_a_console("text_is_text_whichever_way_it_is_typed", typed_in_any_way);
+}
+
+fn typed_in_any_way() {
+    let project = tempfile::tempdir().unwrap();
+    let file = project.path().join("a.txt");
+    std::fs::write(&file, "old\n").unwrap();
+    let mut tiny = tiny_on(&file);
+    wait_for("1 old");
+    let saved = |all: &str| {
+        key(0x53, '\x13', LEFT_CTRL_PRESSED);
+        wait_until(&format!("{all:?} in the file"), || {
+            std::fs::read_to_string(&file).unwrap() == all
+        });
+    };
+
+    // A brace on a German keyboard, and a letter on a Polish one.
+    for (number, types) in [(0x37, '{'), (0x41, '\u{105}')] {
+        key(number, types, LEFT_CTRL_PRESSED | RIGHT_ALT_PRESSED);
+    }
+    // Alt, and 0233 beside the arrows.
+    let mut alt = strokes(0x12, '\u{e9}', 0);
+    alt[0] = strokes(0x12, '\0', LEFT_ALT_PRESSED)[0];
+    for digit in [3, 3, 2, 0] {
+        alt.splice(1..1, strokes(0x60 + digit, '\0', LEFT_ALT_PRESSED));
+    }
+    send(&alt);
+    // An emoji, as the window with all of them types it.
+    key(0xe7, '\u{1f600}', 0);
+    key(0x20, ' ', 0);
+    saved("{\u{105}\u{e9}\u{1f600} old\n");
+
+    let code = "def f():\r    if it:\r\tpass\r    return (1, [2])\r\r# \u{1f600} end ";
+    let paste = |c| match c {
+        '\r' => strokes(0x0d, c, 0),
+        '\t' => strokes(0x09, c, 0),
+        // Shift is pressed for each that needs it.
+        '(' | ')' | ':' | '#' => {
+            let mut all = strokes(0x10, '\0', SHIFT_PRESSED);
+            all.splice(1..1, strokes(0x39, c, SHIFT_PRESSED));
+            all
+        }
+        _ => strokes(0x41, c, 0),
+    };
+    send(&code.chars().flat_map(paste).collect::<Vec<_>>());
+    let code = code.replace('\r', "\n");
+    saved(&format!("{{\u{105}\u{e9}\u{1f600} {code}old\n"));
+
+    key(0x51, '\x11', LEFT_CTRL_PRESSED);
+    assert!(ended(&mut tiny), "tiny did not end well:\n{}", text());
 }
 
 /// Code is dark on a white console, and what stands out does not do so by being
@@ -415,7 +505,12 @@ fn send(events: &[INPUT_RECORD]) {
 /// Press a key and let it go: its number, which is nothing for one that is only
 /// known by what it types, and what is held down with it.
 fn key(number: u16, types: char, held: u32) {
-    let event = |down: bool| INPUT_RECORD {
+    send(&strokes(number, types, held));
+}
+
+/// What Windows says of that. What is two in UTF-16 is typed in two halves.
+fn strokes(number: u16, types: char, held: u32) -> Vec<INPUT_RECORD> {
+    let event = |types: u16, down: bool| INPUT_RECORD {
         EventType: KEY_EVENT as u16,
         Event: INPUT_RECORD_0 {
             KeyEvent: KEY_EVENT_RECORD {
@@ -423,14 +518,16 @@ fn key(number: u16, types: char, held: u32) {
                 wRepeatCount: 1,
                 wVirtualKeyCode: number,
                 wVirtualScanCode: 0,
-                uChar: KEY_EVENT_RECORD_0 {
-                    UnicodeChar: types as u16,
-                },
+                uChar: KEY_EVENT_RECORD_0 { UnicodeChar: types },
                 dwControlKeyState: held,
             },
         },
     };
-    send(&[event(true), event(false)]);
+    let halves = types.encode_utf16(&mut [0; 2]).to_vec();
+    halves
+        .into_iter()
+        .flat_map(|half| [event(half, true), event(half, false)])
+        .collect()
 }
 
 /// Press the left button at a column and a row, and let it go.

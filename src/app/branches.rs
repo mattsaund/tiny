@@ -20,11 +20,11 @@
 //! which files are in the way.
 
 use crate::config::keys::Action;
+use crate::files::display_name;
 use crate::git::{BranchRef, Repo};
 
 use super::App;
 use super::mode::{Confirm, ConfirmKind, Mode};
-use super::parts::display_name;
 
 /// What a branch command will do, worked out before it is done.
 #[derive(Debug, Clone, PartialEq, Eq)]

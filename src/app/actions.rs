@@ -11,11 +11,10 @@
 
 use std::path::PathBuf;
 
-use crate::files::media;
+use crate::files::{display_name, media};
 
 use super::App;
 use super::mode::{Confirm, ConfirmKind, Focus, Mode, Window};
-use super::parts::display_name;
 use super::preview::Preview;
 
 /// How much of the window one press of the resize keys moves.

@@ -230,6 +230,65 @@ fn a_name_in_more_code_than_a_pause_can_read_is_looked_for_on_enter() {
 }
 
 #[test]
+fn what_takes_long_to_look_for_is_looked_for_in_turns() {
+    let (td, mut app) = project();
+    // A heading by the name of a function, which comes first.
+    fs::write(td.path().join("notes/more.md"), "# Load\n").unwrap();
+    let planned = |app: &App| match &app.mode {
+        Mode::Bar(b) => b.plan.clone(),
+        _ => panic!("the bar closed"),
+    };
+    // As far as it gets when it is late already.
+    let settle = |app: &mut App| app.settle(Some(Duration::ZERO));
+    for line in [
+        "goto word widget",
+        "goto text idge",
+        "goto heading usage",
+        "goto usage",
+        "goto function save",
+        "goto load",
+        "goto nothing_like_that",
+        "replace widget with gadget",
+        "copy utils to work",
+        "drafts",
+    ] {
+        command_bar(&mut app);
+        type_str(&mut app, line);
+        let at_once = planned(&app);
+        app.on_key(k(KeyCode::Esc));
+
+        // Whatever the letters before had it look for is no reason to miss anything.
+        command_bar(&mut app);
+        for c in line.chars() {
+            app.handle_key(ch(c));
+            settle(&mut app);
+        }
+        let mut turns = 0;
+        while app.unsettled() {
+            assert_eq!(
+                planned(&app),
+                Some(Ok("looking through the project".into()))
+            );
+            settle(&mut app);
+            turns += 1;
+        }
+        assert_eq!(planned(&app), at_once, "{line}");
+        assert!(turns < 40, "{line}: {turns}");
+        app.handle_key(k(KeyCode::Esc));
+    }
+
+    // Enter does not go by how far it has got.
+    command_bar(&mut app);
+    for c in "goto word here".chars() {
+        app.handle_key(ch(c));
+    }
+    settle(&mut app);
+    assert!(app.unsettled());
+    app.handle_key(k(KeyCode::Enter));
+    assert_eq!(at(&app), ("guide.md".into(), 9), "{}", app.status);
+}
+
+#[test]
 fn goto_word_looks_through_the_project_and_again_goes_on_to_the_next() {
     let (_td, mut app) = project();
     command(&mut app, "goto word widget");

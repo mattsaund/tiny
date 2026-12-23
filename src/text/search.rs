@@ -4,7 +4,7 @@
 //! For a folder of notes and source that is fast enough to run on every
 //! keystroke, and it never goes stale. The files are read on every core at
 //! once, in batches taken in order, so a big project costs its disk rather
-//! than one core's patience, see [`search`].
+//! than one core's patience, and a [`Search`] of one can be left and gone on with.
 //!
 //! # Patterns
 //!
@@ -33,7 +33,7 @@
 //! # Smart case
 //!
 //! `widget` matches `Widget`; `Widget` matches only `Widget`. This applies to
-//! [`search`] and to the `goto` commands. [`count`] and [`replace_all`] are
+//! [`Search`] and to the `goto` commands. [`Count`] and [`replace_all`] are
 //! always case-sensitive (a [`Needle`]) because a find-replace that guessed
 //! at your intent across a whole project would be a very bad afternoon. What
 //! a needle may ask for is whole words, so that replacing `hi` leaves `this`
@@ -41,7 +41,7 @@
 //!
 //! # Shared with the commands
 //!
-//! [`walk_all`] is `pub` because the commands look names up in the same
+//! [`Listing`] is `pub` because the commands look names up in the same
 //! traversal, and the two must agree on what counts as part of the project;
 //! otherwise a file could be searchable but not found by name, or the
 //! reverse.
@@ -54,9 +54,11 @@
 //! think there was one. Prepared once and reused, because the alternative is
 //! an allocation per line of every file, on every keystroke.
 
+use std::collections::{HashSet, VecDeque};
 use std::fs;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 
 use anyhow::Result;
 use regex::{Regex, RegexBuilder};
@@ -141,128 +143,185 @@ const MAX_FILE_BYTES: u64 = 2 * 1024 * 1024;
 /// Long lines are truncated for display, not skipped.
 const MAX_LINE_DISPLAY: usize = 400;
 
-/// Search names and contents under `root`. Name matches come first, then
-/// content matches in directory order.
+/// A search under a folder, of the names and contents of its files or only of what is
+/// in them. Name matches come first, then content matches in directory order.
 ///
-/// The ordering is why hits are collected into two vectors and concatenated at
-/// the end: typing part of a filename should surface the file itself, not the
-/// forty lines that happen to mention it. Case folding is decided once from
-/// the query and applied to both passes.
+/// The ordering is why hits are collected into two vectors: typing part of a
+/// filename should surface the file itself, not the forty lines that happen to
+/// mention it. Case folding is decided once from the query and applied to both.
 ///
-/// A file yields at most one name hit but any number of content hits. The cap
-/// is checked in both loops, so a single enormous file cannot exhaust it
-/// before other files are reached.
-pub fn search(root: &Path, query: &str, opts: &Opts) -> Vec<Hit> {
-    let query = query.trim();
-    if query.is_empty() {
-        return Vec::new();
-    }
-    let Some(matcher) = Matcher::new(query) else {
-        return Vec::new();
-    };
-    let files = walk(root, opts);
-    let mut names = Vec::new();
-    let mut contents = Vec::new();
+/// It is as far as [`Search::go_on`] has got with it. That may be all of it at once,
+/// and in a project of a usual size is before anybody could tell. In somebody's
+/// whole home folder it is a while, and whoever is typing should not have to wait
+/// for it.
+#[derive(Debug, Clone)]
+pub struct Search {
+    matcher: Matcher,
+    /// Whether the name of a file counts as well.
+    named: bool,
+    /// Whether it has to be a word of its own.
+    whole: bool,
+    files: Files,
+    names: Vec<Hit>,
+    contents: Vec<Hit>,
+    most: usize,
+    pub began: Instant,
+}
 
-    // Read a batch on every core, then go through it in order exactly as a
-    // plain loop would, so the results are the same, and the cap still stops
-    // the reading one batch after it is reached rather than at the end of the
-    // project. A file only comes back when the query is somewhere in it, so
-    // splitting into lines happens only where there is something to find.
-    let batch = parallel::threads() * 32;
-    'files: for chunk in files.chunks(batch) {
-        let texts = par_map(chunk, |_, path| {
-            read_text(path).ok().filter(|text| matcher.is_in(text))
-        });
-        for (path, text) in chunk.iter().zip(texts) {
-            if names.len() + contents.len() >= opts.max_results {
-                break 'files;
-            }
-            let name = path
-                .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_default();
-            if let Some(col) = matcher.first(&name) {
-                names.push(Hit {
-                    path: path.clone(),
-                    kind: HitKind::Name,
-                    line: 0,
-                    col,
-                    text: name,
-                });
-            }
-            let Some(text) = text else { continue };
-            for (lineno, line) in text.lines().enumerate() {
-                let Some(col) = matcher.first(line) else {
-                    continue;
-                };
-                contents.push(Hit {
-                    path: path.clone(),
-                    kind: HitKind::Content,
-                    line: lineno,
-                    col,
-                    text: truncate(line, MAX_LINE_DISPLAY),
-                });
-                if names.len() + contents.len() >= opts.max_results {
-                    break;
-                }
-            }
+impl Search {
+    /// One for `query`, which has not looked at anything yet, or `None` if that is
+    /// nothing to look for.
+    pub fn new(root: &Path, query: &str, opts: &Opts) -> Option<Self> {
+        Some(Self::with(Matcher::new(query)?, root, opts))
+    }
+
+    /// One for every line with `what` on it, exactly as it is written: what `goto word`
+    /// and `goto text` look through when no file is named.
+    pub fn lines(root: &Path, what: &str, whole: bool, opts: &Opts) -> Option<Self> {
+        Some(Self {
+            named: false,
+            whole,
+            ..Self::with(Matcher::new(what)?, root, opts)
+        })
+    }
+
+    fn with(matcher: Matcher, root: &Path, opts: &Opts) -> Self {
+        Self {
+            matcher,
+            named: true,
+            whole: false,
+            files: Files::new(root, opts),
+            names: Vec::new(),
+            contents: Vec::new(),
+            most: opts.max_results,
+            began: Instant::now(),
         }
     }
 
-    names.extend(contents);
-    names
-}
+    /// Everything found so far.
+    pub fn hits(&self) -> Vec<Hit> {
+        [&self.names[..], &self.contents].concat()
+    }
 
-/// Every line in the project where `at` finds something, as content hits in
-/// walk order, stopping at `cap`.
-///
-/// What `goto word` and `goto text` look through when no file is named.
-/// `in_file` is asked first, of the whole file, so a file with nothing in it
-/// is never split into lines; `at` gives the character column of the first
-/// match in a line. Read in parallel batches taken in order, like [`search`].
-pub fn lines_where(
-    root: &Path,
-    opts: &Opts,
-    cap: usize,
-    in_file: impl Fn(&str) -> bool + Sync,
-    at: impl Fn(&str) -> Option<usize>,
-) -> Vec<Hit> {
-    let files = walk(root, opts);
-    let mut out = Vec::new();
-    let batch = parallel::threads() * 32;
-    for chunk in files.chunks(batch) {
-        let texts = par_map(chunk, |_, path| {
-            read_text(path).ok().filter(|text| in_file(text))
-        });
-        for (path, text) in chunk.iter().zip(texts) {
-            let Some(text) = text else { continue };
-            // Split once, not counted down to on every hit: a file that
-            // matches on every line would otherwise cost lines squared.
-            let lines: Vec<&str> = text.lines().collect();
-            for (line, col) in lines_in(&text, &at) {
-                out.push(Hit {
-                    path: path.clone(),
+    /// Go on with it until there is no more to find, or until it is `until`. Whether
+    /// there is no more. It gets somewhere each time, however late it is.
+    pub fn go_on(&mut self, until: Option<Instant>) -> bool {
+        while self.names.len() + self.contents.len() < self.most {
+            // A file only comes back when the query is somewhere in it, so splitting
+            // into lines happens only where there is something to find.
+            let matcher = &self.matcher;
+            let having = |_: &Path, text: String| matcher.is_in(&text).then_some(text);
+            let Some(some) = self.files.next(until, having) else {
+                return true;
+            };
+            for (path, text) in some {
+                self.take(&path, text);
+            }
+            if is_past(until) {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Look through one file, whose `text` this is if it may have something to find in
+    /// it, as far as more is wanted.
+    pub fn take(&mut self, path: &Path, text: Option<String>) {
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        if self.named
+            && self.names.len() + self.contents.len() < self.most
+            && let Some(col) = self.matcher.first(&name)
+        {
+            self.names.push(Hit {
+                path: path.to_path_buf(),
+                kind: HitKind::Name,
+                line: 0,
+                col,
+                text: name,
+            });
+        }
+        for (line, text) in text.iter().flat_map(|text| text.lines()).enumerate() {
+            if self.names.len() + self.contents.len() >= self.most {
+                return;
+            }
+            let found = match self.whole {
+                true => self.matcher.first_word(text),
+                false => self.matcher.first(text),
+            };
+            if let Some(col) = found {
+                self.contents.push(Hit {
+                    path: path.to_path_buf(),
                     kind: HitKind::Content,
                     line,
                     col,
-                    text: truncate(lines.get(line).copied().unwrap_or(""), MAX_LINE_DISPLAY),
+                    text: truncate(text, MAX_LINE_DISPLAY),
                 });
-                if out.len() >= cap {
-                    return out;
-                }
             }
         }
     }
-    out
 }
 
-/// `(line, column)` of the first match on every line of `text` that has one.
-pub fn lines_in(text: &str, at: impl Fn(&str) -> Option<usize>) -> Vec<(usize, usize)> {
-    text.lines()
-        .enumerate()
-        .filter_map(|(n, line)| at(line).map(|col| (n, col)))
-        .collect()
+/// Whether it is `until` already, if there is a limit.
+pub fn is_past(until: Option<Instant>) -> bool {
+    until.is_some_and(|until| Instant::now() >= until)
+}
+
+/// The files of a project, read a few at a time.
+///
+/// Folders are only listed as their turn comes, so whoever soon has enough never sees
+/// most of them.
+#[derive(Debug, Clone)]
+struct Files {
+    walk: Walk,
+    /// Listed, and not read yet.
+    listed: VecDeque<PathBuf>,
+}
+
+impl Files {
+    fn new(root: &Path, opts: &Opts) -> Self {
+        Self {
+            walk: Walk::new(root, opts),
+            listed: VecDeque::new(),
+        }
+    }
+
+    /// The next of them, each with what `read` makes of its text if it has any, or `None`
+    /// once there are no more.
+    ///
+    /// As many are read at once as keep every core busy, and come back in order, so all
+    /// that is found is found where a plain loop would. When it is `until` no other is
+    /// begun, and those are left for the next time. It may be so late that there were
+    /// only folders to list this time.
+    fn next<R: Send>(
+        &mut self,
+        until: Option<Instant>,
+        read: impl Fn(&Path, String) -> Option<R> + Sync,
+    ) -> Option<Vec<(PathBuf, Option<R>)>> {
+        let batch = parallel::threads() * 32;
+        while self.listed.len() < batch
+            && let Some(folder) = self.walk.next()
+        {
+            self.listed.extend(folder.files);
+            if is_past(until) {
+                return Some(Vec::new());
+            }
+        }
+        if self.listed.is_empty() {
+            return None;
+        }
+        let some = self.listed.make_contiguous();
+        let some = &some[..batch.min(some.len())];
+        let read = par_map(some, |i, path| {
+            (i == 0 || !is_past(until))
+                .then(|| files::read_text(path, MAX_FILE_BYTES).and_then(|text| read(path, text)))
+        });
+        let done = read.iter().take_while(|read| read.is_some()).count();
+        let paths = self.listed.drain(..done);
+        Some(paths.zip(read.into_iter().flatten()).collect())
+    }
 }
 
 /// What a replace looks for: exact text, case and all, and whether it has to
@@ -390,31 +449,53 @@ pub fn is_word_char(c: char) -> bool {
         || matches!(c, '\u{300}'..='\u{36f}' | '\u{1ab0}'..='\u{1aff}' | '\u{1dc0}'..='\u{1dff}' | '\u{20d0}'..='\u{20ff}' | '\u{fe20}'..='\u{fe2f}')
 }
 
-/// How many occurrences a `*replace` would rewrite, without touching anything.
+/// How many occurrences a `*replace` would rewrite, without touching anything, as far
+/// as [`Count::go_on`] has got with it.
 ///
 /// Runs before the confirmation prompt so the user is told the real scale of
 /// what they are about to do. Deliberately a separate pass rather than a
 /// dry-run flag on [`replace_all`]: the two are read by different code paths
 /// and keeping them apart makes it impossible to accidentally write during a
 /// count.
-///
-/// Files `skip` names are left out: the caller has a newer copy of them than
-/// the disk does (a buffer with unsaved edits) and counts that instead.
-pub fn count(root: &Path, needle: &Needle, opts: &Opts, skip: &dyn Fn(&Path) -> bool) -> Report {
-    if needle.text.is_empty() {
-        return Report::default();
+#[derive(Debug)]
+pub struct Count {
+    pub needle: Needle,
+    files: Files,
+    pub report: Report,
+}
+
+impl Count {
+    pub fn new(root: &Path, needle: &Needle, opts: &Opts) -> Self {
+        Self {
+            needle: needle.clone(),
+            files: Files::new(root, opts),
+            report: Report::default(),
+        }
     }
-    let mut files = walk(root, opts);
-    files.retain(|path| !skip(path));
-    let counts = par_map(&files, |_, path| {
-        read_text(path).map_or(0, |text| needle.find_in(&text).len())
-    });
-    let mut report = Report::default();
-    for n in counts.into_iter().filter(|n| *n > 0) {
-        report.files += 1;
-        report.occurrences += n;
+
+    /// Go on with it until everything is counted, or until it is `until`. Whether
+    /// everything is.
+    ///
+    /// Files in `skip` are left out: the caller has a newer copy of them than
+    /// the disk does (a buffer with unsaved edits) and counts that instead.
+    pub fn go_on(&mut self, until: Option<Instant>, skip: &HashSet<PathBuf>) -> bool {
+        if self.needle.text.is_empty() {
+            return true;
+        }
+        let needle = &self.needle;
+        let count =
+            |path: &Path, text: String| (!skip.contains(path)).then(|| needle.find_in(&text).len());
+        while let Some(some) = self.files.next(until, count) {
+            for n in some.into_iter().filter_map(|(_, n)| n).filter(|n| *n > 0) {
+                self.report.files += 1;
+                self.report.occurrences += n;
+            }
+            if is_past(until) {
+                return false;
+            }
+        }
+        true
     }
-    report
 }
 
 /// Rewrite every occurrence across the project. Case-sensitive, literal.
@@ -422,7 +503,7 @@ pub fn count(root: &Path, needle: &Needle, opts: &Opts, skip: &dyn Fn(&Path) -> 
 ///
 /// There is no undo for this; it edits files on disk, not buffers. The
 /// question a replace puts up first (see `app::plan`) is the only guard,
-/// which is why it quotes the exact counts from [`count`].
+/// which is why it quotes the exact counts from [`Count`].
 ///
 /// On partial failure it keeps going and returns an error naming every file it
 /// could not write, so the user knows exactly what state the project is in.
@@ -436,25 +517,34 @@ pub fn replace_all(
     needle: &Needle,
     replacement: &str,
     opts: &Opts,
-    skip: &dyn Fn(&Path) -> bool,
+    skip: &HashSet<PathBuf>,
 ) -> Result<Report> {
     if needle.text.is_empty() {
         return Ok(Report::default());
     }
     let mut report = Report::default();
     let mut failures: Vec<String> = Vec::new();
-    for path in walk(root, opts).into_iter().filter(|path| !skip(path)) {
-        let Ok(text) = read_text(&path) else { continue };
+    let listing = Listing::whole(root, opts);
+    for path in listing.files {
+        if skip.contains(&path) {
+            continue;
+        }
+        let Some(text) = files::read_text(&path, MAX_FILE_BYTES) else {
+            continue;
+        };
         let (changed, n) = needle.replace_in(&text, replacement);
         if n == 0 {
             continue;
         }
-        match fs::write(&path, changed) {
+        match files::write(&path, &changed) {
             Ok(()) => {
                 report.files += 1;
                 report.occurrences += n;
             }
-            Err(e) => failures.push(format!("{}: {e}", path.display())),
+            Err(e) => {
+                let name = path.strip_prefix(root).unwrap_or(&path);
+                failures.push(format!("{}: {e}", name.display()));
+            }
         }
     }
     if !failures.is_empty() {
@@ -471,12 +561,13 @@ pub fn replace_all(
 /// A prepared literal query.
 ///
 /// Built once per search and reused for every line. That is the whole reason
-/// it is a type rather than a function: `search` runs over every line of every
+/// it is a type rather than a function: a search runs over every line of every
 /// file in the project on every keystroke, so anything allocated per call is
 /// allocated tens of thousands of times per keypress.
 ///
 /// Smart case is decided once, at construction, from the query, see
 /// [`folds_case`].
+#[derive(Debug, Clone)]
 pub struct Matcher {
     /// The pattern, when the query is one, see the module docs. Everything
     /// below is for plain text, and unused then.
@@ -705,20 +796,8 @@ fn truncate(s: &str, max_chars: usize) -> String {
     }
 }
 
-/// Read a file if it is text. Binary files and oversized files are skipped.
-///
-/// "Binary" means "contains a zero byte", the same cheap heuristic `grep`
-/// uses. It is what stops a `.png` or a compiled object from being scanned,
-/// and, in [`replace_all`], from being rewritten.
-fn read_text(path: &Path) -> Result<String> {
-    let bytes = files::read(path, MAX_FILE_BYTES)?;
-    if bytes.contains(&0) {
-        anyhow::bail!("binary");
-    }
-    Ok(String::from_utf8(bytes)?)
-}
-
-/// Every candidate file under `root`, in sorted directory order.
+/// Every folder under a root, that one first, and the files in each, in sorted order.
+/// Each is looked into when it is asked for.
 ///
 /// Shared with the commands, so the two always agree on what the project
 /// contains. Iterative with an explicit stack rather than recursive, so a
@@ -730,42 +809,44 @@ fn read_text(path: &Path) -> Result<String> {
 ///
 /// Directories are pushed reversed so the stack pops them in sorted order,
 /// which is what makes results stable between runs.
-pub fn walk(root: &Path, opts: &Opts) -> Vec<PathBuf> {
-    walk_all(root, opts).files
+#[derive(Debug, Clone)]
+struct Walk {
+    root: PathBuf,
+    opts: Opts,
+    stack: Vec<PathBuf>,
 }
 
-/// Everything [`walk`] finds, with the folders it went through as well.
-#[derive(Debug, Default)]
-pub struct Walked {
-    pub files: Vec<PathBuf>,
-    /// Every folder under the root, empty ones included, in the same sorted
-    /// order. The root itself is not one of them.
-    pub folders: Vec<PathBuf>,
+/// One of them.
+struct Folder {
+    path: PathBuf,
+    files: Vec<PathBuf>,
 }
 
-/// [`walk`], keeping the folders: what a command looks a name up in, since
-/// `goto folder notes` has to find a folder with nothing in it too.
-pub fn walk_all(root: &Path, opts: &Opts) -> Walked {
-    let mut out = Walked::default();
-    let mut stack = vec![root.to_path_buf()];
-    while let Some(dir) = stack.pop() {
-        if dir != root {
-            out.folders.push(dir.clone());
-            if files::made_up(&dir) {
-                continue;
-            }
+impl Walk {
+    fn new(root: &Path, opts: &Opts) -> Self {
+        Self {
+            root: root.to_path_buf(),
+            opts: opts.clone(),
+            stack: vec![root.to_path_buf()],
         }
-        let Ok(entries) = fs::read_dir(&dir) else {
-            continue;
-        };
-        let mut dirs = Vec::new();
+    }
+}
+
+impl Iterator for Walk {
+    type Item = Folder;
+
+    fn next(&mut self) -> Option<Folder> {
+        let path = self.stack.pop()?;
         let mut files = Vec::new();
-        for entry in entries.flatten() {
+        let mut dirs = Vec::new();
+        let beyond = path != self.root && files::made_up(&path);
+        let entries = (!beyond).then(|| fs::read_dir(&path).ok()).flatten();
+        for entry in entries.into_iter().flatten().flatten() {
             let name = entry.file_name().to_string_lossy().into_owned();
-            if opts.ignore.iter().any(|i| i == &name) || NEVER_WALKED.contains(&name.as_str()) {
+            if self.opts.ignore.contains(&name) || NEVER_WALKED.contains(&name.as_str()) {
                 continue;
             }
-            if !opts.show_hidden && name.starts_with('.') {
+            if !self.opts.show_hidden && name.starts_with('.') {
                 continue;
             }
             // Do not follow symlinks: a link back up the tree would loop.
@@ -773,27 +854,78 @@ pub fn walk_all(root: &Path, opts: &Opts) -> Walked {
             if ft.is_symlink() {
                 continue;
             }
-            let path = entry.path();
-            if ft.is_dir() {
-                dirs.push(path);
-            } else {
-                files.push(path);
+            match ft.is_dir() {
+                true => dirs.push(entry.path()),
+                false => files.push(entry.path()),
             }
         }
         files.sort();
-        out.files.extend(files);
         dirs.sort();
         // Pushed reversed so the stack pops them in sorted order.
-        for d in dirs.into_iter().rev() {
-            stack.push(d);
+        self.stack.extend(dirs.into_iter().rev());
+        Some(Folder { path, files })
+    }
+}
+
+/// Every file and folder of a project by name, as far as [`Listing::go_on`] has got:
+/// what a command looks a name up in.
+#[derive(Debug)]
+pub struct Listing {
+    walk: Walk,
+    pub files: Vec<PathBuf>,
+    /// Empty ones too, since `goto folder notes` has to find a folder with nothing in
+    /// it as well. The root itself is not one of them.
+    pub folders: Vec<PathBuf>,
+}
+
+impl Listing {
+    pub fn new(root: &Path, opts: &Opts) -> Self {
+        Self {
+            walk: Walk::new(root, opts),
+            files: Vec::new(),
+            folders: Vec::new(),
         }
     }
-    out
+
+    /// All of one at once.
+    pub fn whole(root: &Path, opts: &Opts) -> Self {
+        let mut listing = Self::new(root, opts);
+        listing.go_on(None);
+        listing
+    }
+
+    /// Go on with it until everything is listed, or until it is `until`. Whether
+    /// everything is.
+    pub fn go_on(&mut self, until: Option<Instant>) -> bool {
+        while let Some(folder) = self.walk.next() {
+            self.files.extend(folder.files);
+            if folder.path != self.walk.root {
+                self.folders.push(folder.path);
+            }
+            if is_past(until) {
+                return false;
+            }
+        }
+        true
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Everything a search finds.
+    fn search(root: &Path, query: &str, opts: &Opts) -> Vec<Hit> {
+        let mut search = Search::new(root, query, opts).expect("something to look for");
+        assert!(search.go_on(None));
+        search.hits()
+    }
+
+    fn count(root: &Path, needle: &Needle, opts: &Opts) -> Report {
+        let mut count = Count::new(root, needle, opts);
+        assert!(count.go_on(None, &HashSet::new()));
+        count.report
+    }
 
     #[test]
     fn a_query_between_slashes_is_a_pattern() {
@@ -885,6 +1017,40 @@ mod tests {
         assert_eq!(hits[0].kind, HitKind::Name);
         assert_eq!(hits[0].text, "widget.py");
         assert!(hits[1..].iter().all(|h| h.kind == HitKind::Content));
+    }
+
+    #[test]
+    fn a_search_that_is_left_again_and_again_finds_the_same() {
+        let td = fixture();
+        for n in 0..40 {
+            let folder = td.path().join(format!("folder{:02}", n % 8));
+            fs::create_dir_all(&folder).unwrap();
+            fs::write(
+                folder.join(format!("widget{n}.md")),
+                "a widget\nanother widget\n",
+            )
+            .unwrap();
+        }
+        for max_results in [MAX_RESULTS, 25] {
+            let opts = Opts {
+                max_results,
+                ..Opts::default()
+            };
+            let all = search(td.path(), "widget", &opts);
+            let mut bit_by_bit = Search::new(td.path(), "widget", &opts).unwrap();
+            let mut before = Vec::new();
+            let mut left = 0;
+            while !bit_by_bit.go_on(Some(Instant::now())) {
+                let now = bit_by_bit.hits();
+                assert!(
+                    before.iter().all(|hit| now.contains(hit)),
+                    "none goes again"
+                );
+                (before, left) = (now, left + 1);
+            }
+            assert!(left > 10, "it got to the end in {left} steps");
+            assert_eq!(bit_by_bit.hits(), all);
+        }
     }
 
     #[test]
@@ -981,8 +1147,8 @@ mod tests {
     #[test]
     fn an_empty_query_finds_nothing() {
         let td = fixture();
-        assert!(search(td.path(), "", &Opts::default()).is_empty());
-        assert!(search(td.path(), "   ", &Opts::default()).is_empty());
+        assert!(Search::new(td.path(), "", &Opts::default()).is_none());
+        assert!(Search::new(td.path(), "   ", &Opts::default()).is_none());
     }
 
     #[test]
@@ -1001,12 +1167,8 @@ mod tests {
     fn count_reports_files_and_occurrences_without_changing_anything() {
         let td = fixture();
         let before = fs::read_to_string(td.path().join("notes/design.md")).unwrap();
-        let report = count(
-            td.path(),
-            &Needle::new("widget", false),
-            &Opts::default(),
-            &|_| false,
-        );
+        let needle = Needle::new("widget", false);
+        let report = count(td.path(), &needle, &Opts::default());
         assert_eq!(report.files, 1, "only the lowercase spelling, in one file");
         assert_eq!(report.occurrences, 1);
         assert_eq!(
@@ -1023,7 +1185,7 @@ mod tests {
             &Needle::new("widget", false),
             "gadget",
             &Opts::default(),
-            &|_| false,
+            &HashSet::new(),
         )
         .unwrap();
         assert_eq!(report.occurrences, 1);
@@ -1043,7 +1205,7 @@ mod tests {
             &Needle::new("widget", false),
             "gadget",
             &Opts::default(),
-            &|_| false,
+            &HashSet::new(),
         )
         .unwrap();
         assert_eq!(
@@ -1066,7 +1228,7 @@ mod tests {
             &Needle::new("", false),
             "x",
             &Opts::default(),
-            &|_| false,
+            &HashSet::new(),
         )
         .unwrap();
         assert_eq!(report, Report::default());
@@ -1075,7 +1237,7 @@ mod tests {
             &Needle::new("absent-string", false),
             "x",
             &Opts::default(),
-            &|_| false,
+            &HashSet::new(),
         )
         .unwrap();
         assert_eq!(report.files, 0);
@@ -1121,9 +1283,9 @@ mod tests {
         let td = fixture();
         fs::write(td.path().join("notes/words.md"), "hi this hi\nhigh hi\n").unwrap();
         let n = Needle::new("hi", true);
-        let report = count(td.path(), &n, &Opts::default(), &|_| false);
+        let report = count(td.path(), &n, &Opts::default());
         assert_eq!((report.files, report.occurrences), (1, 3));
-        replace_all(td.path(), &n, "hey", &Opts::default(), &|_| false).unwrap();
+        replace_all(td.path(), &n, "hey", &Opts::default(), &HashSet::new()).unwrap();
         assert_eq!(
             fs::read_to_string(td.path().join("notes/words.md")).unwrap(),
             "hey this hey\nhigh hey\n"
@@ -1142,8 +1304,8 @@ mod tests {
     fn walking_with_folders_lists_empty_ones_too() {
         let td = fixture();
         fs::create_dir_all(td.path().join("empty/inner")).unwrap();
-        let walked = walk_all(td.path(), &Opts::default());
-        let names: Vec<String> = walked
+        let listing = Listing::whole(td.path(), &Opts::default());
+        let names: Vec<String> = listing
             .folders
             .iter()
             .map(|p| {
@@ -1162,26 +1324,27 @@ mod tests {
     }
 
     #[test]
-    fn lines_where_finds_every_line_with_a_match() {
+    fn lines_are_found_with_a_word_or_with_anything_in_it() {
         let td = fixture();
-        let m = Matcher::new("widget").unwrap();
-        let hits = lines_where(
-            td.path(),
-            &Opts::default(),
-            100,
-            |t| m.is_in(t),
-            |l| m.first(l),
-        );
-        let lines: Vec<(String, usize)> = hits
-            .iter()
-            .map(|h| {
-                (
-                    h.path.file_name().unwrap().to_string_lossy().into_owned(),
-                    h.line,
-                )
-            })
-            .collect();
-        assert!(lines.contains(&("design.md".to_string(), 2)), "{lines:?}");
-        assert!(lines.contains(&("design.md".to_string(), 3)), "{lines:?}");
+        fs::write(td.path().join("notes/words.md"), "hi this hi\nthis\n hi\n").unwrap();
+        let found = |what: &str, whole| -> Vec<(String, usize, usize)> {
+            let opts = Opts::default();
+            let mut lines = Search::lines(td.path(), what, whole, &opts).unwrap();
+            assert!(lines.go_on(None));
+            let hits = lines.hits();
+            assert!(hits.iter().all(|h| h.kind == HitKind::Content));
+            let place = |(h, name): (&Hit, String)| (name, h.line, h.col);
+            hits.iter().zip(names(&hits)).map(place).collect()
+        };
+        let words = |places: &[(usize, usize)]| -> Vec<(String, usize, usize)> {
+            let place = |&(line, col): &(usize, usize)| ("words.md".to_string(), line, col);
+            places.iter().map(place).collect()
+        };
+        assert_eq!(found("hi", true), words(&[(0, 0), (2, 1)]));
+        assert_eq!(found("his", false), words(&[(0, 4), (1, 1)]));
+        let design = |line, col| ("design.md".to_string(), line, col);
+        let widgets = found("widget", true);
+        assert_eq!(widgets[..2], [design(2, 4), design(3, 0)]);
+        assert_eq!(widgets.len(), 3, "and a class in widget.py: {widgets:?}");
     }
 }

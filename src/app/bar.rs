@@ -10,7 +10,8 @@
 //! Every change to the query re-runs the search (once typing pauses, not once
 //! a letter) and the preview follows the highlighted hit, so the pane shows
 //! the file *and* the place in it, marked, before you have committed to
-//! opening anything. The budget that makes this affordable is in
+//! opening anything. In a big project it goes on between the frames, see
+//! [`App::settle`], and the list grows. What makes it affordable is in
 //! [`crate::text::search`], not here.
 //!
 //! A command gets the same treatment: once typing pauses, the line under the
@@ -22,18 +23,24 @@
 //! it and Tab accepts the same string. Splitting it out is what stops the
 //! suggestion on screen from ever differing from the one Tab would take.
 
+use std::collections::HashSet;
 use std::fs;
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use crate::config::Config;
-use crate::text::search::{self, Hit, HitKind};
+use crate::text::search::{self, Hit, HitKind, Search};
 
 use super::App;
 use super::mode::{Bar, COMMAND_SIGIL, Cycle, Focus, Mode};
 use super::parts::{edit_field, safe_join};
+use super::plan::STILL_LOOKING;
 use super::preview::Preview;
+
+/// How long a search is waited for before what there is will do.
+pub(super) const LONG_ENOUGH: Duration = Duration::from_secs(1);
 
 /// Entries that could finish the path fragment `typed`, as whole paths
 /// relative to the project root.
@@ -75,16 +82,16 @@ fn path_candidates(root: &Path, typed: &str, show_hidden: bool) -> Vec<String> {
 }
 
 /// What a search turned up, for the status line. It stops counting at
-/// [`search::MAX_RESULTS`], and says so with a `+`.
-pub(super) fn found(count: usize, query: &str) -> String {
-    let query = query.trim();
-    match count {
-        0 => format!("found nothing for {query}"),
-        1 => format!("found 1 match for {query}"),
-        n => format!(
-            "found {n}{} matches for {query}",
-            if n >= search::MAX_RESULTS { "+" } else { "" }
-        ),
+/// [`search::MAX_RESULTS`], or when a result is taken before it is done, and says so
+/// with a `+`.
+pub(super) fn found(b: &Bar) -> String {
+    let query = b.input.trim();
+    let more = b.searching() || b.results.len() >= search::MAX_RESULTS;
+    match (b.results.len(), more) {
+        (0, _) => format!("found nothing for {query}"),
+        (1, false) => format!("found 1 match for {query}"),
+        (n, false) => format!("found {n} matches for {query}"),
+        (n, true) => format!("found {n}+ matches for {query}"),
     }
 }
 
@@ -333,13 +340,13 @@ fn completion_options(
     // A name: a path from the project root while one is being typed with a
     // slash in it, and otherwise any file or folder in the project by name.
     let names = || -> Vec<String> {
-        if typed.contains(['/', '\\']) || known.is_empty() {
-            path_candidates(root, &typed, show_hidden)
-        } else {
-            let mut out: Vec<String> = known.to_vec();
-            out.extend(path_candidates(root, &typed, show_hidden));
-            out
+        let paths = path_candidates(root, &typed, show_hidden);
+        if typed.contains(['/', '\\']) {
+            return paths;
         }
+        // Only those that will do: a big project has a great many.
+        let known = known.iter().filter(|name| name.starts_with(&typed));
+        known.cloned().chain(paths).collect()
     };
     let offer = |w: &[&str]| w.iter().map(|s| s.to_string()).collect::<Vec<_>>();
 
@@ -414,10 +421,11 @@ fn completion_options(
         _ if REPLACE.contains(&v) && said("in") => names(),
         _ => return None,
     };
-    let mut matches: Vec<String> = Vec::new();
-    for c in candidates {
-        if c.starts_with(&typed) && !matches.contains(&c) {
-            matches.push(c);
+    let mut offered = HashSet::new();
+    let mut matches = Vec::new();
+    for c in &candidates {
+        if c.starts_with(&typed) && offered.insert(c) {
+            matches.push(c.clone());
         }
     }
     (!matches.is_empty()).then_some((typed, matches))
@@ -499,11 +507,8 @@ impl App {
         }
         // Moving through the results, or taking one, needs them to be the
         // results for what is typed. A command plans afresh on Enter anyway.
-        if b.stale
-            && !b.is_command()
-            && matches!(key.code, KeyCode::Enter | KeyCode::Up | KeyCode::Down)
-        {
-            self.refresh_search(&mut b);
+        if b.searching() && matches!(key.code, KeyCode::Enter | KeyCode::Up | KeyCode::Down) {
+            self.wait_for_results(&mut b);
         }
         match key.code {
             KeyCode::Esc => {
@@ -513,11 +518,14 @@ impl App {
             KeyCode::Enter => {
                 if b.is_command() {
                     self.run_command(b.command());
-                } else if let Some(hit) = b.results.get(b.selected).cloned() {
-                    self.jump_to(&hit);
-                    self.status = found(b.results.len(), &b.input);
+                } else if b.results.is_empty() && b.searching() {
+                    // There is nothing to take yet, and it may be a while until there is.
+                    self.mode = Mode::Bar(b);
                 } else {
-                    self.status = found(0, &b.input);
+                    if let Some(hit) = b.results.get(b.selected).cloned() {
+                        self.jump_to(&hit);
+                    }
+                    self.status = found(&b);
                 }
                 return;
             }
@@ -537,17 +545,7 @@ impl App {
             }
             KeyCode::Tab => {
                 if b.is_command() {
-                    if let Some(said) = complete_command(
-                        &mut b,
-                        self.tree.root_path(),
-                        self.config.hidden_files,
-                        &self.plugins.commands(),
-                        self.known_names(),
-                        &self.branch_names(),
-                    ) {
-                        self.status = said;
-                    }
-                    b.stale = true;
+                    self.complete(&mut b);
                 }
                 self.mode = Mode::Bar(b);
                 return;
@@ -568,17 +566,7 @@ impl App {
         // doing the same thing, to what is drawn there. Anywhere else it
         // moves along the text as it always did.
         if key.code == KeyCode::Right && b.is_command() && b.cursor == b.input.chars().count() {
-            if let Some(said) = complete_command(
-                &mut b,
-                self.tree.root_path(),
-                self.config.hidden_files,
-                &self.plugins.commands(),
-                self.known_names(),
-                &self.branch_names(),
-            ) {
-                self.status = said;
-            }
-            b.stale = true;
+            self.complete(&mut b);
         } else {
             edit_field(&mut b.input, &mut b.cursor, floor, key);
         }
@@ -590,6 +578,7 @@ impl App {
         // The line may have just become a command, or stopped being one.
         if b.is_command() {
             b.results.clear();
+            b.search = None;
             b.searched = false;
             b.selected = 0;
             b.stale = true;
@@ -598,6 +587,21 @@ impl App {
             b.stale = true;
         }
         self.mode = Mode::Bar(b);
+    }
+
+    /// Take up the gray suggestion after a command, or say what there is to choose from.
+    fn complete(&mut self, b: &mut Bar) {
+        if let Some(said) = complete_command(
+            b,
+            self.tree.root_path(),
+            self.config.hidden_files,
+            &self.plugins.commands(),
+            self.known_names(),
+            &self.branch_names(),
+        ) {
+            self.status = said;
+        }
+        b.stale = true;
     }
 
     /// Every branch's name, for Tab after `*switch` and the like.
@@ -615,33 +619,69 @@ impl App {
     /// search. The event loop calls this before every frame, and `on_key`
     /// after every key a test sends, so nothing ever draws or reads stale
     /// results.
-    pub fn settle(&mut self) {
-        // What reading code for the bar kept goes once it has closed, however
+    ///
+    /// What has to be looked for in the whole project is only looked for `within` that
+    /// time, and gone on with the next, see [`App::unsettled`]. So there is always a
+    /// frame soon, with what was typed in it and what has been found.
+    pub fn settle(&mut self, within: Option<Duration>) {
+        // What was listed and read for the bar goes once it has closed, however
         // it closed.
         if !matches!(self.mode, Mode::Bar(_)) {
+            self.forget_names();
             self.forget_reading();
         }
-        if !matches!(&self.mode, Mode::Bar(b) if b.stale) {
+        if !self.unsettled() {
             return;
         }
         // Taken out while it runs, the same as while a key is handled.
         if let Mode::Bar(mut b) = std::mem::replace(&mut self.mode, Mode::Normal) {
             if b.is_command() {
-                b.stale = false;
                 let line = b.command().to_string();
-                b.plan = (!line.trim().is_empty()).then(|| self.preview_command(&line));
+                b.stale = false;
+                b.plan = (!line.trim().is_empty()).then(|| {
+                    let plan = self.preview_command(&line, within);
+                    b.stale = plan.is_none();
+                    plan.unwrap_or_else(|| Ok(STILL_LOOKING.into()))
+                });
             } else {
-                self.refresh_search(&mut b);
+                self.refresh_search(&mut b, within.map(|within| Instant::now() + within));
             }
             self.mode = Mode::Bar(b);
         }
     }
 
-    /// The search and its first hit in the preview, for the query as typed.
-    fn refresh_search(&mut self, b: &mut Bar) {
-        b.stale = false;
-        self.run_search(b);
-        self.preview_hit(b);
+    /// Whether the bar has more to say than it does, once it is [settled](App::settle)
+    /// again.
+    pub fn unsettled(&self) -> bool {
+        matches!(&self.mode, Mode::Bar(b) if b.stale || b.searching())
+    }
+
+    /// The results for what is typed, for a key that does something with them: all of
+    /// them, unless the search takes longer than [`LONG_ENOUGH`]. Then it is those that
+    /// there are.
+    fn wait_for_results(&mut self, b: &mut Bar) {
+        let search = b.search.as_ref().filter(|_| !b.stale);
+        let until = search.map_or_else(Instant::now, |search| search.began) + LONG_ENOUGH;
+        if Instant::now() < until {
+            self.refresh_search(b, Some(until));
+        }
+    }
+
+    /// The search for the query as typed, begun or gone on with, and the hit that is
+    /// picked in the preview.
+    fn refresh_search(&mut self, b: &mut Bar, until: Option<Instant>) {
+        if std::mem::take(&mut b.stale) {
+            let search = Search::new(self.tree.root_path(), &b.input, &self.search_opts());
+            b.search = search.map(Box::new);
+            b.searched = b.search.is_some();
+            b.results.clear();
+            b.selected = 0;
+        }
+        let picked = b.results.get(b.selected).cloned();
+        self.run_search(b, until);
+        if b.results.get(b.selected) != picked.as_ref() {
+            self.preview_hit(b);
+        }
     }
 
     /// The query the bar is currently searching for, if it is searching.
@@ -657,9 +697,7 @@ impl App {
         }
     }
 
-    /// Re-run the query from scratch and reset the result cursor. Called once
-    /// the query has stopped changing for the moment, see [`App::settle`],
-    /// and `search`'s module docs for why from scratch is fine.
+    /// Let the search go on, and take over what it has found.
     ///
     /// A search started from inside a file lists that file's hits first. When
     /// you search while writing, the word you are looking for is usually one
@@ -669,16 +707,29 @@ impl App {
     /// reach them) and this is only about which end they come out of.
     ///
     /// A stable sort on one boolean, so everything else keeps the order
-    /// [`search::search`] gave it: names before contents, directory order
-    /// within each.
-    fn run_search(&mut self, b: &mut Bar) {
-        let opts = self.search_opts();
-        b.results = search::search(self.tree.root_path(), &b.input, &opts);
+    /// [`Search`] gave it: names before contents, directory order within each.
+    ///
+    /// The first hit is picked, until another is. That one stays it, wherever in the
+    /// list it is by now.
+    fn run_search(&mut self, b: &mut Bar, until: Option<Instant>) {
+        let Some(search) = &mut b.search else { return };
+        let all = search.go_on(until);
+        let found = search.hits();
+        if all {
+            b.search = None;
+        }
+        let picked = b
+            .results
+            .get(b.selected)
+            .filter(|_| b.selected > 0)
+            .cloned();
+        b.results = found;
         if let Some(home) = &b.home {
             b.results.sort_by_key(|hit| &hit.path != home);
         }
-        b.searched = !b.input.trim().is_empty();
-        b.selected = 0;
+        b.selected = picked
+            .and_then(|picked| b.results.iter().position(|hit| *hit == picked))
+            .unwrap_or(0);
     }
 
     /// Show the highlighted result in the preview pane without leaving the bar.

@@ -171,21 +171,20 @@ pub use self::source::{Button as GitButton, GitFocus, GitPane, Row as GitRow};
 pub use self::split::{MIN_PANE_HEIGHT, MIN_PANE_WIDTH, Split};
 use self::watch::Watch;
 
-use self::parts::display_name;
-
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use anyhow::{Result, anyhow};
 
 use crate::config::keys::{Keyboard, Keymap};
 use crate::config::{Config, Host, Palette};
-use crate::files::project;
 use crate::files::size::Size;
 use crate::files::tree::{Row, Tree};
+use crate::files::{display_name, project};
 use crate::text::editor::Editor;
 use crate::text::highlight::{Highlighter, Resume};
-use crate::text::search::{self};
+use crate::text::search;
 
 /// Everything mutable. One of these exists for the life of the program;
 /// `ui::draw` reads it and `handle_key` writes it.
@@ -301,8 +300,12 @@ pub struct App {
     pub update_on_exit: Option<String>,
     /// The project's files and folders, listed for looking up the names a
     /// command says. Kept while the bar is open, so it is not walked again on
-    /// every keystroke; dropped when a command runs, see `plan`.
+    /// every keystroke; dropped when a command runs and with the bar, see `plan`.
     names: Option<plan::Names>,
+    /// What the bar looks through the whole project for, where that takes a while, and
+    /// how long it may look for each thing at a time, see [`App::settle`]. Enter waits.
+    unfinished: plan::Unfinished,
+    plan_within: Option<Duration>,
     /// The copy of the grammars `goto function` parses with, kept while the
     /// bar is open, see `plan`.
     reading: Option<plan::Reading>,
@@ -495,6 +498,8 @@ impl App {
             update_asker: update::Asker::Start,
             update_on_exit: None,
             names: None,
+            unfinished: Default::default(),
+            plan_within: None,
             reading: None,
             found: Default::default(),
             replace_count: None,

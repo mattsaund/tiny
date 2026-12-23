@@ -43,8 +43,9 @@ pub(super) enum Said {
     Screen {
         passes_on: bool,
     },
-    /// What kind of terminal it is, which nobody wants to know. It is asked
-    /// last, so everything before it has been answered or never will be.
+    /// What kind of terminal it is, or that all is well with it, which nobody wants
+    /// to know. It is asked last, so everything before it has been answered or never
+    /// will be.
     Kind,
     /// The terminal has other colors than it had.
     Repainted,
@@ -97,13 +98,16 @@ pub(super) fn unfinished(bytes: &[u8], host: &Host) -> (Said, usize) {
     }
 }
 
-/// The text of a paste, from what came between its marks.
+/// The text of a paste, from what came between its marks. Most terminals end a line
+/// in it with what the Enter key says, and some with what is at the end of one in a
+/// file, which here all are.
 pub(super) fn text(bytes: &[u8], host: &Host) -> String {
-    match std::str::from_utf8(bytes) {
-        Ok(text) => text.to_string(),
-        Err(_) if host.utf8 => String::from_utf8_lossy(bytes).into_owned(),
+    let text = match std::str::from_utf8(bytes) {
+        Ok(text) => text.into(),
+        Err(_) if host.utf8 => String::from_utf8_lossy(bytes),
         Err(_) => bytes.iter().map(|&b| char::from(b)).collect(),
-    }
+    };
+    text.replace("\r\n", "\n").replace('\r', "\n")
 }
 
 fn key(code: KeyCode, held: KeyModifiers) -> Said {
@@ -355,6 +359,7 @@ fn numbers(between: &str, about: u8) -> Said {
         }
         b'Z' => key(KeyCode::BackTab, all | KeyModifiers::SHIFT),
         b'z' => first.map_or(Said::Nothing, suns),
+        b'n' if between == "0" => Said::Kind,
         b'I' if between.is_empty() => Said::Event(Event::FocusGained),
         b'O' if between.is_empty() => Said::Event(Event::FocusLost),
         b'R' => match (first, second) {
@@ -677,6 +682,7 @@ mod tests {
             (b"\x1b]4;0;rgb:0000/0000/0000\x1b\\", &Said::Nothing),
             (b"\x1b[?62;22c", &Said::Kind),
             (b"\x1b[?6c", &Said::Kind),
+            (b"\x1b[0n", &Said::Kind),
             (b"\x1b[?997;2n", &Said::Repainted),
             (b"\x1b[?15;1n", &Said::Nothing),
             (b"\x1b[>41;354;0c", &Said::Nothing),

@@ -3,9 +3,9 @@
 //! # Asking
 //!
 //! A release is a tag on GitHub, and `…/releases/latest` redirects to the
-//! newest one. [`Check::start`] asks for that redirect on a thread of its own
-//! (with `curl`, or whatever the system has instead, see [`fetchers`] and
-//! `windows`, so tiny carries no HTTP or TLS code of its own) and the event
+//! newest one. [`Check::start`] asks where to on a thread of its own (with
+//! `curl`, or whatever the system has instead, see [`fetchers`], [`ask_with`]
+//! and `windows`, so tiny carries no HTTP or TLS code of its own) and the event
 //! loop collects the answer on its idle tick, the way it collects a git push.
 //! Nothing ever waits on it: offline, behind a firewall, or with nothing to ask
 //! with, the answer is simply that there is nothing newer.
@@ -270,34 +270,30 @@ pub fn latest() -> Result<String> {
 /// [`fetchers`].
 ///
 /// With `curl`, a `HEAD` request: only the redirect is wanted, not the page it
-/// points at. The others cannot say where they were sent, so they fetch what
-/// GitHub says about the release to programs, which names it.
+/// points at. The others cannot say where they were sent, so they fetch the file
+/// of the release that has nothing in it but its version.
 fn ask_with(fetcher: &[&str]) -> Result<Option<String>> {
     let mut ask = Command::new(fetcher[0]);
     if fetcher[0] == "curl" {
         ask.args(["-fsSI", "--max-time", "8"]).arg(newest());
     } else {
-        let api = "https://api.github.com/repos/";
         ask.args(&fetcher[1..])
-            .arg(newest().replacen("https://github.com/", api, 1));
+            .arg(format!("{}/download/VERSION", newest()));
     }
     match ask.stdin(Stdio::null()).output() {
         Ok(out) if out.status.success() => {
             let said = String::from_utf8_lossy(&out.stdout);
-            Ok(tag_from_headers(&said).or_else(|| tag_from_json(&said)))
+            Ok(tag_from_headers(&said).or_else(|| version_alone(&said)))
         }
         _ => Err(anyhow!(UNREACHABLE)),
     }
 }
 
-/// The release GitHub's answer to a program is about: `"tag_name": "v0.4.6"`,
-/// somewhere in a page of JSON. The one thing wanted from it is a version, so
-/// nothing but the characters of one is taken for one.
-fn tag_from_json(json: &str) -> Option<String> {
-    let (_, after) = json.split_once("\"tag_name\"")?;
-    let value = after.trim_start().strip_prefix(':')?.trim_start();
-    let (tag, _) = value.strip_prefix('"')?.split_once('"')?;
-    parse(tag).map(|_| tag.to_string())
+/// The version that is all there is in `text`.
+fn version_alone(text: &str) -> Option<String> {
+    let version = text.trim();
+    let one_word = version.bytes().all(|b| b.is_ascii_graphic());
+    (one_word && parse(version).is_some()).then(|| version.to_string())
 }
 
 /// The release a `…/releases/latest` redirect points at, from the response
@@ -354,6 +350,8 @@ pub fn install(version: &str) -> Result<PathBuf> {
     let folder = exe
         .parent()
         .ok_or_else(|| anyhow!("cannot tell where tiny is installed"))?;
+    #[cfg(windows)]
+    let _title = windows::Title::keep();
     let status = installer()
         .env("TINY_PREFIX", folder)
         // So the installer does not ask again about git and ffmpeg: that was
@@ -511,20 +509,19 @@ mod tests {
     }
 
     #[test]
-    fn the_newest_release_is_read_out_of_githubs_answer_to_a_program() {
-        let json = r#"{"url": "https://api.github.com/repos/a/b/releases/1",
-            "tag_name": "v0.9.1", "name": "tiny 0.9.1"}"#;
-        assert_eq!(tag_from_json(json).as_deref(), Some("v0.9.1"));
-        assert_eq!(
-            tag_from_json(r#"{"tag_name":"v1.0.0"}"#).as_deref(),
-            Some("v1.0.0")
-        );
-        // GitHub saying no, and anything that is not a version.
-        assert_eq!(
-            tag_from_json(r#"{"message": "API rate limit exceeded"}"#),
-            None
-        );
-        assert_eq!(tag_from_json(r#"{"tag_name": "v1; rm -rf ~"}"#), None);
+    fn a_file_with_a_version_in_it_names_the_release() {
+        assert_eq!(version_alone("0.9.8\n").as_deref(), Some("0.9.8"));
+        assert_eq!(version_alone("1.0.0\r\n").as_deref(), Some("1.0.0"));
+        for other in [
+            "",
+            "\n",
+            "Not Found",
+            "0.9",
+            "<html>\n0.9.8",
+            "0.9.8-1 \x1b[2J",
+        ] {
+            assert_eq!(version_alone(other), None, "{other:?}");
+        }
     }
 
     #[test]

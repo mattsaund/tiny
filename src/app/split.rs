@@ -43,12 +43,12 @@
 
 use ratatui::layout::Rect;
 
+use crate::files::display_name;
 use crate::text::editor::{Editor, View};
 use crate::text::highlight::Resume;
 
 use super::App;
 use super::mode::{Focus, Window};
-use super::parts::display_name;
 use super::preview::Preview;
 
 /// The narrowest a pane may be split into. Below this a pane is too narrow

@@ -532,6 +532,55 @@ fn a_rename_onto_a_link_to_the_same_file_is_refused() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn a_link_that_leads_nowhere_is_there_all_the_same() {
+    let (td, mut app) = fixture();
+    let link = td.path().join("lost.md");
+    std::os::unix::fs::symlink("nowhere", &link).unwrap();
+    command(&mut app, "reload");
+    for line in [
+        "new lost.md",
+        "copy README.md to lost.md",
+        "rename README.md to lost.md",
+    ] {
+        command(&mut app, line);
+        assert!(app.status.contains("already exists"), "{}", app.status);
+        assert_eq!(fs::read_link(&link).unwrap(), Path::new("nowhere"));
+    }
+    assert!(td.path().join("README.md").is_file());
+    assert!(!td.path().join("nowhere").exists());
+
+    command(&mut app, "rename lost.md to found.md");
+    assert!(fs::symlink_metadata(&link).is_err(), "{}", app.status);
+    command(&mut app, "delete found.md");
+    app.on_key(ch('y'));
+    let link = td.path().join("found.md");
+    assert!(fs::symlink_metadata(&link).is_err(), "{}", app.status);
+}
+
+#[cfg(unix)]
+#[test]
+fn half_a_copy_is_not_left_behind() {
+    use std::os::unix::fs::PermissionsExt;
+    let (td, mut app) = fixture();
+    let secret = td.path().join("notes/secret.md");
+    fs::write(&secret, "for nobody\n").unwrap();
+    fs::set_permissions(&secret, PermissionsExt::from_mode(0o000)).unwrap();
+    if fs::read(&secret).is_ok() {
+        // Somebody who may read everything runs this.
+        return;
+    }
+    command(&mut app, "reload");
+    command(&mut app, "copy notes to archive");
+    assert!(app.status.contains("cannot copy"), "{}", app.status);
+    assert!(!td.path().join("archive").exists());
+    command(&mut app, "copy notes/secret.md to open.md");
+    assert!(app.status.contains("cannot copy"), "{}", app.status);
+    assert!(!td.path().join("open.md").exists());
+    assert!(td.path().join("notes/design.md").is_file());
+}
+
 #[test]
 fn a_rename_typed_in_another_case_carries_the_unsaved_edits() {
     let (td, mut app) = fixture();

@@ -26,12 +26,11 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, anyhow};
 
-use crate::files;
-use crate::text::editor::Editor;
+use crate::files::{self, display_name};
 
 use super::App;
 use super::mode::{Confirm, ConfirmKind, Focus, Mode};
-use super::parts::{display_name, plural, safe_join};
+use super::parts::{plural, safe_join};
 use super::preview::Preview;
 
 /// Copy a file. Not a pipe or a device, which would be read as one until it ends.
@@ -155,7 +154,7 @@ fn free_name(dir: &Path, src: &Path) -> Result<PathBuf> {
         .file_name()
         .ok_or_else(|| anyhow!("cannot copy {}", display_name(src)))?;
     let first = dir.join(name);
-    if !first.exists() {
+    if !files::taken(&first) {
         return Ok(first);
     }
     let name = Path::new(name);
@@ -174,7 +173,7 @@ fn free_name(dir: &Path, src: &Path) -> Result<PathBuf> {
             Some(e) => dir.join(format!("{base}.{e}")),
             None => dir.join(base),
         };
-        if !candidate.exists() {
+        if !files::taken(&candidate) {
             return Ok(candidate);
         }
     }
@@ -235,7 +234,7 @@ impl App {
         if dst == src {
             return Err(anyhow!("{} is already there", display_name(src)));
         }
-        if dst.exists() {
+        if files::taken(&dst) {
             return Err(anyhow!("{} already exists", display_name(&dst)));
         }
         // Copying a folder into itself would walk into what it is writing.
@@ -247,12 +246,17 @@ impl App {
                 .with_context(|| format!("cannot create {}", parent.display()))?;
         }
 
-        let left_out = if meta.is_dir() {
+        let copied = if meta.is_dir() {
             copy_tree(src, &dst)
         } else {
             copy_file(src, &dst).map(|()| 0)
+        };
+        if copied.is_err() {
+            // Nothing was called that a moment ago, so all there is of it is the
+            // part that was copied, by a name that says it is the whole.
+            let _ = fs::remove_file(&dst).or_else(|_| fs::remove_dir_all(&dst));
         }
-        .with_context(|| {
+        let left_out = copied.with_context(|| {
             format!(
                 "cannot copy {} to {}",
                 display_name(src),
@@ -303,12 +307,13 @@ impl App {
         }
         let path = ed.path.clone();
         let name = display_name(&path);
-        match ed.save() {
+        let saved = ed.save();
+        // Our own write, stamped as ours, so the disk watcher does not take it
+        // for someone else's, even one that came to nothing.
+        self.note_file(&path);
+        match saved {
             Ok(()) => {
                 self.status = format!("saved {name}");
-                // Our own write, stamped as ours, so the disk watcher does not
-                // take it for someone else's.
-                self.note_file(&path);
                 self.tell_plugins_of_a_save(&path);
                 self.recolor();
             }
@@ -383,14 +388,17 @@ impl App {
     pub(super) fn save_each(&mut self, paths: &[PathBuf]) -> (usize, Vec<String>) {
         let (mut saved, mut failed) = (0usize, Vec::new());
         for path in paths {
-            match self.buffers.get_mut(path).map(Editor::save) {
-                Some(Ok(())) => {
+            let Some(ed) = self.buffers.get_mut(path) else {
+                continue;
+            };
+            let written = ed.save();
+            self.note_file(path);
+            match written {
+                Ok(()) => {
                     saved += 1;
-                    self.note_file(path);
                     self.tell_plugins_of_a_save(path);
                 }
-                Some(Err(e)) => failed.push(format!("{}: {e}", display_name(path))),
-                None => {}
+                Err(e) => failed.push(format!("{}: {e}", display_name(path))),
             }
         }
         if saved > 0 {
@@ -418,7 +426,7 @@ impl App {
     /// intermediate directories too, so `notes/2026/today.md` works in one go.
     pub(super) fn create_entry(&mut self, base: &Path, name: &str, is_dir: bool) -> Result<String> {
         let target = safe_join(base, name, self.tree.root_path())?;
-        if target.exists() {
+        if files::taken(&target) {
             return Err(anyhow!("{} already exists", display_name(&target)));
         }
         if is_dir {
@@ -453,7 +461,7 @@ impl App {
         if from == self.tree.root_path() {
             return Err(anyhow!("cannot rename the project root"));
         }
-        if !from.exists() {
+        if !files::taken(from) {
             return Err(anyhow!("{} is not here", display_name(from)));
         }
         if target == from {
@@ -464,7 +472,7 @@ impl App {
         if target.starts_with(from) {
             return Err(anyhow!("cannot move {} into itself", display_name(from)));
         }
-        if target.exists() && !same_file(target, from) {
+        if files::taken(target) && !same_file(target, from) {
             return Err(anyhow!("{} already exists", display_name(target)));
         }
         if let Some(parent) = target.parent() {

@@ -1711,7 +1711,7 @@ fn publish_commits_what_there_is_and_pushes_it_to_an_address() {
     // What Enter will do is said first.
     command_bar(&mut app);
     type_str(&mut app, &format!("publish {url}"));
-    app.settle();
+    app.settle(None);
     let Mode::Bar(b) = &app.mode else {
         panic!("the bar is open")
     };

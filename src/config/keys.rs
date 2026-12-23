@@ -213,8 +213,8 @@ impl Keyboard {
 ///
 /// The order here is the order the keybinds window lists them in, and the
 /// index into [`Keymap`]'s table, so adding one in the middle is fine, but it
-/// must also gain a row in [`TABLE`]. The `every_action_is_in_the_table` test
-/// checks that.
+/// must also gain a row in [`TABLE`]. A test checks that every one is there,
+/// exactly once.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Action {
     // Everywhere. Each of these works while you are typing into a file as

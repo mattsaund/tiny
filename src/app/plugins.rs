@@ -127,9 +127,10 @@ impl App {
         let Some(ed) = self.buffers.get_mut(path).filter(|ed| ed.dirty) else {
             return;
         };
-        match ed.save() {
-            Ok(()) => self.note_file(path),
-            Err(e) => self.status = format!("save failed: {e}"),
+        let saved = ed.save();
+        self.note_file(path);
+        if let Err(e) = saved {
+            self.status = format!("save failed: {e}");
         }
     }
 

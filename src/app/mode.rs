@@ -12,7 +12,7 @@
 
 use std::path::PathBuf;
 
-use crate::text::search::Hit;
+use crate::text::search::{Hit, Search};
 
 /// Which pane has the keyboard. Combined with [`Mode`], this determines how
 /// any given key is interpreted.
@@ -56,6 +56,8 @@ pub struct Bar {
     /// Re-run from scratch whenever the query changes. See the module docs in
     /// `search` for why that is affordable.
     pub results: Vec<Hit>,
+    /// What finds them, while there is more to look at.
+    pub(super) search: Option<Box<Search>>,
     /// The query has been typed into since `results` were found. They are
     /// found again before the next frame, or before a key that reads them,
     /// not per keystroke, so a burst of typing costs one search, not one a
@@ -101,6 +103,7 @@ impl Bar {
             cursor: input.chars().count(),
             input,
             results: Vec::new(),
+            search: None,
             selected: 0,
             searched: false,
             stale: false,
@@ -115,6 +118,11 @@ impl Bar {
     /// into a search and the results come straight back.
     pub fn is_command(&self) -> bool {
         self.input.starts_with(COMMAND_SIGIL)
+    }
+
+    /// Whether `results` are not all there are, or not yet those for what is typed.
+    pub fn searching(&self) -> bool {
+        self.search.is_some() || (self.stale && !self.is_command())
     }
 
     /// The command itself, without the sigil. Empty for a search.

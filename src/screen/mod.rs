@@ -129,8 +129,9 @@ fn begin(host: &Host) -> io::Result<Terminal> {
     // terminal translates a notch into three arrow keys of its own, which is
     // why scrolling used to jump. And a paste from the terminal's own paste
     // key arrives as one piece, rather than as keys typed so fast that
-    // auto-indent indents each line a little more than the last. Best-effort,
-    // both: a terminal without them is perfectly usable from the keyboard.
+    // auto-indent indents each line a little more than the last. Windows keeps
+    // that to itself, and `input` has to find out. Best-effort, both: a terminal
+    // without them is perfectly usable from the keyboard.
     let _ = execute!(out, EnableMouseCapture);
     let _ = execute!(out, EnableBracketedPaste);
     Ok(terminal)

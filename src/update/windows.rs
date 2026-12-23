@@ -20,6 +20,7 @@ use windows_sys::Win32::Networking::WinHttp::{
     WINHTTP_OPTION_REDIRECT_POLICY, WINHTTP_OPTION_REDIRECT_POLICY_NEVER,
     WINHTTP_OPTION_SECURE_PROTOCOLS, WINHTTP_QUERY_LOCATION,
 };
+use windows_sys::Win32::System::Console::{GetConsoleTitleW, SetConsoleTitleW};
 use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 use windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW;
 use windows_sys::core::{BOOL, PCWSTR};
@@ -186,6 +187,31 @@ pub(super) fn leads_to(address: &str) -> Result<Option<String>> {
         )
     };
     Ok((sent != 0).then(|| String::from_utf16_lossy(&to[..bytes as usize / 2])))
+}
+
+/// What the window is called, which it is called again once this goes out of sight.
+/// The PowerShell of Windows 8 gives the window it runs in its own name, and leaves
+/// it at that.
+pub(super) struct Title(Vec<u16>);
+
+impl Title {
+    pub(super) fn keep() -> Self {
+        let mut title = vec![0; 1024];
+        // SAFETY: there is as much room as it says.
+        let length = unsafe { GetConsoleTitleW(title.as_mut_ptr(), title.len() as u32) };
+        title.truncate(length as usize);
+        title.push(0);
+        Self(title)
+    }
+}
+
+impl Drop for Title {
+    fn drop(&mut self) {
+        if self.0.len() > 1 {
+            // SAFETY: it has a zero at the end.
+            unsafe { SetConsoleTitleW(self.0.as_ptr()) };
+        }
+    }
 }
 
 /// `text` as Windows takes it, with a zero at the end.

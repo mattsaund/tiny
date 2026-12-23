@@ -174,7 +174,8 @@ fn coord(rows: u16, cols: u16) -> COORD {
     }
 }
 
-/// The ConPTY. Closing it ends what still runs in it.
+/// The ConPTY. Closing it ends what still runs in it, which has up to five seconds for
+/// that. Windows waits for it, and so does the thread it is closed in, but nobody else.
 struct Console {
     console: HPCON,
     functions: &'static Functions,
@@ -182,8 +183,10 @@ struct Console {
 
 impl Drop for Console {
     fn drop(&mut self) {
+        let (console, functions) = (self.console, self.functions);
         // SAFETY: opened in `start`, and closed only here.
-        unsafe { (self.functions.close)(self.console) }
+        let close = move || unsafe { (functions.close)(console) };
+        let _ = std::thread::Builder::new().spawn(close);
     }
 }
 

@@ -31,7 +31,7 @@
 //! other way around, a long paste into a program that does not read kept tiny
 //! until it did. So there is a thread to hand over what is typed as well.
 
-use std::io::{Read, Write};
+use std::io::{ErrorKind, Read, Write};
 use std::num::NonZeroU16;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -264,15 +264,23 @@ fn read(mut from: impl Read, written: &Weak<Mutex<Vec<u8>>>) {
 /// Hand over what is `typed` to a shell, as it comes, until nobody has that any
 /// more.
 fn hand_over(typed: &Weak<Mutex<Vec<u8>>>, mut to: impl Write) {
-    while let Some(typed) = typed.upgrade() {
-        let bytes = std::mem::take(&mut *lock(&typed));
-        drop(typed);
+    while let Some(waiting) = typed.upgrade() {
+        let bytes = std::mem::take(&mut *lock(&waiting));
+        drop(waiting);
         if bytes.is_empty() {
             thread::park();
         }
-        for some in bytes.chunks(AT_ONCE) {
-            if to.write_all(some).is_err() || to.flush().is_err() {
+        let mut rest = &bytes[..];
+        while !rest.is_empty() {
+            // The program may never read it, and then the pane is closed.
+            if typed.strong_count() == 0 {
                 return;
+            }
+            let some = rest.get(..AT_ONCE).unwrap_or(rest);
+            match to.write(some) {
+                Ok(n @ 1..) => rest = &rest[n..],
+                Err(e) if e.kind() == ErrorKind::Interrupted => {}
+                _ => return,
             }
             if cfg!(target_os = "hurd") {
                 thread::sleep(Duration::from_millis(1));
@@ -483,14 +491,18 @@ impl Shell {
         self.tell_size();
     }
 
+    /// Whether the shell has been let into its terminal. A ConPTY asks where the cursor
+    /// is before it does that, and says nothing else until it is told.
+    fn let_in(&self) -> bool {
+        cfg!(unix) || self.heard > b"\x1b[6n".len()
+    }
+
     /// Tell the pseudo-terminal of a new size, once there is somebody to hear it. A
-    /// ConPTY asks where the cursor is before it lets the shell in, and one from before
-    /// Windows 11 can forget the size it is told until then. The shell went on drawing
-    /// for the one it was started with, and left a letter on a row of its own wherever
-    /// it broke a line.
+    /// ConPTY from before Windows 11 can forget the size it is told until then. The
+    /// shell went on drawing for the one it was started with, and left a letter on a
+    /// row of its own wherever it broke a line.
     fn tell_size(&mut self) {
-        let heard = cfg!(unix) || self.heard > b"\x1b[6n".len();
-        if heard && std::mem::take(&mut self.untold) {
+        if self.let_in() && std::mem::take(&mut self.untold) {
             let _ = self.pty.resize(self.size.0, self.size.1);
         }
     }
@@ -525,6 +537,13 @@ impl Drop for Shell {
         self.reader.thread().unpark();
         self.typed = Arc::default();
         self.typist.thread().unpark();
+        // It would go on waiting for that, and never end.
+        if !self.let_in() {
+            let _ = self
+                .pty
+                .writer()
+                .and_then(|mut to| to.write_all(b"\x1b[1;1R"));
+        }
         let _ = self.pty.kill();
     }
 }
@@ -785,6 +804,37 @@ mod tests {
             b"\x1bOA",
             "what a full-screen program asks for"
         );
+    }
+
+    /// Without `stty` a program cannot say that it wants what is typed as it comes,
+    /// and what is longer than a line is dropped before anybody has to wait.
+    #[cfg(all(unix, not(target_os = "redox")))]
+    #[test]
+    fn a_paste_that_nobody_reads_goes_with_the_pane() {
+        let mut program = Command::new("sh");
+        program.args(["-c", "stty raw; echo deaf; sleep 100"]);
+        let starting = STARTING.lock();
+        let mut pty = Pty::start(program, 24, 80).unwrap();
+        drop(starting);
+        let (mut from, mut said) = (pty.reader().unwrap(), Vec::new());
+        while !said.windows(4).any(|some| some == b"deaf") {
+            let mut some = [0; 64];
+            let n = from.read(&mut some).unwrap();
+            said.extend_from_slice(&some[..n]);
+        }
+        let typed = Arc::new(Mutex::new(vec![b'x'; 1_000_000]));
+        let (keys, to) = (Arc::downgrade(&typed), pty.writer().unwrap());
+        let typist = thread::spawn(move || hand_over(&keys, to));
+        while !lock(&typed).is_empty() {
+            thread::sleep(Duration::from_millis(1));
+        }
+        drop(typed);
+        pty.kill().unwrap();
+        let since = Instant::now();
+        while !typist.is_finished() {
+            assert!(since.elapsed() < Duration::from_secs(10), "still at it");
+            thread::sleep(Duration::from_millis(10));
+        }
     }
 
     #[cfg(windows)]

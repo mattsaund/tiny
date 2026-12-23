@@ -180,9 +180,10 @@ pub(super) fn draw_results(f: &mut Frame, app: &App, area: Rect, b: &Bar) -> Opt
         Span::raw(" "),
         Span::styled(
             format!(
-                "{} MATCH{}",
+                "{} MATCH{}{}",
                 b.results.len(),
-                if b.results.len() == 1 { "" } else { "ES" }
+                if b.results.len() == 1 { "" } else { "ES" },
+                if b.searching() { " SO FAR" } else { "" }
             ),
             pal.text.add_modifier(Modifier::BOLD),
         ),
@@ -199,6 +200,7 @@ pub(super) fn draw_results(f: &mut Frame, app: &App, area: Rect, b: &Bar) -> Opt
         // as one finds nothing for a reason worth saying.
         let msg = match search::pattern_error(&b.input) {
             Some(why) => why,
+            None if b.searching() => "searching".into(),
             None if b.searched => "no matches".into(),
             None => "type to search names and contents, or /a pattern/".into(),
         };

@@ -92,28 +92,36 @@ impl Pty {
 /// and not the system.
 ///
 /// Where NetBSD waits for room, the end of what was written is lost: up to 100 bytes,
-/// which it takes for written as soon as it has begun with them. Nowhere else: that
-/// there is nothing yet is what Redox answers when the program is gone.
-const WAITS: bool = cfg!(target_os = "netbsd");
+/// which it takes for written as soon as it has begun with them. And Linux waits for it
+/// for ever once the program is gone. Nowhere else: that there is nothing yet is what
+/// Redox answers when the program is gone.
+const WAITS: bool = cfg!(any(
+    target_os = "netbsd",
+    target_os = "linux",
+    target_os = "android"
+));
 
 /// tiny's side of the terminal, to read from or to write to.
 pub struct Ours(File);
 
 impl Ours {
-    fn wait_for(&self, event: libc::c_short) -> io::Result<()> {
+    /// Wait for `event`, up to `most` thousandths of a second, or for as long as it
+    /// takes if that is less than none. What there was, which can be that the program
+    /// is gone.
+    fn wait_for(&self, event: libc::c_short, most: libc::c_int) -> io::Result<libc::c_short> {
         let mut side = libc::pollfd {
             fd: self.0.as_raw_fd(),
             events: event,
             revents: 0,
         };
-        // SAFETY: it is told that there is one of these, and to take as long as it takes.
-        if unsafe { libc::poll(&mut side, 1, -1) } == -1 {
+        // SAFETY: it is told that there is one of these, and takes any time.
+        if unsafe { libc::poll(&mut side, 1, most) } == -1 {
             let error = io::Error::last_os_error();
             if error.kind() != ErrorKind::Interrupted {
                 return Err(error);
             }
         }
-        Ok(())
+        Ok(side.revents)
     }
 }
 
@@ -122,7 +130,7 @@ impl Read for Ours {
         loop {
             match self.0.read(buf) {
                 Err(e) if WAITS && e.kind() == ErrorKind::WouldBlock => {
-                    self.wait_for(libc::POLLIN)?;
+                    self.wait_for(libc::POLLIN, -1)?;
                 }
                 read => return read,
             }
@@ -131,14 +139,21 @@ impl Read for Ours {
 }
 
 impl Write for Ours {
+    /// As much as there is room for. If there is none, that is waited for a moment, and
+    /// then it was interrupted: whoever writes tries again after that, and can see
+    /// first whether anybody still wants it.
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        loop {
-            match self.0.write(bytes) {
-                Err(e) if WAITS && e.kind() == ErrorKind::WouldBlock => {
-                    self.wait_for(libc::POLLOUT)?;
-                }
-                written => return written,
-            }
+        const MOMENT: Duration = Duration::from_millis(100);
+        match self.0.write(bytes) {
+            Err(e) if WAITS && e.kind() == ErrorKind::WouldBlock => {}
+            // How the Linux in Windows says it, the first kind.
+            Ok(0) if WAITS && !bytes.is_empty() => std::thread::sleep(MOMENT / 100),
+            written => return written,
+        }
+        // That the program is gone Linux says in no other way to whoever writes.
+        match self.wait_for(libc::POLLOUT, MOMENT.as_millis() as _)? & libc::POLLHUP {
+            0 => Err(ErrorKind::Interrupted.into()),
+            _ => Err(ErrorKind::BrokenPipe.into()),
         }
     }
 

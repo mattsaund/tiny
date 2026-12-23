@@ -20,6 +20,17 @@ use super::parts::plural;
 use super::source::GitFocus;
 
 impl App {
+    /// Whether what is typed goes into a text as it is, and is not a key for
+    /// something else, a search or a command.
+    pub fn typing(&self) -> bool {
+        let message = self.git.entered && self.git.focus == GitFocus::Message;
+        matches!(self.mode, Mode::Normal)
+            && match self.window {
+                Window::Source => message && self.git.message.is_some(),
+                Window::Main => self.editing(),
+            }
+    }
+
     /// The text the keyboard is typing into: the file in the editor, or the
     /// commit message. `None` anywhere else.
     fn typing_into(&mut self) -> Option<&mut Editor> {

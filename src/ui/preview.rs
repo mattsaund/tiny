@@ -20,12 +20,13 @@ use ratatui::widgets::{Paragraph, Wrap};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use super::editor::{Numbers, columns, draw_editor};
-use super::parts::{FORMAT_LIMIT, Outline, label, mark_query, pane, scrollbar};
+use super::parts::{FORMAT_LIMIT, Outline, mark_query, pane, scrollbar};
 
 use crate::app::{
     App, Focus, LinkHit, Mode, PaneHit, Preview, Scroll, Scrolls, TextHits, TextKind, link_area,
 };
 use crate::config::keys::Action;
+use crate::files::display_name;
 use crate::text::markdown::{self, Rendered, Shown};
 use crate::text::search::Matcher;
 use crate::text::tabs;
@@ -152,10 +153,10 @@ pub(super) fn draw_pane(
     let focused = outline == Outline::Entered;
 
     let (name, dirty) = match &app.preview {
-        Preview::Buffer { path, .. } => (label(path), app.is_dirty(path)),
-        Preview::Media { path, .. } => (label(path), false),
-        Preview::Directory { path, .. } => (label(path), false),
-        Preview::Binary { path, .. } => (label(path), false),
+        Preview::Buffer { path, .. } => (display_name(path), app.is_dirty(path)),
+        Preview::Media { path, .. } => (display_name(path), false),
+        Preview::Directory { path, .. } => (display_name(path), false),
+        Preview::Binary { path, .. } => (display_name(path), false),
         Preview::Unreadable(_) => ("error".to_string(), false),
         Preview::Empty => ("nothing selected".to_string(), false),
     };
@@ -219,7 +220,7 @@ pub(super) fn draw_pane(
                 "right to open   *new for a file".to_string()
             };
             let lines = vec![
-                Line::from(Span::styled(label(&path), pal.heading)),
+                Line::from(Span::styled(display_name(&path), pal.heading)),
                 Line::from(""),
                 Line::from(Span::styled(
                     format!("{entries} entr{}", if entries == 1 { "y" } else { "ies" }),
@@ -240,7 +241,7 @@ pub(super) fn draw_pane(
                 size => format!("{kind}, {}", exact_size(size)),
             };
             let lines = vec![
-                Line::from(Span::styled(label(&path), pal.heading)),
+                Line::from(Span::styled(display_name(&path), pal.heading)),
                 Line::from(""),
                 Line::from(Span::styled(what, pal.text)),
                 Line::from(""),
@@ -292,7 +293,7 @@ fn draw_media(
 ) {
     let pal = app.palette;
     let mut lines = vec![
-        Line::from(Span::styled(label(path), pal.heading)),
+        Line::from(Span::styled(display_name(path), pal.heading)),
         Line::from(""),
         Line::from(Span::styled(
             format!("{} {}", crate::files::media::format_name(path), kind.noun()),

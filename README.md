@@ -8,9 +8,9 @@ Runs on Linux, macOS, Windows, Android, the BSDs and [more](#high-portability), 
 any terminal.
 
 **Full installation size:**\
-5.83 MB Linux (x86_64), 5.26 MB Linux (arm64), 5.02 MB Linux (32-bit ARM), 5.15 MB Linux (32-bit), 4.82 MB Linux (RISC-V)\
-4.85 MB macOS (Apple silicon), 5.41 MB macOS (Intel)\
-5.75 MB Windows (x86_64), 5.10 MB Windows (arm64), 5.08 MB Windows (32-bit)\
+5.86 MB Linux (x86_64), 5.28 MB Linux (arm64), 5.05 MB Linux (32-bit ARM), 5.18 MB Linux (32-bit), 4.85 MB Linux (RISC-V)\
+4.88 MB macOS (Apple silicon), 5.44 MB macOS (Intel)\
+5.78 MB Windows (x86_64), 5.13 MB Windows (arm64), 5.11 MB Windows (32-bit)\
 [Every other system and build](docs/sizes.md)
 
 [Benchmarks](docs/benchmarks.md) against micro and Neovim.

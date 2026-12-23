@@ -209,7 +209,7 @@ impl App {
     #[cfg(test)]
     pub fn on_key(&mut self, key: KeyEvent) {
         self.handle_key(key);
-        self.settle();
+        self.settle(None);
     }
 
     /// The single entry point for input. Dispatches in strict priority order:

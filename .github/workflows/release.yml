@@ -1225,9 +1225,14 @@ jobs:
           path: dist
           merge-multiple: true
 
-      - name: Checksums
+      # And which version it is, in a file of its own, for a tiny on a system whose
+      # programs cannot say where GitHub sent them, see src/update/mod.rs.
+      - name: The version, and the checksums
         working-directory: dist
-        run: sha256sum * | tee SHA256SUMS
+        run: |
+          echo "${{ needs.version.outputs.version }}" > VERSION
+          sums=$(sha256sum *)
+          echo "$sums" | tee SHA256SUMS
 
       # The release notes are the version's own section of the changelog, so
       # the two can never say different things.

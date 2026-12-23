@@ -3,6 +3,41 @@
 Each version is a `v` tag, with ready-made binaries on its
 [release page](https://github.com/mattsaund/tiny/releases).
 
+## 0.9.8 - 2026-12-23
+
+What the terminal pastes goes in as it was copied, a full disk no longer costs you the
+file, and a search in a very big folder holds nothing up.
+
+- **Pastes.** Several lines pasted with the terminal's own key, `Ctrl+Shift+V` in
+  most, ended up on one. That was in xterm, Konsole, GNOME Terminal, tmux, GNU screen
+  and others, as they end a line in another way than kitty does. On Windows, and on
+  the consoles of Linux and the BSDs, every line went in further than the last, and a
+  tab became spaces. A paste goes in as it was everywhere now, and a long one at once.
+- **Typing on Windows.** What is typed with AltGr was dropped. On a German keyboard
+  that is `{`, `[`, `]`, `}`, `\`, `@`, `|`, `~` and `€`, and on a Polish one `ą`. So
+  was a character typed by its number, as `Alt` and `0233` is `é`, and in Windows' own
+  console an emoji. All of it goes into the text now.
+- **Full disks.** With no room left, or over a quota, saving cut the file off, and what
+  it had said before was gone. On a drive in another computer, over NFS or `sshfs`,
+  tiny even said that it was saved. The file stays as it was now, and tiny says why it
+  could not be saved. The same goes for a replace in many files and for the settings.
+  A copy that does not fit leaves no half of it behind.
+- **Big folders.** With `/` or a whole home folder as the project, a search or a command
+  kept every key waiting until tiny had been through all of it. What you type shows at
+  once now. What is found is listed while tiny goes on looking, and `Esc` ends a search
+  at any time.
+- **The terminal in a pane.** On Windows before 11, closing it in the first moment after
+  it was opened, or closing tiny then, left tiny hanging for good.
+- **Light terminals in an older tmux.** From 2.7 on tiny learns what is behind the text
+  there too, and on a light terminal code is in a light theme. Version 3.3 has to be
+  [told to let it ask](docs/everywhere.md#terminals).
+- **Links that lead nowhere** counted as nothing. Another file could take the place of
+  one, and one could not be renamed or deleted by its name.
+- **Updates.** Windows keeps the program that was replaced until it is closed, and it lay
+  beside the new one until the update after that. The next start clears it away. And
+  a system without `curl` no longer has to ask GitHub in a way that only works sixty
+  times an hour for everyone behind the same address.
+
 ## 0.9.7 - 2026-12-22
 
 Code that can be read on a light terminal, older Windows that updates itself, several

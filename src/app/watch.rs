@@ -64,11 +64,10 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-use crate::files;
+use crate::files::{self, display_name};
 
 use super::App;
 use super::mode::Focus;
-use super::parts::display_name;
 use super::preview::{MAX_EDIT_BYTES, Preview};
 
 /// What a path looked like when we last stat'd it: modification time and size.

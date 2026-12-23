@@ -20,21 +20,23 @@
 //! name up as you type is a lookup and not a walk; running the command lists
 //! them afresh, so what Enter acts on is the disk as it is.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 
 use anyhow::anyhow;
 
+use crate::files::{self, display_name};
 use crate::parallel::{give_back_memory, par_map, par_map_on};
 use crate::text::definitions;
 use crate::text::editor::Editor;
 use crate::text::highlight::Highlighter;
 use crate::text::markdown;
-use crate::text::search::{self, Hit, HitKind, Matcher, Needle, Report};
+use crate::text::search::{self, Count, Hit, HitKind, Listing, Needle, Report, Search};
 
 use super::App;
 use super::mode::{Confirm, ConfirmKind, Focus, Mode, Window as AppWindow};
-use super::parts::{as_on_disk, display_name, plural, safe_join};
+use super::parts::{as_on_disk, plural, safe_join};
 use super::preview::{Preview, read_editable};
 use super::sentence::{Closing, Place, Sentence, Target, Window};
 
@@ -60,9 +62,63 @@ const PREVIEW_LINES_PER_THREAD: usize = 2000;
 /// reading is done, and the copy of the grammars goes with all it built.
 const PREVIEW_THREADS: usize = 8;
 
+/// What a plan is, in place of one, while the whole project has to be looked through
+/// for it and that takes longer than there is time for between two frames. It goes on
+/// from there when the same is planned again, see [`Unfinished`].
+pub(super) const STILL_LOOKING: &str = "looking through the project";
+
+/// How far whatever looks through the whole project had got when its time was up, see
+/// [`App::settle`]. In all but a big one it is always done before that.
+#[derive(Debug, Default)]
+pub(super) struct Unfinished {
+    listing: Option<Listing>,
+    /// The lines with a word on them, or with something anywhere in it.
+    lines: Option<(String, bool, Search)>,
+    count: Option<Count>,
+}
+
+/// How many files are looked through for something before the time is.
+const FILES_AT_A_TIME: usize = if cfg!(test) { 3 } else { 4096 };
+
+/// All there is of something in the first so many files of the project.
+#[derive(Debug)]
+struct SoFar<T> {
+    files: usize,
+    found: Vec<T>,
+}
+
+impl<T> Default for SoFar<T> {
+    fn default() -> Self {
+        SoFar {
+            files: 0,
+            found: Vec::new(),
+        }
+    }
+}
+
+impl<T> SoFar<T> {
+    /// Look through the rest of the `files` as well, or as many of them as there is time
+    /// for until it is `until`. All there is, once that was all of them.
+    fn go_on(
+        &mut self,
+        files: &[PathBuf],
+        until: Option<Instant>,
+        in_some: impl Fn(&[PathBuf]) -> Vec<T>,
+    ) -> Result<&[T], String> {
+        for some in files[self.files..].chunks(FILES_AT_A_TIME) {
+            self.found.extend(in_some(some));
+            self.files += some.len();
+            if search::is_past(until) && self.files < files.len() {
+                return Err(STILL_LOOKING.into());
+            }
+        }
+        Ok(&self.found)
+    }
+}
+
 /// Every file and folder in the project, listed once for looking names up in,
-/// and, once a `goto` has asked, every heading in it, so typing the rest of a
-/// name filters a list rather than reading the project again.
+/// and, once a `goto` has asked, which of them are code and every heading, so typing
+/// the rest of a name filters a list rather than reading the project again.
 #[derive(Debug, Default)]
 pub struct Names {
     files: Vec<PathBuf>,
@@ -74,8 +130,10 @@ pub struct Names {
     /// rather than for every entry on every keystroke.
     files_rel: Vec<String>,
     folders_rel: Vec<String>,
+    /// The files that are code.
+    code: SoFar<PathBuf>,
     /// Every markdown heading, by its title in lower case.
-    headings: Option<Vec<(String, Hit)>>,
+    headings: SoFar<(String, Hit)>,
 }
 
 /// What reading code for its definitions keeps while the bar is open: the
@@ -195,6 +253,13 @@ fn sorted_names(files: &[PathBuf], folders: &[PathBuf]) -> Vec<String> {
     out
 }
 
+/// Whether `wanted` is the last of `rel`: the name of what is there, or that and some of
+/// the folders it is in. Both as [`Names`] has them.
+fn answers_to(rel: &str, wanted: &str) -> bool {
+    rel.strip_suffix(wanted)
+        .is_some_and(|before| before.is_empty() || before.ends_with('/'))
+}
+
 /// What a name may be.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Want {
@@ -272,11 +337,21 @@ pub(super) enum Plan {
 impl App {
     // ---- names ------------------------------------------------------------
 
-    /// The project's files and folders, listed if they are not already.
-    fn names(&mut self) -> &Names {
+    /// Until when the next thing to be looked for in the whole project may take.
+    fn until(&self) -> Option<Instant> {
+        self.plan_within.map(|within| Instant::now() + within)
+    }
+
+    /// List the project's files and folders, if they are not already.
+    fn list_names(&mut self) -> Result<&Names, String> {
         if self.names.is_none() {
             let root = self.tree.root_path().to_path_buf();
-            let walked = search::walk_all(&root, &self.search_opts());
+            let begun = self.unfinished.listing.take();
+            let mut listed = begun.unwrap_or_else(|| Listing::new(&root, &self.search_opts()));
+            if !listed.go_on(self.until()) {
+                self.unfinished.listing = Some(listed);
+                return Err(STILL_LOOKING.into());
+            }
             let lowered = |paths: &[PathBuf]| -> Vec<String> {
                 paths
                     .iter()
@@ -290,15 +365,15 @@ impl App {
                     .collect()
             };
             self.names = Some(Names {
-                sorted: sorted_names(&walked.files, &walked.folders),
-                files_rel: lowered(&walked.files),
-                folders_rel: lowered(&walked.folders),
-                files: walked.files,
-                folders: walked.folders,
+                sorted: sorted_names(&listed.files, &listed.folders),
+                files_rel: lowered(&listed.files),
+                folders_rel: lowered(&listed.folders),
+                files: listed.files,
+                folders: listed.folders,
                 ..Names::default()
             });
         }
-        self.names.as_ref().expect("listed just above")
+        Ok(self.names.as_ref().expect("listed just above"))
     }
 
     /// Forget the listing, so the next lookup sees the disk as it is now.
@@ -308,6 +383,7 @@ impl App {
     /// a command does not parse it all again.
     pub(super) fn forget_names(&mut self) {
         self.names = None;
+        self.unfinished = Unfinished::default();
         self.replace_count = None;
     }
 
@@ -354,7 +430,7 @@ impl App {
         let fits = |p: &Path| match want {
             Want::File => p.is_file(),
             Want::Folder => p.is_dir(),
-            Want::Either => p.exists(),
+            Want::Either => files::taken(p),
         };
         // A path that would leave the project from both places says so,
         // rather than being looked up as a name and not found.
@@ -371,7 +447,7 @@ impl App {
         }
 
         let wanted = name.replace('\\', "/").to_lowercase();
-        self.names();
+        self.list_names()?;
         let names = self.names.as_ref().expect("listed just above");
         let files = names.files.iter().zip(&names.files_rel);
         let folders = names.folders.iter().zip(&names.folders_rel);
@@ -383,16 +459,9 @@ impl App {
         // The whole name first; then, for a file, the name without its
         // extension: `goto file readme` is plainly README.md. Never for a
         // folder, which has no extension to leave off.
-        let ending = format!("/{wanted}");
         let by_name: Vec<&PathBuf> = pool
             .iter()
-            .filter(|(_, rel)| {
-                if wanted.contains('/') {
-                    **rel == wanted || rel.ends_with(&ending)
-                } else {
-                    rel.rsplit('/').next() == Some(wanted.as_str())
-                }
-            })
+            .filter(|(_, rel)| answers_to(rel, &wanted))
             .map(|(p, _)| *p)
             .collect();
         let found = if by_name.is_empty() && !wanted.contains('/') && want != Want::Folder {
@@ -439,32 +508,16 @@ impl App {
     /// A file in the project called exactly `name`, or at exactly that path
     /// from a folder: unlike [`App::find`], never by its name without the
     /// extension, so `archive` is not `archive.md`.
-    fn file_named(&mut self, name: &str) -> Option<PathBuf> {
+    fn file_named(&mut self, name: &str) -> Result<Option<PathBuf>, String> {
         let wanted = name
             .trim()
             .trim_start_matches("./")
             .replace('\\', "/")
             .to_lowercase();
-        let root = self.tree.root_path().to_path_buf();
-        self.names();
-        let names = self.names.as_ref()?;
-        names
-            .files
-            .iter()
-            .find(|p| {
-                let rel = p
-                    .strip_prefix(&root)
-                    .unwrap_or(p)
-                    .to_string_lossy()
-                    .replace('\\', "/")
-                    .to_lowercase();
-                if wanted.contains('/') {
-                    rel == wanted || rel.ends_with(&format!("/{wanted}"))
-                } else {
-                    rel.rsplit('/').next() == Some(wanted.as_str())
-                }
-            })
-            .cloned()
+        let names = self.list_names()?;
+        let mut files = names.files.iter().zip(&names.files_rel);
+        let named = files.find(|(_, rel)| answers_to(rel, &wanted));
+        Ok(named.map(|(path, _)| path.clone()))
     }
 
     /// What `this` is: the file being edited, or what the cursor is on.
@@ -501,21 +554,20 @@ impl App {
     /// reaches: the ones a replace across the project changes in their
     /// buffers. One the search skips (in an ignored folder, hidden, or
     /// behind a link) is left alone, the way its copy on disk would be.
-    pub(super) fn unsaved_in_reach(&mut self) -> std::collections::HashSet<PathBuf> {
+    pub(super) fn unsaved_in_reach(&mut self) -> Result<HashSet<PathBuf>, String> {
         let dirty: Vec<PathBuf> = self
             .dirty_buffers()
             .into_iter()
             .map(Path::to_path_buf)
             .collect();
         if dirty.is_empty() {
-            return Default::default();
+            return Ok(HashSet::new());
         }
-        self.names();
-        let names = self.names.as_ref().expect("listed just above");
-        dirty
+        let names = self.list_names()?;
+        Ok(dirty
             .into_iter()
             .filter(|p| names.files.contains(p))
-            .collect()
+            .collect())
     }
 
     // ---- planning ---------------------------------------------------------
@@ -561,7 +613,7 @@ impl App {
                 };
                 let path =
                     safe_join(&base, name, self.tree.root_path()).map_err(|e| format!("{e:#}"))?;
-                if path.exists() {
+                if files::taken(&path) {
                     return Err(format!("{} already exists", self.rel(&path)));
                 }
                 Ok(Plan::New {
@@ -659,7 +711,7 @@ impl App {
             match self.find(&Place::Named(to.to_string()), Want::Folder) {
                 Ok(folder) => {
                     let path = folder.join(name);
-                    if path.exists() {
+                    if files::taken(&path) {
                         return Err(format!("{} already exists", self.rel(&path)));
                     }
                     return Ok(path);
@@ -668,7 +720,7 @@ impl App {
                 Err(e) if !e.starts_with("no ") => return Err(e),
                 Err(_) => {}
             }
-            if let Some(there) = self.file_named(to) {
+            if let Some(there) = self.file_named(to)? {
                 return Err(format!("{} already exists", self.rel(&there)));
             }
         }
@@ -687,7 +739,7 @@ impl App {
         };
         // On a disk that ignores case, a rename to `readme.md` finds
         // `README.md` already there, being itself.
-        if path.exists() && !super::fileops::same_file(&path, from) {
+        if files::taken(&path) && !super::fileops::same_file(&path, from) {
             return Err(format!("{} already exists", self.rel(&path)));
         }
         Ok(path)
@@ -728,9 +780,9 @@ impl App {
             }
             Target::Window(w) => return Ok(Plan::Window(*w)),
             Target::Function(name) => self.definitions(name, file)?,
-            Target::Heading(name) => self.headings(name, file),
-            Target::Word(word) => self.occurrences(word, file, true),
-            Target::Text(text) => self.occurrences(text, file, false),
+            Target::Heading(name) => self.headings(name, file)?,
+            Target::Word(word) => self.occurrences(word, file, true)?,
+            Target::Text(text) => self.occurrences(text, file, false)?,
             Target::Anything(name) => {
                 // A file or folder by that name first, since that is what a
                 // bare name most often is.
@@ -740,12 +792,15 @@ impl App {
                     Err(e) if !e.starts_with("no ") => return Err(e),
                     Err(_) => {}
                 }
-                let mut spots = self.definitions(name, file.clone()).unwrap_or_default();
+                let mut spots = match self.definitions(name, file.clone()) {
+                    Err(why) if why == STILL_LOOKING => return Err(why),
+                    found => found.unwrap_or_default(),
+                };
                 if spots.is_empty() {
-                    spots = self.headings(name, file.clone());
+                    spots = self.headings(name, file.clone())?;
                 }
                 if spots.is_empty() {
-                    spots = self.occurrences(name, file, true);
+                    spots = self.occurrences(name, file, true)?;
                 }
                 spots
             }
@@ -774,207 +829,75 @@ impl App {
     /// project. An exact match wins; failing any, the same name in another
     /// case.
     fn definitions(&mut self, name: &str, file: Option<PathBuf>) -> Result<Vec<Hit>, String> {
-        self.names();
+        if file.is_none() {
+            self.list_names()?;
+        }
+        let until = self.until();
+        let reading = self.reading.get_or_insert_with(Reading::new);
+        let code = |some: &[PathBuf]| -> Vec<PathBuf> {
+            let is_code = |f: &&PathBuf| definitions::is_code(f, &reading.grammars);
+            some.iter().filter(is_code).cloned().collect()
+        };
+        let only = file.map(|f| code(&[f]));
+        let code = match &only {
+            Some(code) => code,
+            None => {
+                let names = self.names.as_mut().expect("listed just above");
+                names.code.go_on(&names.files, until, code)?
+            }
+        };
         // Too much to read on a pause in typing; Enter reads it.
         let most = self.planning_for_preview.then(|| {
             let threads = crate::parallel::threads().min(PREVIEW_THREADS);
             (MAX_PREVIEW_CODE_FILES, PREVIEW_LINES_PER_THREAD * threads)
         });
-        let reading = self.reading.take().unwrap_or_else(Reading::new);
-        let mut found = std::mem::take(&mut self.found);
-        let answer = self.read_definitions(&reading, &mut found, file.as_deref(), most, name);
-        self.reading = Some(reading);
-        self.found = found;
-        answer.map_err(|code| format!("Enter looks for function {name} in {code} code files"))
-    }
-
-    /// The definitions called `name` in the project's code, or in `only`,
-    /// from the open buffer where there is one, unsaved edits and all, on
-    /// every core, or while the name is typed (with `most`) on no more than
-    /// [`PREVIEW_THREADS`].
-    ///
-    /// Only a file `name` is written in, as a word of its own, can define it,
-    /// and only on a line it is written on, so no other file is parsed, and
-    /// none past the last such line. They are parsed with `reading`, the copy
-    /// of the grammars kept while the bar is open (see `text::definitions`),
-    /// and what each defines is kept in `found`. A key typed next, Enter, or
-    /// the same command run again parses a file again only if it says
-    /// something else now, or has to be read further than it was; and a name
-    /// half typed is seldom a word of its own anywhere. Once Enter has looked,
-    /// only the files that said the name are kept.
-    ///
-    /// More code files than the first of `most` are not looked through, nor
-    /// more lines than its second parsed, and how many files there are to
-    /// look through, or that say the name, comes back instead.
-    fn read_definitions(
-        &self,
-        reading: &Reading,
-        found: &mut Found,
-        only: Option<&Path>,
-        most: Option<(usize, usize)>,
-        name: &str,
-    ) -> Result<Vec<Hit>, usize> {
-        let names = self.names.as_ref().expect("listed by `definitions`");
-        let candidates: Vec<&Path> = match only {
-            Some(f) => vec![f],
-            None => names.files.iter().map(PathBuf::as_path).collect(),
-        };
-        let code: Vec<&Path> = candidates
-            .into_iter()
-            .filter(|p| definitions::is_code(p, &reading.grammars))
-            .collect();
-        if most.is_some_and(|(files, _)| code.len() > files) {
-            return Err(code.len());
-        }
-        let threads = match most {
-            Some(_) => crate::parallel::threads().min(PREVIEW_THREADS),
-            None => crate::parallel::threads(),
-        };
-        // Every one looked through as it is now: whether it says the name,
-        // and as far as which line.
-        let buffers = &self.buffers;
-        let looked = par_map_on(threads, &code, |_, path| {
-            let text = match buffers.get(*path) {
-                Some(ed) => ed.to_text(),
-                None => definitions::read_text(path)?,
-            };
-            let lines = definitions::last_mention(&text, name)? + 1;
-            let said = hash_of(&text);
-            Some((text, lines, said))
-        });
-        let saying: Vec<(&Path, String, usize, u64)> = code
-            .into_iter()
-            .zip(looked)
-            .filter_map(|(path, looked)| {
-                let (text, lines, said) = looked?;
-                Some((path, text, lines, said))
-            })
-            .collect();
-        // What was parsed already, of the same text and far enough, stands.
-        let to_parse: Vec<&(&Path, String, usize, u64)> = saying
-            .iter()
-            .filter(|(path, _, lines, said)| {
-                !found
-                    .get(*path)
-                    .is_some_and(|p| p.text == *said && p.lines >= *lines)
-            })
-            .collect();
-        if let Some((_, most_lines)) = most {
-            let lines: usize = to_parse.iter().map(|(_, _, lines, _)| lines).sum();
-            if lines > most_lines {
-                return Err(saying.len());
-            }
-        }
-        let grammars = &reading.grammars;
-        let defined = par_map_on(threads, &to_parse, |_, (path, text, lines, _)| {
-            let all: Vec<&str> = text.lines().take(*lines).collect();
-            definitions::defined_in(grammars, path, text, *lines)
-                .into_iter()
-                .map(|(n, line, col)| {
-                    let hit = spot(path, line, col, all.get(line).copied().unwrap_or(""));
-                    (n, hit)
-                })
-                .collect::<Vec<_>>()
-        });
-        #[cfg(test)]
-        FILES_PARSED.with(|n| n.set(n.get() + to_parse.len()));
-        for ((path, _, lines, said), defined) in to_parse.iter().zip(defined) {
-            let parsed = Parsed {
-                text: *said,
-                lines: *lines,
-                defined,
-            };
-            found.insert(path.to_path_buf(), parsed);
-        }
-        if most.is_none() {
-            let said: std::collections::HashSet<&Path> =
-                saying.iter().map(|(path, ..)| *path).collect();
-            found.retain(|path, _| said.contains(path.as_path()));
-        }
-        let all: Vec<&(String, Hit)> = saying
-            .iter()
-            .filter_map(|(path, ..)| found.get(*path))
-            .flat_map(|p| &p.defined)
-            .collect();
-        Ok(named(&all, name))
+        read_definitions(&self.buffers, reading, &mut self.found, code, most, name)
+            .map_err(|code| format!("Enter looks for function {name} in {code} code files"))
     }
 
     /// Markdown headings with `name` in them, ignoring case, in one file or
     /// the whole project: the ones that say exactly that first.
-    fn headings(&mut self, name: &str, file: Option<PathBuf>) -> Vec<Hit> {
+    fn headings(&mut self, name: &str, file: Option<PathBuf>) -> Result<Vec<Hit>, String> {
         if let Some(f) = file {
-            return titled(&self.read_headings(&[f]), name);
+            return Ok(titled(&read_headings(&self.buffers, &[f]), name));
         }
-        self.names();
-        let names = self.names.as_ref().expect("listed just above");
-        if names.headings.is_none() {
-            let all = self.read_headings(&names.files);
-            self.names.as_mut().expect("listed just above").headings = Some(all);
-        }
-        let all = self.names.as_ref().and_then(|n| n.headings.as_deref());
-        titled(all.unwrap_or_default(), name)
-    }
-
-    /// Every heading in the markdown among `files`, by its title in lower
-    /// case. Lines inside a fenced code block are not headings, whatever
-    /// they start with.
-    fn read_headings(&self, files: &[PathBuf]) -> Vec<(String, Hit)> {
-        let notes: Vec<&PathBuf> = files.iter().filter(|p| markdown::is_markdown(p)).collect();
-        let buffers = &self.buffers;
-        par_map(&notes, |_, path| {
-            let text = match buffers.get(*path) {
-                Some(ed) => ed.to_text(),
-                None => definitions::read_text(path).unwrap_or_default(),
-            };
-            let mut fenced = false;
-            let mut out = Vec::new();
-            for (n, line) in text.lines().enumerate() {
-                if line.trim_start().starts_with("```") {
-                    fenced = !fenced;
-                    continue;
-                }
-                if let Some(title) = heading_text(line).filter(|_| !fenced) {
-                    out.push((title.to_lowercase(), spot(path, n, 0, line)));
-                }
-            }
-            out
-        })
-        .into_iter()
-        .flatten()
-        .collect()
+        self.list_names()?;
+        let until = self.until();
+        let names = self.names.as_mut().expect("listed just above");
+        let in_some = |some: &[PathBuf]| read_headings(&self.buffers, some);
+        let all = names.headings.go_on(&names.files, until, in_some)?;
+        Ok(titled(all, name))
     }
 
     /// Every line `what` is on, as a whole word or anywhere, in one file, or
     /// across the project.
-    fn occurrences(&mut self, what: &str, file: Option<PathBuf>, whole: bool) -> Vec<Hit> {
-        let Some(m) = Matcher::new(what) else {
-            return Vec::new();
+    fn occurrences(
+        &mut self,
+        what: &str,
+        file: Option<PathBuf>,
+        whole: bool,
+    ) -> Result<Vec<Hit>, String> {
+        let opts = search::Opts {
+            max_results: MAX_SPOTS,
+            ..self.search_opts()
         };
-        let at = |line: &str| {
-            if whole {
-                m.first_word(line)
-            } else {
-                m.first(line)
+        let begun = self.unfinished.lines.take();
+        let mut search = match begun {
+            Some((said, as_word, search)) if file.is_none() && said == what && as_word == whole => {
+                search
             }
+            _ => match Search::lines(self.tree.root_path(), what, whole, &opts) {
+                Some(search) => search,
+                None => return Ok(Vec::new()),
+            },
         };
-        match file {
-            Some(path) => {
-                let text = self.text_of(&path).unwrap_or_default();
-                let lines: Vec<&str> = text.lines().collect();
-                search::lines_in(&text, at)
-                    .into_iter()
-                    .take(MAX_SPOTS)
-                    .map(|(n, col)| spot(&path, n, col, lines[n]))
-                    .collect()
-            }
-            None => search::lines_where(
-                self.tree.root_path(),
-                &self.search_opts(),
-                MAX_SPOTS,
-                |text| m.is_in(text),
-                at,
-            ),
+        if let Some(path) = file {
+            search.take(&path, self.text_of(&path));
+        } else if !search.go_on(self.until()) {
+            self.unfinished.lines = Some((what.to_string(), whole, search));
+            return Err(STILL_LOOKING.into());
         }
+        Ok(search.hits())
     }
 
     fn plan_replace(
@@ -996,7 +919,7 @@ impl App {
                     // Only the replacement has changed since the last pause.
                     Some((counted, report)) if *counted == needle => *report,
                     _ => {
-                        let report = self.count_in_project(&needle);
+                        let report = self.count_in_project(&needle)?;
                         self.replace_count = Some((needle.clone(), report));
                         report
                     }
@@ -1032,14 +955,17 @@ impl App {
     /// How many times, and in how many files, `needle` is in the project.
     /// A file open with unsaved edits is counted as it is on screen, which
     /// is the copy the replace will change.
-    fn count_in_project(&mut self, needle: &Needle) -> Report {
-        let unsaved = self.unsaved_in_reach();
-        let mut report = search::count(
-            self.tree.root_path(),
-            needle,
-            &self.search_opts(),
-            &|path| unsaved.contains(path),
-        );
+    fn count_in_project(&mut self, needle: &Needle) -> Result<Report, String> {
+        let unsaved = self.unsaved_in_reach()?;
+        let begun = self.unfinished.count.take();
+        let mut count = begun
+            .filter(|count| count.needle == *needle)
+            .unwrap_or_else(|| Count::new(self.tree.root_path(), needle, &self.search_opts()));
+        if !count.go_on(self.until(), &unsaved) {
+            self.unfinished.count = Some(count);
+            return Err(STILL_LOOKING.into());
+        }
+        let mut report = count.report;
         for path in &unsaved {
             let n = needle.find_in(&self.buffers[path].to_text()).len();
             if n > 0 {
@@ -1047,7 +973,7 @@ impl App {
                 report.occurrences += n;
             }
         }
-        report
+        Ok(report)
     }
 
     // ---- saying what it will do --------------------------------------------
@@ -1333,8 +1259,8 @@ impl App {
         let was_clean = !ed.dirty;
         let (text, _) = needle.replace_in(&ed.to_text(), with);
         ed.replace_all(&text);
-        let saved = was_clean && ed.save().is_ok();
-        if saved {
+        let saved = was_clean.then(|| ed.save());
+        if saved.is_some() {
             self.note_file(path);
         }
         self.highlight_cache.clear();
@@ -1347,7 +1273,11 @@ impl App {
             plural(count),
             needle.text,
             self.rel(path),
-            if saved { "" } else { " (not saved yet)" }
+            match saved {
+                Some(Ok(())) => String::new(),
+                Some(Err(e)) => format!(", which could not be saved: {e}"),
+                None => " (not saved yet)".into(),
+            }
         ))
     }
 }
@@ -1386,6 +1316,132 @@ fn what_of(target: &Target) -> String {
         Target::File(n) | Target::Folder(n) => n.clone(),
         Target::Window(_) => String::new(),
     }
+}
+
+/// The definitions called `name` in the project's `code`, from the open buffer
+/// where there is one, unsaved edits and all, on every core, or while the name is
+/// typed (with `most`) on no more than [`PREVIEW_THREADS`].
+///
+/// Only a file `name` is written in, as a word of its own, can define it,
+/// and only on a line it is written on, so no other file is parsed, and
+/// none past the last such line. They are parsed with `reading`, the copy
+/// of the grammars kept while the bar is open (see `text::definitions`),
+/// and what each defines is kept in `found`. A key typed next, Enter, or
+/// the same command run again parses a file again only if it says
+/// something else now, or has to be read further than it was; and a name
+/// half typed is seldom a word of its own anywhere. Once Enter has looked,
+/// only the files that said the name are kept.
+///
+/// More code files than the first of `most` are not looked through, nor
+/// more lines than its second parsed, and how many files there are to
+/// look through, or that say the name, comes back instead.
+fn read_definitions(
+    buffers: &HashMap<PathBuf, Editor>,
+    reading: &Reading,
+    found: &mut Found,
+    code: &[PathBuf],
+    most: Option<(usize, usize)>,
+    name: &str,
+) -> Result<Vec<Hit>, usize> {
+    if most.is_some_and(|(files, _)| code.len() > files) {
+        return Err(code.len());
+    }
+    let threads = match most {
+        Some(_) => crate::parallel::threads().min(PREVIEW_THREADS),
+        None => crate::parallel::threads(),
+    };
+    // Every one looked through as it is now: whether it says the name,
+    // and as far as which line.
+    let looked = par_map_on(threads, code, |_, path| {
+        let text = match buffers.get(path) {
+            Some(ed) => ed.to_text(),
+            None => files::read_text(path, definitions::MAX_BYTES)?,
+        };
+        let lines = definitions::last_mention(&text, name)? + 1;
+        let said = hash_of(&text);
+        Some((text, lines, said))
+    });
+    let saying: Vec<(&PathBuf, String, usize, u64)> = code
+        .iter()
+        .zip(looked)
+        .filter_map(|(path, looked)| {
+            let (text, lines, said) = looked?;
+            Some((path, text, lines, said))
+        })
+        .collect();
+    // What was parsed already, of the same text and far enough, stands.
+    let to_parse: Vec<&(&PathBuf, String, usize, u64)> = saying
+        .iter()
+        .filter(|(path, _, lines, said)| {
+            !found
+                .get(*path)
+                .is_some_and(|p| p.text == *said && p.lines >= *lines)
+        })
+        .collect();
+    if let Some((_, most_lines)) = most {
+        let lines: usize = to_parse.iter().map(|(_, _, lines, _)| lines).sum();
+        if lines > most_lines {
+            return Err(saying.len());
+        }
+    }
+    let grammars = &reading.grammars;
+    let defined = par_map_on(threads, &to_parse, |_, (path, text, lines, _)| {
+        let all: Vec<&str> = text.lines().take(*lines).collect();
+        definitions::defined_in(grammars, path, text, *lines)
+            .into_iter()
+            .map(|(n, line, col)| {
+                let hit = spot(path, line, col, all.get(line).copied().unwrap_or(""));
+                (n, hit)
+            })
+            .collect::<Vec<_>>()
+    });
+    #[cfg(test)]
+    FILES_PARSED.with(|n| n.set(n.get() + to_parse.len()));
+    for ((path, _, lines, said), defined) in to_parse.iter().zip(defined) {
+        let parsed = Parsed {
+            text: *said,
+            lines: *lines,
+            defined,
+        };
+        found.insert(path.to_path_buf(), parsed);
+    }
+    if most.is_none() {
+        let said: HashSet<&PathBuf> = saying.iter().map(|(path, ..)| *path).collect();
+        found.retain(|path, _| said.contains(path));
+    }
+    let all: Vec<&(String, Hit)> = saying
+        .iter()
+        .filter_map(|(path, ..)| found.get(*path))
+        .flat_map(|p| &p.defined)
+        .collect();
+    Ok(named(&all, name))
+}
+
+/// Every heading in the markdown among `files`, by its title in lower case. Lines
+/// inside a fenced code block are not headings, whatever they start with.
+fn read_headings(buffers: &HashMap<PathBuf, Editor>, files: &[PathBuf]) -> Vec<(String, Hit)> {
+    let notes: Vec<&PathBuf> = files.iter().filter(|p| markdown::is_markdown(p)).collect();
+    par_map(&notes, |_, path| {
+        let text = match buffers.get(*path) {
+            Some(ed) => ed.to_text(),
+            None => files::read_text(path, definitions::MAX_BYTES).unwrap_or_default(),
+        };
+        let mut fenced = false;
+        let mut out = Vec::new();
+        for (n, line) in text.lines().enumerate() {
+            if line.trim_start().starts_with("```") {
+                fenced = !fenced;
+                continue;
+            }
+            if let Some(title) = heading_text(line).filter(|_| !fenced) {
+                out.push((title.to_lowercase(), spot(path, n, 0, line)));
+            }
+        }
+        out
+    })
+    .into_iter()
+    .flatten()
+    .collect()
 }
 
 /// The definitions called `name`, by their places. An exact match wins;

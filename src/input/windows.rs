@@ -1,7 +1,13 @@
 //! Windows, where the system itself says what was typed, and `crossterm` reads it.
 //!
-//! Of two things it makes nothing good. So while there may be one of them, what
-//! waits to be read is looked at here first, one thing at a time.
+//! Of three things it makes nothing good. So what waits to be read is looked at here
+//! first.
+//!
+//! # Text
+//!
+//! What types something in another way than a key by itself, or with Shift, was lost,
+//! see [`strokes`](super::strokes). And a paste comes as so many keys, see the
+//! module above this one.
 //!
 //! # Ctrl with another key, before Windows 10
 //!
@@ -20,6 +26,7 @@
 //! Windows' own console, whose colors are to be had without asking, see
 //! `screen::cells`. The question after it they all answer, within milliseconds.
 
+use std::collections::VecDeque;
 use std::io::{self, Write};
 use std::mem::zeroed;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
@@ -33,24 +40,21 @@ use windows_sys::Win32::Storage::FileSystem::{
     CreateFileW, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
 };
 use windows_sys::Win32::System::Console::{
-    CAPSLOCK_ON, INPUT_RECORD, KEY_EVENT, KEY_EVENT_RECORD, LEFT_ALT_PRESSED, LEFT_CTRL_PRESSED,
-    PeekConsoleInputW, RIGHT_ALT_PRESSED, RIGHT_CTRL_PRESSED, ReadConsoleInputW, SHIFT_PRESSED,
+    CAPSLOCK_ON, FOCUS_EVENT, INPUT_RECORD, KEY_EVENT, KEY_EVENT_RECORD, LEFT_ALT_PRESSED,
+    LEFT_CTRL_PRESSED, MENU_EVENT, PeekConsoleInputW, RIGHT_ALT_PRESSED, RIGHT_CTRL_PRESSED,
+    ReadConsoleInputW, SHIFT_PRESSED,
 };
 use windows_sys::Win32::System::Threading::WaitForSingleObject;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{MAPVK_VK_TO_CHAR, MapVirtualKeyW};
 
 use super::decode::{ESC, Said, decode};
-use super::{LAST, SOON, spelled};
+use super::strokes::{Part, Stroke, text};
+use super::{LAST, SOON, all_of, pasted, spelled};
 use crate::config::{Console, Host, Question, Shades};
 
-/// What has been found to read, until it is.
-enum Next {
-    Nothing,
-    /// One of ours.
-    Ours(Event),
-    /// One that `crossterm` has.
-    Theirs,
-}
+/// How much of what waits is looked at together. A key is two of these, and it is
+/// more than a few of them only in a paste.
+const TOGETHER: usize = 512;
 
 /// What came of looking at the next thing that waits.
 enum Look {
@@ -58,9 +62,8 @@ enum Look {
     Nothing,
     /// It is not for here.
     Theirs,
-    Key(KeyEvent),
-    /// It was the terminal, and it has been heard.
-    Heard,
+    /// It has been taken in: a key, or something that is nothing by itself.
+    Taken,
 }
 
 struct Reader {
@@ -71,14 +74,24 @@ struct Reader {
     asked: Option<Instant>,
     /// What it has said its colors are, until somebody hears of it.
     shades: Option<Shades>,
-    next: Next,
+    /// What has been taken in and not been asked for yet.
+    events: VecDeque<Event>,
+    /// Half of a character, while the other half has not come.
+    half: Option<u16>,
+    /// Whether `crossterm` has an event.
+    theirs: bool,
+    /// When there was last nothing to read.
+    quiet: Option<Instant>,
 }
 
 static READER: Mutex<Reader> = Mutex::new(Reader {
     older: false,
     asked: None,
     shades: None,
-    next: Next::Nothing,
+    events: VecDeque::new(),
+    half: None,
+    theirs: false,
+    quiet: None,
 });
 
 fn reader() -> MutexGuard<'static, Reader> {
@@ -91,14 +104,10 @@ pub fn poll(wait: Duration) -> io::Result<bool> {
     reader().poll(wait)
 }
 
-/// The next event.
-pub fn read() -> io::Result<Event> {
-    let mut r = reader();
-    while r.older && !r.poll(Duration::from_secs(3600))? {}
-    match std::mem::replace(&mut r.next, Next::Nothing) {
-        Next::Ours(event) => Ok(event),
-        Next::Theirs | Next::Nothing => event::read(),
-    }
+/// The next event, however long it takes to come. Whether what is typed now goes
+/// `into_text` is for [`pasted`].
+pub fn read(into_text: bool) -> io::Result<Event> {
+    reader().read(into_text)
 }
 
 /// Whether something has been typed that nobody has read.
@@ -137,7 +146,8 @@ pub fn hear_out() {
             return;
         }
         r.shades = None;
-        if let Next::Theirs = std::mem::replace(&mut r.next, Next::Nothing) {
+        r.events.clear();
+        if std::mem::take(&mut r.theirs) {
             let _ = event::read();
         }
     }
@@ -150,53 +160,79 @@ pub fn read_as(host: Host) {
 
 impl Reader {
     fn poll(&mut self, wait: Duration) -> io::Result<bool> {
-        if !matches!(self.next, Next::Nothing) {
-            return Ok(true);
-        }
-        if !self.older && self.asked.is_none() {
-            let there = event::poll(wait)?;
-            if there {
-                self.next = Next::Theirs;
-            }
-            return Ok(there);
-        }
         let console = console()?;
         let begun = Instant::now();
         loop {
+            if !self.events.is_empty() || self.theirs {
+                return Ok(true);
+            }
+            if self.shades.is_some() {
+                return Ok(false);
+            }
             match self.look(console)? {
-                Look::Key(key) => self.next = Next::Ours(Event::Key(key)),
-                Look::Heard if self.shades.is_some() => return Ok(false),
-                Look::Heard => continue,
-                Look::Theirs if event::poll(Duration::ZERO)? => self.next = Next::Theirs,
-                // It has read one thing, and that was nothing to anybody: a key
-                // let go of, a window that is in front again.
-                Look::Theirs => continue,
+                Look::Taken => {}
+                // It may read one thing, and find that it is nothing to anybody: a
+                // window that is in front again.
+                Look::Theirs => self.theirs = event::poll(Duration::ZERO)?,
                 // `crossterm` is not asked. By then the terminal may have begun to
                 // answer, and it would take the beginning for the Esc key.
                 Look::Nothing => {
                     let left = wait.saturating_sub(begun.elapsed());
+                    if !left.is_zero() {
+                        wait_for_more(console, left);
+                    }
+                    self.quiet = Some(Instant::now());
                     if left.is_zero() {
                         return Ok(false);
                     }
-                    wait_for_more(console, left);
-                    continue;
                 }
             }
-            return Ok(true);
         }
     }
 
-    /// Look at the next thing that waits, and take it if it is one of ours.
+    /// See the function by the same name.
+    fn read(&mut self, into_text: bool) -> io::Result<Event> {
+        loop {
+            let over = self.quiet.map_or(Duration::MAX, |quiet| quiet.elapsed());
+            if pasted(&self.events, over, into_text) {
+                return all_of(self, |r| &mut r.events, Self::poll);
+            }
+            if let Some(event) = self.events.pop_front() {
+                return Ok(event);
+            }
+            if std::mem::take(&mut self.theirs) {
+                return event::read();
+            }
+            self.poll(Duration::from_secs(60))?;
+        }
+    }
+
+    /// Look at the next thing that waits, and take it in if it is one of ours. Text
+    /// is taken in as far as it goes.
     fn look(&mut self, console: HANDLE) -> io::Result<Look> {
-        let Some(record) = next(console)? else {
+        let waiting = waiting_in(console, TOGETHER)?;
+        let Some(first) = waiting.first() else {
             return Ok(Look::Nothing);
         };
-        let Some(key) = pressed(&record) else {
+        let Some(key) = pressed(first) else {
             return Ok(Look::Theirs);
         };
         if self.asked.is_some() && said(&key) == Some(char::from(ESC)) {
             self.hear(console)?;
-            return Ok(Look::Heard);
+            return Ok(Look::Taken);
+        }
+        if stroke(&key).part() != Part::Other {
+            let strokes = waiting.iter().map_while(|record| {
+                match u32::from(record.EventType) {
+                    // The window comes to the front, or its menu is opened.
+                    FOCUS_EVENT | MENU_EVENT => Some(Stroke::default()),
+                    _ => pressed(record).map(|key| stroke(&key)),
+                }
+            });
+            let events = &mut self.events;
+            let taken = text(strokes, &mut self.half, |event| events.push_back(event));
+            take(console, taken)?;
+            return Ok(Look::Taken);
         }
         let on_it = |key: u16| {
             // SAFETY: it takes any number, and answers with one.
@@ -204,8 +240,9 @@ impl Reader {
         };
         Ok(match with_ctrl(&key, on_it) {
             Some(key) if self.older => {
-                take(console)?;
-                Look::Key(key)
+                take(console, 1)?;
+                self.events.push_back(Event::Key(key));
+                Look::Taken
             }
             _ => Look::Theirs,
         })
@@ -216,18 +253,18 @@ impl Reader {
     fn hear(&mut self, console: HANDLE) -> io::Result<()> {
         let mut bytes = Vec::new();
         loop {
-            let mut record = next(console)?;
-            if record.is_none() {
+            let mut record = waiting_in(console, 1)?;
+            if record.is_empty() {
                 wait_for_more(console, SOON);
-                record = next(console)?;
+                record = waiting_in(console, 1)?;
             }
-            let Some(key) = record.as_ref().and_then(pressed) else {
+            let Some(key) = record.first().and_then(pressed) else {
                 return Ok(());
             };
             let Some(c) = said(&key) else {
                 return Ok(());
             };
-            take(console)?;
+            take(console, 1)?;
             // Some let go of each as well.
             if key.bKeyDown != 0 {
                 bytes.extend_from_slice(c.encode_utf8(&mut [0; 4]).as_bytes());
@@ -283,18 +320,17 @@ fn wait_for_more(console: HANDLE, wait: Duration) {
     unsafe { WaitForSingleObject(console, wait) };
 }
 
-/// The next thing that waits, if there is one. It goes on waiting.
-fn next(console: HANDLE) -> io::Result<Option<INPUT_RECORD>> {
-    // SAFETY: the handle is open, and there is room for the one that is asked
-    // for.
-    unsafe {
-        let mut record: INPUT_RECORD = zeroed();
-        let mut n = 0;
-        match PeekConsoleInputW(console, &mut record, 1, &mut n) {
-            0 => Err(io::Error::last_os_error()),
-            _ => Ok((n != 0).then_some(record)),
-        }
+/// What waits, as far as the first `most` of it. It goes on waiting.
+fn waiting_in(console: HANDLE, most: usize) -> io::Result<Vec<INPUT_RECORD>> {
+    // SAFETY: of zeros it is an event of no kind.
+    let mut records = vec![unsafe { zeroed::<INPUT_RECORD>() }; most];
+    let mut n = 0;
+    // SAFETY: the handle is open, and there is room for as many as are asked for.
+    if unsafe { PeekConsoleInputW(console, records.as_mut_ptr(), most as u32, &mut n) } == 0 {
+        return Err(io::Error::last_os_error());
     }
+    records.truncate(n as usize);
+    Ok(records)
 }
 
 /// The key `record` is about, pressed or let go of, if it is about one.
@@ -306,16 +342,34 @@ fn pressed(record: &INPUT_RECORD) -> Option<KEY_EVENT_RECORD> {
     }
 }
 
-/// Take what [`next`] found.
-fn take(console: HANDLE) -> io::Result<()> {
-    // SAFETY: as above. It is there, so this does not wait.
-    unsafe {
-        let mut record: INPUT_RECORD = zeroed();
-        match ReadConsoleInputW(console, &mut record, 1, &mut 0) {
-            0 => Err(io::Error::last_os_error()),
-            _ => Ok(()),
-        }
+/// The same as [`Stroke`] has it.
+fn stroke(record: &KEY_EVENT_RECORD) -> Stroke {
+    let held = |keys: u32| record.dwControlKeyState & keys != 0;
+    Stroke {
+        key: record.wVirtualKeyCode,
+        down: record.bKeyDown != 0,
+        times: record.wRepeatCount,
+        // SAFETY: both of its meanings are numbers.
+        types: unsafe { record.uChar.UnicodeChar },
+        shift: held(SHIFT_PRESSED),
+        ctrl: held(LEFT_CTRL_PRESSED | RIGHT_CTRL_PRESSED),
+        alt: held(LEFT_ALT_PRESSED | RIGHT_ALT_PRESSED),
     }
+}
+
+/// Take the first `n` of what [`waiting_in`] found.
+fn take(console: HANDLE, mut n: usize) -> io::Result<()> {
+    // SAFETY: as above.
+    let mut records = vec![unsafe { zeroed::<INPUT_RECORD>() }; n];
+    while n > 0 {
+        let mut taken = 0;
+        // SAFETY: as above. They are there, so this does not wait.
+        if unsafe { ReadConsoleInputW(console, records.as_mut_ptr(), n as u32, &mut taken) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        n = n.saturating_sub(taken.max(1) as usize);
+    }
+    Ok(())
 }
 
 /// The character `record` has, if it is not from a key: the terminal says it.

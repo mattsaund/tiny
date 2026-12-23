@@ -79,7 +79,7 @@ mod update;
 
 use std::io::Write;
 use std::path::PathBuf;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Result, anyhow};
 use crossterm::cursor::SetCursorStyle;
@@ -230,6 +230,10 @@ fn real_main() -> Result<()> {
         _ => {}
     }
 
+    if cfg!(windows) {
+        clear_old_copies();
+    }
+
     let (cfg, warn_config) = Config::load();
     let target = files::project::resolve(args.first().map(String::as_str))?;
 
@@ -311,6 +315,11 @@ fn real_main() -> Result<()> {
 /// noticeably quicker; much longer starts to feel like the screen is lying.
 const IDLE: Duration = Duration::from_millis(500);
 
+/// How long the search of a project may keep a frame waiting. In most it is over
+/// before that. In one that takes longer it goes on after the frame, if nobody has
+/// typed anything else.
+const SEARCH: Duration = Duration::from_millis(50);
+
 /// How often a running shell is looked at for something new to show: often
 /// enough that output scrolls by smoothly, and only while there is a shell.
 const TICK: Duration = Duration::from_millis(16);
@@ -345,7 +354,7 @@ fn cursor_style(config: &Config) -> SetCursorStyle {
 /// `screen::hand_back` in the caller runs whether or not this returns an error,
 /// so a failure in here still gives the terminal back.
 fn run(terminal: &mut screen::Terminal, app: &mut App) -> Result<()> {
-    let mut looked = std::time::Instant::now();
+    let mut looked = Instant::now();
     app.input_waiting = input::waiting;
     // What hears that the window changed size is set up the first time an
     // event is asked for, so ask before the first frame. From then on a change
@@ -388,8 +397,9 @@ fn run(terminal: &mut screen::Terminal, app: &mut App) -> Result<()> {
             // should not wait half a second behind it. Colors still being
             // read in behind a guess are drawn again the moment nothing else
             // is happening, see `highlight::Resume::behind`, and so is a shell
-            // that writes more than was taken in.
-            let wait = if app.colors_behind || app.terminal_behind() {
+            // that writes more than was taken in. A search that is not done goes on.
+            let searching = app.unsettled();
+            let wait = if app.colors_behind || app.terminal_behind() || searching {
                 Duration::ZERO
             } else if app.has_terminal() || app.line_marks_coming() {
                 TICK
@@ -404,12 +414,12 @@ fn run(terminal: &mut screen::Terminal, app: &mut App) -> Result<()> {
                 let marks = app.poll_line_marks();
                 reading = app.colors_behind;
                 if looked.elapsed() < IDLE {
-                    if shell || marks || reading {
+                    if shell || marks || reading || searching {
                         break;
                     }
                     continue;
                 }
-                looked = std::time::Instant::now();
+                looked = Instant::now();
                 // Nobody typed anything. Has anyone else been writing, has
                 // the push we started come back, is there a newer tiny?
                 // Each is asked every time: one with news must not keep the
@@ -418,12 +428,13 @@ fn run(terminal: &mut screen::Terminal, app: &mut App) -> Result<()> {
                 let disk = app.rescan_disk();
                 let colors = app.poll_colors();
                 let update = app.poll_update();
-                if shell || marks || git || disk || colors || update || reading {
+                if shell || marks || git || disk || colors || update || reading || searching {
                     break;
                 }
                 continue;
             }
-            if dispatch(app, input::read()?) {
+            let event = input::read(app.typing())?;
+            if dispatch(app, event) {
                 break;
             }
         }
@@ -432,11 +443,12 @@ fn run(terminal: &mut screen::Terminal, app: &mut App) -> Result<()> {
         // Each key is cheap on its own; what is not, a search of the whole
         // project, waits for `settle` and happens once for the lot.
         while !app.should_quit && input::poll(Duration::ZERO)? {
-            dispatch(app, input::read()?);
+            let event = input::read(app.typing())?;
+            dispatch(app, event);
             // Someone is waiting on this frame after all.
             reading = false;
         }
-        app.settle();
+        app.settle(Some(SEARCH));
     }
 }
 
@@ -499,7 +511,7 @@ struct Removal {
     man: Option<PathBuf>,
     /// Copies of the binary set aside beside it while they ran, as
     /// install.ps1 does on Windows with a tiny.exe it replaces, which every
-    /// update from inside tiny is. The next install clears them away, but
+    /// update from inside tiny is. The next start clears them away, but
     /// after an uninstall there is none.
     old_copies: Vec<PathBuf>,
     /// The `--root` cargo installed into, when its bookkeeping names tiny.
@@ -697,6 +709,15 @@ fn aside_prefix(bin: &std::path::Path) -> Option<String> {
     Some(format!("{}.old-", bin.file_name()?.to_str()?))
 }
 
+/// Delete the tiny from before the last update. Windows does not let go of a program
+/// while it runs, and that one ran until the one after it was closed. One that is
+/// still open in another window is there for the next start.
+fn clear_old_copies() {
+    for old in program::path().iter().flat_map(|bin| old_copies_of(bin)) {
+        let _ = std::fs::remove_file(old);
+    }
+}
+
 /// The copies of `bin` set aside beside it, see [`Removal::old_copies`].
 /// Windows does not mind the case of a name, so neither does this.
 fn old_copies_of(bin: &std::path::Path) -> Vec<PathBuf> {
@@ -709,9 +730,9 @@ fn old_copies_of(bin: &std::path::Path) -> Vec<PathBuf> {
         .flatten()
         .flatten()
         .filter(|e| {
-            e.file_name()
-                .to_str()
-                .is_some_and(|n| n.to_ascii_lowercase().starts_with(&prefix))
+            let name = e.file_name().to_string_lossy().to_ascii_lowercase();
+            name.strip_prefix(&prefix)
+                .is_some_and(|end| end.len() == 8 && end.bytes().all(|b| b.is_ascii_hexdigit()))
         })
         .map(|e| e.path())
         .filter(|p| p.is_file())
@@ -734,7 +755,7 @@ fn set_aside(bin: &std::path::Path) -> Option<PathBuf> {
     std::fs::rename(bin, &aside).ok()?;
     let program = bin.file_stem().unwrap_or_default();
     // Should PowerShell not start, the next install clears it away.
-    let _ = deleting(folder, &format!("{prefix}*"), program).spawn();
+    let _ = deleting(folder, &format!("{prefix}????????"), program).spawn();
     Some(aside)
 }
 
@@ -883,7 +904,7 @@ mod tests {
     #[test]
     fn a_running_tiny_exe_is_deleted_by_a_powershell_of_its_own() {
         let folder = Path::new(r"C:\Users\o'brien\.local\bin");
-        let cmd = deleting(folder, "tiny.exe.old-*", std::ffi::OsStr::new("tiny"));
+        let cmd = deleting(folder, "tiny.exe.old-????????", "tiny".as_ref());
         assert_eq!(cmd.get_program(), "powershell");
         let envs: Vec<_> = cmd.get_envs().collect();
         let has = |key: &str, value: &std::ffi::OsStr| {
@@ -893,7 +914,7 @@ mod tests {
             has("TINY_FOLDER", folder.as_os_str()),
             "the folder, exactly as it is: {envs:?}"
         );
-        assert!(has("TINY_SET_ASIDE", "tiny.exe.old-*".as_ref()));
+        assert!(has("TINY_SET_ASIDE", "tiny.exe.old-????????".as_ref()));
         assert!(has("TINY_PROGRAM", "tiny".as_ref()));
         assert!(DELETE_ONCE_CLOSED.contains("Wait-Process -Name $env:TINY_PROGRAM"));
     }
@@ -905,7 +926,13 @@ mod tests {
         fs::create_dir(&dir).unwrap();
         let bin = dir.join("tiny.exe");
         let old = ["tiny.exe.old-0123abcd", "TINY.EXE.old-89abcdef"].map(|n| dir.join(n));
-        let theirs = ["tinyx.exe.old-0123abcd", "tiny.exe.older", "notes.md"].map(|n| dir.join(n));
+        let theirs = [
+            "tinyx.exe.old-0123abcd",
+            "tiny.exe.old-and-good",
+            "tiny.exe.old-0123abcd.txt",
+            "notes.md",
+        ]
+        .map(|n| dir.join(n));
         for p in std::iter::once(&bin).chain(&old).chain(&theirs) {
             fs::write(p, "x").unwrap();
         }

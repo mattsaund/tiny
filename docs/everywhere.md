@@ -66,7 +66,8 @@ with `tar xf`, and put `tiny` wherever you like.
 ## Terminals
 
 Nothing to set up. tiny looks at the terminal it is in and uses all it has, and on
-a light one code is in a light theme.
+a light one code is in a light theme. Only tmux 3.3 does not let it ask, unless
+`~/.tmux.conf` has `set -g allow-passthrough on` in it.
 
 | in | it draws with |
 |---|---|

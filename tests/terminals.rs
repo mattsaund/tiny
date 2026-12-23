@@ -75,6 +75,9 @@ impl Kind {
         if find(asked, b"\x1b]4;8;?").is_some() && !self.dark_gray.is_empty() {
             answers += &format!("\x1b]4;8;{}\x07", self.dark_gray);
         }
+        if find(asked, b"\x1b[5n").is_some() {
+            answers += "\x1b[0n";
+        }
         if find(asked, b"\x1b[c").is_some() {
             answers += "\x1b[?62;22c";
         }
@@ -846,6 +849,145 @@ fn typing_editing_and_saving_reach_the_file() {
     tiny.quit();
 }
 
+/// tiny where no file can get longer than a few kilobytes, which is to it what a full
+/// disk is: 4 of them, or 8 where the shell counts in larger blocks, as a Mac's does.
+/// `None` if the system does not keep to that.
+#[cfg(unix)]
+fn start_without_room() -> Option<Tiny> {
+    let limit = "trap '' XFSZ; ulimit -f 8;";
+    let td = tempfile::tempdir().unwrap();
+    let too_long = format!("{limit} dd if=/dev/zero of=long bs=1024 count=20");
+    let _ = Command::new("sh")
+        .args(["-c", &too_long])
+        .current_dir(td.path())
+        .output();
+    if std::fs::metadata(td.path().join("long")).map_or(0, |m| m.len()) > 8192 {
+        return None;
+    }
+    let through = ["sh".into(), "-c".into(), format!("{limit} \"$0\" \"$@\"")];
+    let env = [("TERM", "xterm-256color"), ("LANG", "en_US.UTF-8")];
+    Some(Tiny::start_through(&through, MODERN, 100, 30, &env))
+}
+
+#[cfg(unix)]
+#[test]
+fn a_file_there_is_no_room_for_stays_as_it_was() {
+    let Some(mut tiny) = start_without_room() else {
+        return;
+    };
+    let notes = tiny.project.path().join("notes.md");
+    let before = std::fs::read_to_string(&notes).unwrap();
+    tiny.wait_for("README.md");
+    while tiny.on() != "notes.md" {
+        tiny.move_off("\x1b[B");
+    }
+    tiny.send("\r");
+    tiny.wait_for("EDIT");
+    let lines = "some words on a line\r".repeat(500);
+    tiny.send(format!("\x1b[200~{lines}\x1b[201~the end "));
+    tiny.wait_for("the end # Notes");
+    tiny.send("\x13");
+    tiny.wait_for("Save failed");
+    assert_eq!(std::fs::read_to_string(&notes).unwrap(), before);
+    // It is still there to be saved, and that is still what is said once tiny has
+    // looked at the file again.
+    std::thread::sleep(Duration::from_millis(1200));
+    let text = tiny.text();
+    assert!(text.contains("Save failed"), "{text}");
+    assert!(text.contains("the end # Notes"), "{text}");
+
+    // The same for every file of a replace, of which there is no other copy. These are
+    // longer already than any may get, so only their beginning can be written.
+    let long = "a bird sat here\n".repeat(600);
+    let files = ["one.md", "two.md"].map(|n| tiny.project.path().join(n));
+    for file in &files {
+        std::fs::write(file, &long).unwrap();
+    }
+    tiny.send("\x1b");
+    tiny.wait_for("VIEW");
+    for word in ["one_that_takes_more_room", "fish"] {
+        tiny.send("/");
+        tiny.send(format!("*replace bird with {word}\r"));
+        tiny.wait_until("how many there are", |t| {
+            t.text().contains("1200") && !t.text().contains("could not be")
+        });
+        tiny.send("y");
+        tiny.wait_for("could not be written");
+        for file in &files {
+            assert_eq!(std::fs::read_to_string(file).unwrap(), long, "{word}");
+        }
+    }
+
+    // And one that somebody has deleted does not come back as half of what it was.
+    std::fs::remove_file(&notes).unwrap();
+    tiny.wait_for("your unsaved copy is kept");
+    tiny.send("/");
+    tiny.send("*save\r");
+    tiny.wait_for("1 failed");
+    assert!(!notes.exists());
+}
+
+#[test]
+fn what_the_terminal_pastes_goes_in_as_it_was() {
+    let mut tiny = Tiny::start("xterm-256color", 100, 30);
+    tiny.wait_for("README.md");
+    while tiny.on() != "notes.md" {
+        tiny.move_off("\x1b[B");
+    }
+    tiny.send("\r");
+    tiny.wait_for("EDIT");
+    // On Windows it is told by how quickly it comes, so tiny has to be done with that.
+    for (key, at) in [("\x1b[C", "1:2"), ("\x1b[D", "1:1")] {
+        tiny.send(key);
+        tiny.wait_for(at);
+    }
+    // Between its marks, which Windows takes out, and with its lines ended the way most
+    // terminals do it.
+    let paste = |text: &str| format!("\x1b[200~{}\x1b[201~", text.replace('\n', "\r"));
+    let code = "def f():\n    if it:\n\tpass\n\n# \u{e9} \u{1f600} end ";
+    tiny.send(paste(code));
+    tiny.wait_for("end # Notes");
+    let lines = "        a line that is some way in\n".repeat(400);
+    tiny.send(paste(&lines));
+    tiny.wait_for("405");
+    tiny.send("\x13");
+    tiny.wait_for("Saved");
+    let saved = std::fs::read_to_string(tiny.project.path().join("notes.md")).unwrap();
+    assert!(
+        saved.starts_with(&format!("{code}{lines}# Notes\n")),
+        "{saved:?}"
+    );
+    tiny.quit();
+}
+
+/// The consoles mark nothing, and there it is only quicker than anybody types.
+#[cfg(unix)]
+#[test]
+fn a_paste_on_a_console_goes_in_as_it_was() {
+    let mut tiny = Tiny::start("linux", 100, 30);
+    tiny.wait_for("README.md");
+    while tiny.on() != "notes.md" {
+        tiny.move_off("\x1b[B");
+    }
+    tiny.send("\r");
+    tiny.wait_for("EDIT");
+    // By hand, a line begins as far in as the one before it.
+    for key in ["    ", "x", "\r", "y", "\r"] {
+        tiny.send(key);
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let lines = "    a line\r        and one in it\r\tand a tab\r".repeat(100);
+    tiny.send(format!("{lines}and the end "));
+    tiny.wait_for("and the end # Notes");
+    tiny.send("\x13");
+    tiny.wait_for("Saved");
+    let saved = std::fs::read_to_string(tiny.project.path().join("notes.md")).unwrap();
+    let typed = "    x\n    y\n    ";
+    let all = format!("{typed}{}and the end # Notes\n", lines.replace('\r', "\n"));
+    assert!(saved.starts_with(&all), "{saved:?}");
+    tiny.quit();
+}
+
 #[cfg(unix)]
 #[test]
 fn a_long_paste_the_terminal_does_not_mark_as_one_arrives_whole() {
@@ -1029,6 +1171,16 @@ fn quitting_with_the_shell_still_running_takes_it_along() {
     tiny.wait_for(IN_THE_SHELL);
     out_of_the_shell(&mut tiny);
     // Ctrl+Q, and tiny has to be gone, shell and all, within the patience.
+    tiny.quit();
+}
+
+#[test]
+fn quitting_as_the_shell_starts_takes_it_along() {
+    let mut tiny = Tiny::start("xterm-256color", 100, 30);
+    tiny.wait_for("README.md");
+    // Into it and out again. By then a ConPTY has only just asked where the cursor is,
+    // and waits to be told.
+    tiny.send("\x0f\x0f");
     tiny.quit();
 }
 
@@ -1330,7 +1482,11 @@ fn it_draws_with_the_characters_the_terminal_has() {
 /// A tiny that shows code in its syntax colors, beside the browser.
 #[cfg(unix)]
 fn with_code(kind: Kind, env: &[(&str, &str)]) -> Tiny {
-    let mut tiny = Tiny::start_on(kind, 100, 30, env);
+    show_code(Tiny::start_on(kind, 100, 30, env))
+}
+
+#[cfg(unix)]
+fn show_code(mut tiny: Tiny) -> Tiny {
     tiny.wait_for("README.md");
     while tiny.on() != "src" {
         tiny.move_off("\x1b[B");
@@ -1445,6 +1601,43 @@ fn what_is_around_gnu_screen_is_asked_by_way_of_it() {
         tiny.wait_until("dark code on white", |t| brightest(t) < 450);
         tiny.quit();
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn what_is_around_tmux_is_known_in_every_version_of_it() {
+    if !installed("tmux") {
+        eprintln!("tmux is not installed here, so it is not tested");
+        return;
+    }
+    // Since 3.4 it asks what is behind it as it starts, and tiny is told. Before that
+    // tiny asks by way of it, which 3.3 has to be told to let it. The oldest call
+    // themselves something with sixteen colors.
+    let conf = tempfile::NamedTempFile::new().unwrap();
+    let settings = "set-window-option -gq allow-passthrough on
+        set-option -g default-terminal screen-256color\n";
+    std::fs::write(conf.path(), settings).unwrap();
+    let conf = conf.path().to_string_lossy().into_owned();
+    let own = Multiplexer(format!("tiny-light-{}", std::process::id()));
+    let shell = ["sh", "-c", "echo ready; read go; exec \"$0\" \"$@\""];
+    let through: Vec<String> = ["tmux", "-u", "-f", &conf, "-L", &own.0, "new-session"]
+        .iter()
+        .chain(&shell)
+        .map(|word| word.to_string())
+        .collect();
+    let env = [("TERM", "xterm-256color"), ("LANG", "en_US.UTF-8")];
+    let mut tiny = Tiny::start_through(&through, LIGHT, 100, 30, &env);
+    tiny.wait_for("ready");
+    let long_enough = Instant::now() + Duration::from_secs(3);
+    let asked = |tiny: &Tiny| find(&tiny.written.lock().unwrap(), b"\x1b]11;?").is_some();
+    while !asked(&tiny) && Instant::now() < long_enough {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    std::thread::sleep(Duration::from_millis(200));
+    tiny.send("\r");
+    let tiny = show_code(tiny);
+    tiny.wait_until("dark code on white", |t| brightest(t) < 450);
+    tiny.quit();
 }
 
 #[cfg(unix)]
@@ -1788,6 +1981,28 @@ fn installed(program: &str) -> bool {
         .is_ok()
 }
 
+/// The name of a tmux or a GNU screen that a test has for itself, and which goes with
+/// it, however it ends.
+#[cfg(unix)]
+struct Multiplexer(String);
+
+#[cfg(unix)]
+impl Drop for Multiplexer {
+    fn drop(&mut self) {
+        let quit: [(&str, &[&str]); 2] = [
+            ("tmux", &["-L", &self.0, "kill-server"]),
+            ("screen", &["-S", &self.0, "-X", "quit"]),
+        ];
+        for (program, args) in quit {
+            let _ = std::process::Command::new(program)
+                .args(args)
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status();
+        }
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn it_works_inside_tmux_and_screen() {
@@ -1795,7 +2010,7 @@ fn it_works_inside_tmux_and_screen() {
     // reads what tiny draws and draws it again, translates keys on their way
     // in, and gives tiny a name of its own in `TERM`. Skipped where one is
     // not installed; the CI workflow installs both.
-    let socket = format!("tiny-tests-{}", std::process::id());
+    let own = Multiplexer(format!("tiny-tests-{}", std::process::id()));
     // Without one, screen opens on a page of its own that waits for a key.
     // And Ctrl+S and Ctrl+Q go to the program, not to flow control, the way
     // anyone who uses them inside screen has it set up.
@@ -1806,15 +2021,7 @@ fn it_works_inside_tmux_and_screen() {
         // UTF-8 whatever the locale, no config, a server of its own.
         (
             "tmux",
-            vec![
-                "tmux",
-                "-u",
-                "-f",
-                "/dev/null",
-                "-L",
-                &socket,
-                "new-session",
-            ],
+            vec!["tmux", "-u", "-f", "/dev/null", "-L", &own.0, "new-session"],
         ),
         // UTF-8, a session of its own, and a terminal that leaves Ctrl+S and
         // Ctrl+Q alone too (`stty -ixon`), or it stops at the first Ctrl+S.
@@ -1830,7 +2037,7 @@ fn it_works_inside_tmux_and_screen() {
                 "-c",
                 &rc,
                 "-S",
-                &socket,
+                &own.0,
             ],
         ),
     ];
@@ -1861,10 +2068,5 @@ fn it_works_inside_tmux_and_screen() {
         let saved = std::fs::read_to_string(tiny.project.path().join("notes.md")).unwrap();
         assert!(saved.starts_with("zz# Notes"), "{name}: {saved:?}");
         tiny.quit();
-        // A server or session left behind by a failure is not left running.
-        let _ = std::process::Command::new("tmux")
-            .args(["-L", &socket, "kill-server"])
-            .stderr(std::process::Stdio::null())
-            .status();
     }
 }

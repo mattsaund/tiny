@@ -17,13 +17,6 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use crate::text::editor::byte_of_char;
 
-/// Filename for a status message, falling back to the full path.
-pub(super) fn display_name(path: &Path) -> String {
-    path.file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_else(|| path.display().to_string())
-}
-
 /// `""` or `"s"`, for building status messages that read properly at n = 1.
 pub(super) fn plural(n: usize) -> &'static str {
     if n == 1 { "" } else { "s" }

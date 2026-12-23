@@ -28,6 +28,16 @@
 //! enough for the slowest line. What can only be half of something, as most of a
 //! click is, gets a second.
 //!
+//! # A paste, or typing
+//!
+//! A terminal marks where a paste begins and where it ends. The consoles do not, nor
+//! does Windows, whichever terminal it is in: there a paste is keys like any other.
+//! But Enter begins a line as far in as the one before it, and Tab is spaces, and a
+//! paste has its own of both. Every line of it went in further than the last.
+//!
+//! What gives it away is that all of it is there at once, [quicker](QUICK) than anybody
+//! types, and that is enough where it makes a difference.
+//!
 //! # The terminal's colors
 //!
 //! A terminal answers the same way it types, so what it is asked is asked from
@@ -42,14 +52,23 @@
 //! while it still has the first question to answer. GNU screen has no colors, and
 //! hands the whole question to the terminal around it if it is told to. Where that
 //! may be one that would show it, GNU screen itself is asked. It passes on what is
-//! about its colors, since version 4.7, and answers the rest on the spot.
+//! about its colors, since version 4.7, and answers the rest on the spot. tmux from
+//! before version 3.4 hands on what is wrapped up for it, but keeps to itself what
+//! kind of terminal the one around it says it is. So that one is asked last whether
+//! all is well with it.
 
+use std::collections::VecDeque;
+use std::io;
 use std::time::Duration;
+
+use crossterm::event::{Event, KeyCode, KeyModifiers};
 
 use crate::config::Question;
 
 #[cfg_attr(windows, allow(dead_code))]
 mod decode;
+#[cfg(any(windows, test))]
+mod strokes;
 #[cfg(windows)]
 mod windows;
 
@@ -70,6 +89,12 @@ fn spelled(question: Question) -> String {
         Question::All => format!("{background}{dark_gray}{changes}{kind}"),
         Question::Around => format!("\x1bP{background}{dark_gray}{kind}\x1b\\"),
         Question::Tmux => format!("{background}{changes}{kind}"),
+        Question::AroundTmux => {
+            [background, dark_gray, "\x1b[5n"]
+                .map(|asked| format!("\x1bPtmux;\x1b{asked}\x1b\\"))
+                .concat()
+                + kind
+        }
         // Which of the two it is, said more exactly.
         Question::Screen => format!("{background}\x1b[>c{kind}"),
     }
@@ -90,6 +115,64 @@ const SOON: Duration = Duration::from_millis(if cfg!(target_os = "dragonfly") {
     25
 });
 
+/// How soon after a key nobody gets to the next, over and over: one that is held down
+/// comes every thirty milliseconds or so. What was typed while tiny was busy is there
+/// at once as well, but it took longer than that.
+const QUICK: Duration = Duration::from_millis(15);
+
+/// The character `event` types into a text, if it does.
+fn character(event: &Event) -> Option<char> {
+    let Event::Key(key) = event else {
+        return None;
+    };
+    match key.code {
+        KeyCode::Enter if !key.modifiers.contains(KeyModifiers::ALT) => Some('\n'),
+        // The end of a line, where it is what it is in a file.
+        KeyCode::Char('j') if key.modifiers == KeyModifiers::CONTROL => Some('\n'),
+        KeyCode::Tab if key.modifiers.is_empty() => Some('\t'),
+        KeyCode::Char(c) if (key.modifiers - KeyModifiers::SHIFT).is_empty() => Some(c),
+        _ => None,
+    }
+}
+
+/// Whether the text that `events` begin with has been pasted, if it came within
+/// `over` and nothing says so, see the module docs. What goes `into_text` is one if a
+/// line ends in it or it has a tab. Anywhere else a last Enter is what runs a command,
+/// which a script can type as quickly, so there it takes a line after that.
+fn pasted(events: &VecDeque<Event>, over: Duration, into_text: bool) -> bool {
+    // Two keys can be hit together.
+    const TWO: usize = 2;
+    if events.len() <= TWO {
+        return false;
+    }
+    let text: String = events.iter().map_while(character).collect();
+    let more = text.chars().count().saturating_sub(TWO);
+    over < QUICK * more as u32
+        && if into_text {
+            text.contains(['\n', '\t'])
+        } else {
+            text.trim_matches('\n').contains('\n')
+        }
+}
+
+/// The paste that the events of `reader` begin with, all of it. What has not come yet
+/// is waited for [a moment](SOON) at a time.
+fn all_of<R>(
+    reader: &mut R,
+    events: fn(&mut R) -> &mut VecDeque<Event>,
+    poll: fn(&mut R, Duration) -> io::Result<bool>,
+) -> io::Result<Event> {
+    let mut text = String::new();
+    while let Some(c) = events(reader).front().and_then(character) {
+        text.push(c);
+        events(reader).pop_front();
+        if events(reader).is_empty() {
+            poll(reader, SOON)?;
+        }
+    }
+    Ok(Event::Paste(text))
+}
+
 /// How long after an Esc a letter is still Alt with that letter.
 #[cfg_attr(not(unix), allow(dead_code))]
 const TOGETHER: Duration = Duration::from_millis(25);
@@ -99,15 +182,13 @@ mod unix {
     use super::decode::{ESC, PASTE, PASTED, Said, decode, text, unfinished};
     use super::*;
     use crate::config::{Host, Shades};
-    use std::collections::VecDeque;
     use std::fs::File;
-    use std::io::{self, IsTerminal, Read, Write};
+    use std::io::{IsTerminal, Read, Write};
     use std::os::fd::{AsFd, AsRawFd};
     use std::os::unix::net::UnixStream;
     use std::sync::{Mutex, PoisonError};
     use std::time::Instant;
 
-    use crossterm::event::Event;
     use filedescriptor::{Error, POLLHUP, POLLIN, pollfd};
     use signal_hook::consts::SIGWINCH;
 
@@ -167,16 +248,10 @@ mod unix {
         let _ = reader(|r| r.hear_out(&mut io::stdout()));
     }
 
-    /// The next event, however long it takes to come.
-    pub fn read() -> io::Result<Event> {
-        reader(|r| {
-            loop {
-                if let Some(event) = r.events.pop_front() {
-                    return Ok(event);
-                }
-                r.poll(Duration::from_secs(60))?;
-            }
-        })
+    /// The next event, however long it takes to come. Whether what is typed now goes
+    /// `into_text` is for [`pasted`].
+    pub fn read(into_text: bool) -> io::Result<Event> {
+        reader(|r| r.read(into_text))
     }
 
     /// Whether something has been typed that nobody has read. Asked in the
@@ -235,6 +310,8 @@ mod unix {
         looked: usize,
         /// What has been read and not been asked for yet.
         events: VecDeque<Event>,
+        /// When there was last nothing to read.
+        quiet: Instant,
         /// Where the terminal has said the cursor is.
         cursor: Option<(u16, u16)>,
         /// What it has said its colors are, until somebody hears of it.
@@ -266,6 +343,7 @@ mod unix {
                 came: Instant::now(),
                 looked: 0,
                 events: VecDeque::new(),
+                quiet: Instant::now(),
                 cursor: None,
                 shades: None,
                 question: Question::Nothing,
@@ -281,8 +359,9 @@ mod unix {
             out.write_all(spelled(self.question).as_bytes())?;
             out.flush()?;
             self.asked = Some(Instant::now());
-            // The one that does not keep to the order has two of them.
-            let ends = 1 + u8::from(self.question == Question::Screen);
+            // Those that do not keep to the order have two of them.
+            let two = matches!(self.question, Question::Screen | Question::AroundTmux);
+            let ends = 1 + u8::from(two);
             self.open = self.open.saturating_add(ends);
             Ok(())
         }
@@ -342,6 +421,22 @@ mod unix {
             }
         }
 
+        /// See the function by the same name. Every terminal but a console says itself
+        /// what is a paste.
+        fn read(&mut self, into_text: bool) -> io::Result<Event> {
+            loop {
+                if self.host.console.is_some()
+                    && pasted(&self.events, self.quiet.elapsed(), into_text)
+                {
+                    return all_of(self, |r| &mut r.events, Self::poll);
+                }
+                if let Some(event) = self.events.pop_front() {
+                    return Ok(event);
+                }
+                self.poll(Duration::from_secs(60))?;
+            }
+        }
+
         /// Whether the window has another size than before, which is an event
         /// then. On Redox it gets one and no program is told, so this asks
         /// whenever nothing else is going on, twice a second.
@@ -361,7 +456,12 @@ mod unix {
         /// Sleep until something comes, up to `wait`, and take it in. Whether
         /// anything did.
         fn take_in(&mut self, wait: Duration) -> io::Result<bool> {
+            let asked = Instant::now();
             let (typed, resized) = self.arrived(wait)?;
+            // What had to be waited for was not there before.
+            if !typed || asked.elapsed() > Duration::from_millis(1) {
+                self.quiet = Instant::now();
+            }
             if resized {
                 while matches!(self.resized.read(&mut [0; 64]), Ok(1..)) {}
                 let (width, height) = crossterm::terminal::size().unwrap_or_default();
@@ -675,8 +775,15 @@ mod unix {
             assert_eq!(next(&mut reader), Event::Paste("short".into()));
             assert_eq!(next(&mut reader), Event::Paste(String::new()));
             assert!(reader.bytes.is_empty());
-            // One that is cut off is what there was of it.
             let mut keyboard = typing.join().unwrap();
+            // A line ends in one as kitty, xterm or Windows has it.
+            for end in ["\n", "\r", "\r\n"] {
+                let lines = format!("\x1b[200~one{end}  two{end}{end}three\x1b[201~");
+                keyboard.write_all(lines.as_bytes()).unwrap();
+                let pasted = Event::Paste("one\n  two\n\nthree".into());
+                assert_eq!(next(&mut reader), pasted);
+            }
+            // One that is cut off is what there was of it.
             keyboard.write_all(b"\x1b[200~half of").unwrap();
             assert_eq!(next(&mut reader), Event::Paste("half of".into()));
         }
@@ -758,6 +865,10 @@ mod unix {
             // does itself.
             let (_, left) = left_by(Question::Around, &[kind, color], kind);
             assert_eq!(left, 0);
+            // Nor is an older tmux the one that takes the longest.
+            let well = b"\x1b[0n";
+            let (_, left) = left_by(Question::AroundTmux, &[kind, kind, color], well);
+            assert_eq!(left, 0);
             // One from before it passed a question on has nothing more to say.
             let begun = Instant::now();
             let screen = b"\x1b[>83;40003;0c";
@@ -798,5 +909,74 @@ mod unix {
             drop(keyboard);
             assert!(reader.poll(LONG).is_err());
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crossterm::event::KeyEvent;
+
+    /// The keys that type `text`.
+    fn keys(text: &str) -> VecDeque<Event> {
+        let code = |c| match c {
+            '\n' => KeyCode::Enter,
+            '\t' => KeyCode::Tab,
+            c => KeyCode::Char(c),
+        };
+        text.chars()
+            .map(|c| Event::Key(KeyEvent::new(code(c), KeyModifiers::NONE)))
+            .collect()
+    }
+
+    #[test]
+    fn what_is_typed_too_quickly_has_been_pasted() {
+        let at_once = Duration::from_millis(1);
+        for (text, over, into_text, is_one) in [
+            ("one\n  two\n", at_once, true, true),
+            ("one\n  two\n", at_once, false, true),
+            // Where typing it comes to the same.
+            ("one, and two", at_once, true, false),
+            // A line, and a command that a script types.
+            ("  one line\n", at_once, true, true),
+            ("*open one.md\n", at_once, false, false),
+            ("\n\n*open one", at_once, false, false),
+            ("one\ttwo\tthree", at_once, true, true),
+            ("one\ttwo\tthree", at_once, false, false),
+            // The end of a block, and two keys hit together.
+            ("}\n\n", at_once, true, true),
+            ("}\n", at_once, true, false),
+            // What somebody can type while tiny is busy, or holding a key down.
+            ("a\n  b", Duration::from_millis(100), true, false),
+            ("one\n  two\n", Duration::from_millis(200), true, false),
+            ("\n\n\n\n\n\n\n\n", Duration::from_millis(250), true, false),
+            ("one\n  two\n", Duration::MAX, true, false),
+        ] {
+            assert_eq!(pasted(&keys(text), over, into_text), is_one, "{text:?}");
+        }
+        // Only as far as it is text.
+        let mut keys = keys("one, two");
+        keys.push_back(Event::Resize(80, 24));
+        keys.extend(super::tests::keys("a\nb"));
+        assert!(!pasted(&keys, at_once, true));
+    }
+
+    #[test]
+    fn a_paste_goes_on_for_as_long_as_there_is_more_of_it() {
+        let mut coming = vec![keys("four"), keys(" five\n"), keys("one\ntwo ")];
+        let mut events = coming.pop().unwrap();
+        let left = Event::Key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE));
+        coming[0].push_back(left.clone());
+        let mut reader = (events.split_off(0), coming);
+        let all = all_of(
+            &mut reader,
+            |(events, _)| events,
+            |(events, coming), _| {
+                events.extend(coming.pop().into_iter().flatten());
+                Ok(!events.is_empty())
+            },
+        );
+        assert_eq!(all.unwrap(), Event::Paste("one\ntwo  five\nfour".into()));
+        assert_eq!(reader.0, [left]);
     }
 }

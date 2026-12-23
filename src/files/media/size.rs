@@ -33,6 +33,8 @@ use std::path::Path;
 
 use anyhow::{Context, Result, anyhow};
 
+use crate::files::display_name;
+
 /// A JPEG whose frame header is not within this many bytes of the start is
 /// treated as unreadable. Real files put it within a few hundred; the cap is
 /// what stops a corrupt or hostile file from walking us through gigabytes of
@@ -48,9 +50,10 @@ const MAX_JPEG_SEGMENTS: usize = 4096;
 /// The format is identified by its magic bytes, not by the file's extension,
 /// so a PNG saved as `.jpg` still reports its true size.
 pub(super) fn read(path: &Path) -> Result<(u32, u32)> {
-    let mut file = File::open(path).with_context(|| format!("cannot read {}", name(path)))?;
+    let mut file =
+        File::open(path).with_context(|| format!("cannot read {}", display_name(path)))?;
     let head = at(&mut file, 0, 32)?;
-    let unknown = || anyhow!("{} is not an image tiny can measure", name(path));
+    let unknown = || anyhow!("{} is not an image tiny can measure", display_name(path));
 
     let size = match () {
         _ if head.starts_with(b"\x89PNG\r\n\x1a\n") => png(&head),
@@ -66,7 +69,7 @@ pub(super) fn read(path: &Path) -> Result<(u32, u32)> {
     };
     // A zero dimension is a corrupt header, not a zero-sized picture.
     size.filter(|&(w, h)| w > 0 && h > 0)
-        .ok_or_else(|| anyhow!("the header of {} is damaged", name(path)))
+        .ok_or_else(|| anyhow!("the header of {} is damaged", display_name(path)))
 }
 
 /// `len` bytes from `off`. A short read is not an error; it comes back short,
@@ -281,13 +284,6 @@ fn le32(b: &[u8], i: usize) -> Option<u32> {
 fn le24(b: &[u8], i: usize) -> Option<u32> {
     let s = b.get(i..i + 3)?;
     Some(u32::from(s[0]) | u32::from(s[1]) << 8 | u32::from(s[2]) << 16)
-}
-
-/// The file name, for messages. Falls back to the whole path.
-fn name(path: &Path) -> String {
-    path.file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_else(|| path.display().to_string())
 }
 
 #[cfg(test)]

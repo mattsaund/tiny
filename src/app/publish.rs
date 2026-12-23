@@ -21,10 +21,11 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::files::display_name;
 use crate::git::{Repo, run};
 
 use super::App;
-use super::parts::{display_name, safe_join};
+use super::parts::safe_join;
 use super::sentence::remote_address;
 
 /// Where `*publish` sends the project.
