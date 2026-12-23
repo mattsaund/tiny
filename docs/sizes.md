@@ -11,7 +11,7 @@ million bytes.
 | Linux | arm64, for any distribution | 5.07 MB |
 | Linux | 32-bit ARM, from the first Raspberry Pi on | 5.05 MB |
 | Linux | 32-bit ARM, older than that | 5.06 MB |
-| Linux | 32-bit PCs | 5.18 MB |
+| Linux | 32-bit PCs | 5.17 MB |
 | Linux | 32-bit PCs, from the first Pentium on | 5.20 MB |
 | Linux | RISC-V | 4.85 MB |
 | Linux | LoongArch | 5.42 MB |
