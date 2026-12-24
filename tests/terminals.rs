@@ -1310,7 +1310,13 @@ fn a_long_paste_that_a_program_does_not_read_is_no_trouble() {
     let paste = "some words\n".repeat(30_000);
     tiny.send(format!("\x1b[200~{paste}\x1b[201~"));
     out_of_the_shell(&mut tiny);
+    let since = Instant::now();
     tiny.quit();
+    // It was 15 seconds and more on these two, see `open` in src/pty/unix.rs.
+    if cfg!(any(target_os = "illumos", target_os = "solaris")) {
+        let took = since.elapsed();
+        assert!(took < Duration::from_secs(10), "quitting took {took:?}");
+    }
 }
 
 /// On the Hurd nothing of it did, see `AT_ONCE` in src/shell.rs. On NetBSD the end was

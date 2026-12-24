@@ -3,6 +3,11 @@
 Each version is a `v` tag, with ready-made binaries on its
 [release page](https://github.com/mattsaund/tiny/releases).
 
+## Unreleased
+
+- On illumos and Solaris, closing tiny took 15 seconds or more when something long had
+  been pasted into the terminal in a pane and the program there had not read it.
+
 ## 0.9.8 - 2026-12-23
 
 What the terminal pastes goes in as it was copied, a full disk no longer costs you the

@@ -198,6 +198,15 @@ fn open(rows: u16, cols: u16) -> io::Result<(OwnedFd, OwnedFd)> {
     if WAITS && unsafe { libc::fcntl(both.0.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK) } == -1 {
         return Err(io::Error::last_os_error());
     }
+    // Closing it would wait there until somebody has read what was typed, for 15 seconds
+    // and then some, and a program that does not read is a reason to close it.
+    #[cfg(any(target_os = "illumos", target_os = "solaris"))]
+    {
+        let none: libc::c_int = 0;
+        // SAFETY: what this takes is the number that is there to read. Where it fails,
+        // closing takes longer, and that is all.
+        unsafe { libc::ioctl(both.0.as_raw_fd(), libc::I_SETCLTIME, &none) };
+    }
     Ok(both)
 }
 
