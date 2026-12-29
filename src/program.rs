@@ -2,10 +2,11 @@
 //!
 //! Everything that starts another tiny, replaces this one or removes it needs
 //! to know, and the system does: Linux, macOS, Windows and most of the BSDs say
-//! exactly which file they are running. OpenBSD does not. It hands back the
-//! name the program was started by, which for one found on the PATH is no more
-//! than `tiny`, and that is a file called `tiny` in whatever folder this is.
-//! So there it is looked for on the PATH again, the way the shell found it.
+//! exactly which file they are running. OpenBSD does so from 8.0 on, and only to
+//! what is built with Rust 1.101 or newer. Otherwise there is the name the program
+//! was started by, which for one found on the PATH is no more than `tiny`, and
+//! that is a file called `tiny` in whatever folder this is. So there it is looked
+//! for on the PATH again, the way the shell found it.
 //!
 //! An Android that will not run a program an app has downloaded runs its own
 //! linker instead, with the program for it to load. Termux has it do that, and

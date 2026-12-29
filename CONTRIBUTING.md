@@ -27,4 +27,6 @@ work in all of them.
 32 bits and 64, and either end of a number first: do not count on the size of a
 `usize`, or on the order of bytes in memory.
 
-A version is released by tagging it; see `.github/workflows/release.yml`.
+A version is released by tagging it; see `.github/workflows/release.yml`. GitHub
+locks its files and its tag once it is out, so a mistake in one is for the next to
+put right.

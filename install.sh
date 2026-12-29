@@ -8,9 +8,10 @@
 # `fetch -qo -` on FreeBSD and DragonFly, `ftp -Vo -` on OpenBSD and NetBSD.
 #
 # It downloads the ready-made binary from the latest GitHub release, where
-# there is one for the machine. Only when there is none, or it will not run
-# here, or this is run from inside a checkout, does it build from source,
-# fetching the source itself when piped from the web.
+# there is one for the machine, and stops if that is not the file that was
+# released. Only when there is none, or it will not run here, or this is run
+# from inside a checkout, does it build from source, fetching the source itself
+# when piped from the web.
 #
 # It puts tiny in the applications menu, with its icon, among the programs a
 # file manager offers for text files. Then it offers what tiny reaches for
@@ -925,6 +926,55 @@ targets() {
 # unpack wherever it is.
 unpack() { (cd "$1" && tar -xzf tiny.tar.gz "$2") 2>/dev/null; }
 
+# The SHA-256 of the file `$1`, from the first of these programs that is here and
+# can tell, and nothing where none can. Each writes it in a way of its own, but
+# with nothing else beside it that is 64 letters long.
+sha256_of() {
+    for program in sha256sum 'shasum -a 256' 'sha256 -q' 'digest -a sha256' \
+        'cksum -a sha256' 'openssl dgst -sha256'; do
+        have "${program%% *}" || continue
+        # Split into words on purpose: the program, and what it is told.
+        sum=$($program < "$1" 2>/dev/null | awk '{
+            for (i = 1; i <= NF; i++) if (length($i) == 64) { print tolower($i); exit } }')
+        if [ -n "$sum" ]; then
+            echo "$sum"
+            return 0
+        fi
+    done
+}
+
+# Stop unless the archive in the folder `$1` is the file `$2` of the release at
+# `$3`, going by the list every release has of its files and their SHA-256.
+#
+# Anything else that goes wrong with a download is a reason to try another
+# build, or the source. This is not. The file came whole and is something else,
+# and whoever is installing it should know. Only where no program can tell is it
+# used unchecked, and that is nothing that somebody who swaps a file can bring
+# about.
+check_download() {
+    sum=$(sha256_of "$1/tiny.tar.gz")
+    if [ -z "$sum" ]; then
+        say "not checked, as nothing here can work out its SHA-256"
+        return 0
+    fi
+    released=$(download "$3/SHA256SUMS" 2>/dev/null \
+        | awk -v file="$2" '$2 == file || $2 == "*" file { print $1; exit }')
+    if [ "$sum" = "$released" ]; then
+        say "checked it against the release's SHA256SUMS"
+        return 0
+    fi
+    rm -rf "$1"
+    [ -n "$released" ] || die "could not check the download, so it was not installed.
+Its SHA-256 should be in this, which could not be fetched or does not have it:
+  $3/SHA256SUMS
+Run this again in a while."
+    say "  its SHA-256 is  $sum"
+    say "  and should be   $released"
+    die "the download is not the file that was released, so it was not installed.
+Run this again, and if it says the same, please report it:
+  https://github.com/$slug/issues"
+}
+
 # The first of this machine's builds that there is and that runs here.
 prebuilt() {
     for target in $(targets); do
@@ -983,19 +1033,24 @@ install_build() {
             print substr($2, RSTART + 19, RLENGTH - 20); exit }')
     case "$REF" in v[0-9]*) tag=$REF ;; esac
     if [ -n "$tag" ]; then
+        # By its name from here on, and not as the latest, which another can
+        # become before the list of its files is fetched.
+        release="download/$tag"
         say "downloading tiny ${tag#v} for $(machine_name "$target")"
-        say "  from https://github.com/$slug/releases/download/$tag"
     else
         say "downloading tiny for $(machine_name "$target")"
-        say "  from https://github.com/$slug/releases/$release"
     fi
-    if ! fetch_file "$url" "$dir/tiny.tar.gz" "$size" 0 80; then
+    from="https://github.com/$slug/releases/$release"
+    say "  from $from"
+    if ! fetch_file "$from/$file" "$dir/tiny.tar.gz" "$size" 0 80; then
         say "none published for it"
         drop_bar
         rm -rf "$dir"
         return 1
     fi
     say "  $file, $(bytes "$(size_of "$dir/tiny.tar.gz")")"
+    progress 81 "checking the download"
+    check_download "$dir" "$file" "$from"
     progress 82 "unpacking"
     if ! unpack "$dir" tiny; then
         say "could not unpack it"

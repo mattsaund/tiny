@@ -20,14 +20,18 @@
 //!
 //! # Installing
 //!
-//! [`install`] runs the platform's installer (the same one-liner the README
-//! gives) once tiny has handed the terminal back, so its progress bar and any
-//! question it asks reach the person who said yes. It is pointed at the folder
-//! the running binary is in, so the update replaces *this* tiny rather than
-//! putting a second one somewhere else on the PATH. Then the new binary is
-//! asked its version, which is the only reliable way to know the install
-//! worked: a pipe from `curl` into `sh` exits cleanly even when the download
-//! did not.
+//! [`install`] runs the platform's installer (the one-liner the README gives)
+//! once tiny has handed the terminal back, so its progress bar and any question
+//! it asks reach the person who said yes. It is pointed at the folder the running
+//! binary is in, so the update replaces *this* tiny rather than putting a second
+//! one somewhere else on the PATH. Then the new binary is asked its version,
+//! which is the only reliable way to know the install worked: a pipe from `curl`
+//! into `sh` exits cleanly even when the download did not.
+//!
+//! The README's line runs the installer that is on `main`. An update runs the one
+//! that belongs to the release it is installing, by its tag, so it is as fixed as
+//! the release is. It checks what it downloads against the release's list of
+//! checksums, and stops when that is something else.
 //!
 //! # Installed by a package manager
 //!
@@ -143,10 +147,12 @@ fn newest() -> String {
     format!("{}/releases/latest", repo())
 }
 
-/// Where the installers are served from: the raw files on `main`.
+/// Where GitHub serves the files of a tag from, as they were when it was set, once
+/// the tag is put on the end. `refs/tags` is in it so that a branch with the same
+/// name is never meant.
 fn raw() -> String {
     format!(
-        "{}/main",
+        "{}/refs/tags/",
         repo().replacen(
             "https://github.com/",
             "https://raw.githubusercontent.com/",
@@ -353,6 +359,8 @@ pub fn install(version: &str) -> Result<PathBuf> {
     #[cfg(windows)]
     let _title = windows::Title::keep();
     let status = installer()
+        // This very release, for the installer and for finding the installer.
+        .env("TINY_REF", format!("v{version}"))
         .env("TINY_PREFIX", folder)
         // So the installer does not ask again about git and ffmpeg: that was
         // answered when tiny was first installed.
@@ -382,7 +390,10 @@ pub fn install(version: &str) -> Result<PathBuf> {
     ))
 }
 
-/// The README's install line for this platform, as a command to run.
+/// The README's install line for this platform, as a command to run, but for the
+/// installer of the release that `TINY_REF` names. The shell looks that up by
+/// itself. Written into the command, a name with more to it than a version would
+/// be run along with it.
 fn installer() -> Command {
     if cfg!(windows) {
         let mut cmd = Command::new("powershell");
@@ -397,7 +408,8 @@ fn installer() -> Command {
         cmd.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command"])
             .arg(format!(
                 "{protocol} = {protocol} -bor 3072; \
-                 irm {}/install.ps1 | iex; exit $global:LASTEXITCODE",
+                 irm ('{}' + $env:TINY_REF + '/install.ps1') | iex; \
+                 exit $global:LASTEXITCODE",
                 raw()
             ));
         cmd
@@ -405,7 +417,7 @@ fn installer() -> Command {
         let fetch = fetcher().unwrap_or(&["curl", "-fsSL"]).join(" ");
         let mut cmd = Command::new("sh");
         cmd.arg("-c")
-            .arg(format!("{fetch} {}/install.sh | sh", raw()));
+            .arg(format!("{fetch} \"{}$TINY_REF/install.sh\" | sh", raw()));
         cmd
     }
 }
@@ -585,8 +597,13 @@ mod tests {
             "{}",
             raw()
         );
-        assert!(raw().ends_with("/main"));
-        let program = installer().get_program().to_string_lossy().into_owned();
+        let installer = installer();
+        let program = installer.get_program().to_string_lossy().into_owned();
         assert!(matches!(program.as_str(), "sh" | "powershell"), "{program}");
+        // And of the release that is being installed, not of whatever is newest.
+        let run = installer.get_args().last().unwrap().to_string_lossy();
+        assert!(run.contains(&raw()), "{run}");
+        assert!(run.contains("TINY_REF"), "{run}");
+        assert!(!run.contains("/main"), "{run}");
     }
 }

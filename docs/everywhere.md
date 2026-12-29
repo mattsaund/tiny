@@ -63,6 +63,25 @@ Redox has not all that the installer needs. Unpack
 [this](https://github.com/mattsaund/tiny/releases/latest/download/tiny-x86_64-unknown-redox.tar.gz)
 with `tar xf`, and put `tiny` wherever you like.
 
+## Checking a download
+
+Every release has a `SHA256SUMS`, a list of its files with the SHA-256 of each. The
+installers and `tiny --update` go by it, and install nothing that does not match. For
+a file you have fetched yourself, get the list as well. The first of these compares
+the two, and the second is for Windows and says what the file has:
+
+```sh
+sha256sum -c --ignore-missing SHA256SUMS
+certutil -hashfile tiny-x86_64-win7-windows-msvc.zip SHA256
+```
+
+From 0.9.9 on GitHub locks a release as soon as it is out, so its files and its tag stay
+as they are. It also signs a record of them, which its own program, `gh`, goes by:
+
+```sh
+gh release verify-asset v0.9.9 tiny-x86_64-unknown-linux-gnu.tar.gz -R mattsaund/tiny
+```
+
 ## Terminals
 
 Nothing to set up. tiny looks at the terminal it is in and uses all it has, and on

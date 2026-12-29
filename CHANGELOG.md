@@ -3,9 +3,20 @@
 Each version is a `v` tag, with ready-made binaries on its
 [release page](https://github.com/mattsaund/tiny/releases).
 
-## Unreleased
+## 0.9.9 - 2026-12-29
 
-- On illumos and Solaris, closing tiny took 15 seconds or more when something long had
+Installing and updating check what they download.
+
+- **Installing.** Every release has a list of its files with the SHA-256 of each, and
+  nothing went by it. Both installers do now. A download that is not the file that was
+  released is not installed, and they say so. The tiny you have stays as it is. Thanks
+  for [the report](https://github.com/mattsaund/tiny/issues/1).
+- **Updating.** The Update button and `tiny --update` ran the newest installer there was
+  on GitHub. They now run the one that belongs to the release they are installing.
+- **Releases stay as they are.** From this one on GitHub locks the files and the tag of a
+  release as soon as it is out, and signs a record of them. How to check a file you have
+  fetched yourself is [written down](docs/everywhere.md#checking-a-download) as well.
+- **illumos and Solaris.** Closing tiny took 15 seconds or more when something long had
   been pasted into the terminal in a pane and the program there had not read it.
 
 ## 0.9.8 - 2026-12-23

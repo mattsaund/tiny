@@ -92,6 +92,7 @@ jobs:
             std: true
           # Apple silicon natively, and Intel cross-built on the same runner:
           # Apple's toolchain builds both, and Intel runners are going away.
+          # What is for Intel is run there by Rosetta.
           - os: macos-latest
             target: aarch64-apple-darwin
           - os: macos-latest
@@ -159,7 +160,6 @@ jobs:
       # A binary that does not start, or calls itself a different version,
       # is caught here rather than on someone's machine.
       - name: Run it
-        if: ${{ !matrix.cross }}
         shell: bash
         run: |
           got=$("target/${{ matrix.target }}/release/tiny" --version)
@@ -334,6 +334,10 @@ jobs:
             qemu: mips64el
             outside: true
             std: -Zbuild-std=std,panic_abort,panic_unwind,test
+            # C wants a number of 32 bits here to fill its register, sign and all.
+            # From 1.101 on Rust leaves the upper half as it was, and Lua then
+            # reads another number than the one it was given.
+            toolchain: 1.100.0
     steps:
       - name: Install the compilers and the emulator
         run: |
@@ -357,6 +361,7 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
         with:
+          toolchain: ${{ matrix.toolchain || 'stable' }}
           targets: ${{ !matrix.std && matrix.target || '' }}
           components: ${{ matrix.std && 'rust-src' || '' }}
 
@@ -533,8 +538,8 @@ jobs:
           mkdir built
           mv target/release/tiny built/
           if [ -n "${{ matrix.older }}" ]; then
-            # And its tests in a terminal, see `older`.
-            cargo test --no-run --locked --test terminals 2>&1 | tee build.txt
+            # And its tests in a terminal and of the installer, see `older`.
+            cargo test --no-run --locked --test terminals --test installers 2>&1 | tee build.txt
             sed -n 's/.*(\(target[^)]*\)).*/\1/p' build.txt > tests.txt
             tar -czf "tests-${{ matrix.target }}.tar.gz" tests.txt built/tiny \
               target/debug/tiny $(cat tests.txt)
@@ -689,16 +694,6 @@ jobs:
             cd system/usr/lib
             for library in lib*.so.*; do ln -sf "$library" "${library%%.so.*}.so"; done
           fi
-
-      # What OpenBSD says of a running program is seldom as long as a whole number
-      # of addresses. Rust 1.100 takes it that it is, and the program that asked
-      # stops there. OpenBSD's own Rust does this another way.
-      - name: Put a slip in Rust's library right
-        if: ${{ matrix.os == 'openbsd' }}
-        run: |
-          file="$(rustc --print sysroot)/lib/rustlib/src/rust/library/std/src/sys/paths/unix.rs"
-          sed -i 's/\.div_exact(\(size_of::<\*const libc::c_char>()\))\.unwrap()/.div_ceil(\1)/' "$file"
-          grep -n 'argv_size\.div' "$file"
 
       - name: Build
         env:
@@ -1226,7 +1221,8 @@ jobs:
           merge-multiple: true
 
       # And which version it is, in a file of its own, for a tiny on a system whose
-      # programs cannot say where GitHub sent them, see src/update/mod.rs.
+      # programs cannot say where GitHub sent them, see src/update/mod.rs. The
+      # installers take nothing that is not in the list of checksums.
       - name: The version, and the checksums
         working-directory: dist
         run: |

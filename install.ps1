@@ -2,12 +2,13 @@
 #
 #   irm https://raw.githubusercontent.com/mattsaund/tiny/main/install.ps1 | iex
 #
-# Downloads the ready-made tiny.exe from the latest GitHub release. Only when
-# there is none to download (no release published, or a branch asked for by
-# name) does it build from source, which on Windows needs Rust and the Visual
-# Studio Build Tools; it offers to install both. Then it offers what tiny
-# reaches for while it runs (git for the git window, ffmpeg for video and
-# audio details) with winget, in one question. tiny runs without them.
+# Downloads the ready-made tiny.exe from the latest GitHub release, and stops
+# if that is not the file that was released. Only when there is none to
+# download (no release published, or a branch asked for by name) does it build
+# from source, which on Windows needs Rust and the Visual Studio Build Tools;
+# it offers to install both. Then it offers what tiny reaches for while it runs
+# (git for the git window, ffmpeg for video and audio details) with winget, in
+# one question. tiny runs without them.
 #
 # Override anything with the environment:
 #   $env:TINY_REPO         git URL (default: https://github.com/mattsaund/tiny.git)
@@ -240,16 +241,50 @@
         return $null
     }
 
+    # Stop unless the zip at $Path is the file of that name in the release at
+    # $From, going by the list every release has of its files and their SHA-256.
+    # This is no reason to build instead. The zip came whole and is something
+    # else, and whoever is installing it should know.
+    function Confirm-Download([string]$Path, [string]$From) {
+        $name = Split-Path $Path -Leaf
+        $list = "$From/SHA256SUMS"
+        $released = $null
+        try {
+            Save-Url -Url $list -Path "$Path.sums" -From 81 -To 81 -What 'checking the download' | Out-Null
+            foreach ($line in [IO.File]::ReadAllLines("$Path.sums")) {
+                if ($line -match '^([0-9a-f]{64}) [ *](.+)$' -and $Matches[2] -eq $name) { $released = $Matches[1] }
+            }
+        }
+        catch { }
+        if (-not $released) {
+            throw "could not check the download, so it was not installed. Its SHA-256 should be in $list, which could not be fetched or does not have it. Run this again in a while"
+        }
+        # What Get-FileHash does, which the PowerShell of Windows 8 is too old
+        # to have.
+        $file = [IO.File]::OpenRead($Path)
+        try { $bytes = [Security.Cryptography.SHA256]::Create().ComputeHash($file) }
+        finally { $file.Dispose() }
+        $sum = ([BitConverter]::ToString($bytes) -replace '-', '').ToLowerInvariant()
+        if ($sum -eq $released) {
+            Write-Line "checked it against the release's SHA256SUMS"
+            return
+        }
+        Write-Line "  its SHA-256 is  $sum"
+        Write-Line "  and should be   $released"
+        throw "the download is not the file that was released, so it was not installed. Run this again, and if it says the same, please report it at $($From -replace '/releases/.*', '/issues')"
+    }
+
     # The release workflow's zip for this machine, unpacked into $Prefix.
     # Returns whether it worked. Every way it can fail (no release yet, no
     # network, a repository that is not on GitHub) is a reason to build
-    # instead, not a reason to stop.
+    # instead, not a reason to stop. Only a zip that is not the one that was
+    # released is, see Confirm-Download.
     #
     # `main` means the newest release, and a version tag means that one.
     function Install-Prebuilt([string]$Repo, [string]$Ref, [string]$Prefix) {
         $slug = $Repo -replace '^https://github\.com/', '' -replace '\.git$', ''
         if ($slug -match '://' -or $slug -notmatch '^[^/]+/[^/]+$') { return $false }
-        $release = if ($Ref -eq 'main') { 'latest/download' } else { "download/$Ref" }
+        $releases = "https://github.com/$slug/releases"
 
         # Arm64 Windows has a build of its own. A release from before it had
         # one still has the x64 build, which Arm64 Windows runs under
@@ -274,19 +309,22 @@
             Set-Progress 0 'finding the release'
             $zip = $null
             foreach ($asset in $assets) {
-                $url = "https://github.com/$slug/releases/$release/$($asset.Name)"
-                $tag = if ($Ref -eq 'main') { Get-ReleaseTag $url } else { $Ref }
+                $tag = $Ref
+                if ($Ref -eq 'main') { $tag = Get-ReleaseTag "$releases/latest/download/$($asset.Name)" }
+                # By its name from here on, and not as the latest, which another
+                # can become before the list of its files is fetched.
                 if ($tag) {
+                    $from = "$releases/download/$tag"
                     Write-Line "downloading tiny $($tag -replace '^v', '') for $($asset.Machine)"
-                    Write-Line "  from https://github.com/$slug/releases/download/$tag"
                 }
                 else {
+                    $from = "$releases/latest/download"
                     Write-Line "downloading tiny for $($asset.Machine)"
-                    Write-Line "  from https://github.com/$slug/releases/$release"
                 }
+                Write-Line "  from $from"
                 $path = Join-Path $work $asset.Name
                 try {
-                    $got = Save-Url -Url $url -Path $path -From 0 -To 80 -What 'downloading tiny'
+                    $got = Save-Url -Url "$from/$($asset.Name)" -Path $path -From 0 -To 80 -What 'downloading tiny'
                     Write-Line "  $($asset.Name), $(Format-Size $got)"
                     $zip = $path
                     break
@@ -298,6 +336,8 @@
                 Clear-Bar
                 return $false
             }
+            Set-Progress 81 'checking the download'
+            Confirm-Download -Path $zip -From $from
             Set-Progress 82 'unpacking'
             # What Expand-Archive does, which the PowerShell of Windows 8 is
             # too old to have.

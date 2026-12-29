@@ -8,9 +8,9 @@ Runs on Linux, macOS, Windows, Android, the BSDs and [more](#high-portability), 
 any terminal.
 
 **Full installation size:**\
-5.86 MB Linux (x86_64), 5.28 MB Linux (arm64), 5.05 MB Linux (32-bit ARM), 5.17 MB Linux (32-bit), 4.85 MB Linux (RISC-V)\
-4.88 MB macOS (Apple silicon), 5.44 MB macOS (Intel)\
-5.78 MB Windows (x86_64), 5.13 MB Windows (arm64), 5.11 MB Windows (32-bit)\
+5.82 MB Linux (x86_64), 5.24 MB Linux (arm64), 4.98 MB Linux (32-bit ARM), 5.13 MB Linux (32-bit), 4.80 MB Linux (RISC-V)\
+4.85 MB macOS (Apple silicon), 5.40 MB macOS (Intel)\
+5.74 MB Windows (x86_64), 5.09 MB Windows (arm64), 5.08 MB Windows (32-bit)\
 [Every other system and build](docs/sizes.md)
 
 [Benchmarks](docs/benchmarks.md) against micro and Neovim.
@@ -48,12 +48,12 @@ irm https://raw.githubusercontent.com/mattsaund/tiny/main/install.ps1 | iex
 [Anything else](docs/everywhere.md#installing-it), from Windows 7 to Haiku
 
 Downloads the newest [release](https://github.com/mattsaund/tiny/releases) for
-your machine (or builds it), puts it in your applications menu and among the
-programs that open text files, and offers git and ffmpeg if they are missing.
-tiny tells you when a new version is out. `y` updates it, and `n` means it never
-asks again. Update any time with the Update button in the settings, `tiny --update`
-or the install line. `tiny --uninstall` removes tiny and leaves your files alone.
-What changed: [CHANGELOG](CHANGELOG.md).
+your machine and [checks it](docs/everywhere.md#checking-a-download) (or builds it),
+puts it in your applications menu and among the programs that open text files, and
+offers git and ffmpeg if they are missing. tiny tells you when a new version is out.
+`y` updates it, and `n` means it never asks again. Update any time with the Update
+button in the settings, `tiny --update` or the install line. `tiny --uninstall`
+removes tiny and leaves your files alone. What changed: [CHANGELOG](CHANGELOG.md).
 
 **Arch Linux**: AUR Package Coming Soon
 

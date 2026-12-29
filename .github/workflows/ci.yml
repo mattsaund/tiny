@@ -628,6 +628,7 @@ jobs:
           tr '\r' '\n' < readout.txt
           "$TINY_PREFIX/tiny" --version
           tr '\r' '\n' < readout.txt | grep -qF '100%  done' || { echo "the bar never reached 100%"; exit 1; }
+          tr '\r' '\n' < readout.txt | grep -qF 'checked it against' || { echo "nothing was checked"; exit 1; }
       # A console of its own, hidden: the one the step runs in is not one.
       - name: Run install.ps1 in a console
         if: runner.os == 'Windows'
@@ -654,6 +655,9 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit 1 }
           if (-not (Select-String -Path $log -Pattern '100%  done' -SimpleMatch -Quiet)) {
             throw 'the bar never reached 100%'
+          }
+          if (-not (Select-String -Path $log -Pattern 'checked it against' -SimpleMatch -Quiet)) {
+            throw 'nothing was checked'
           }
 
   # The README leads with screenshots and leaves the rest to other pages, and a
